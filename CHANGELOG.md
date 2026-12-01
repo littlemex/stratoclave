@@ -34,6 +34,17 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ## [Unreleased]
 
+### Added
+
+- **Amazon Ergo 1.0 (`ergo-1.0`) in the shipped registry.** An open-weight reasoning model
+  served over Converse through the `us.amazon.ergo-1.0` inference profile (Bedrock offers it
+  through inference profiles only), reachable on `/v1/chat/completions`. Priced under the new
+  `ergo` key at $1.10/$3.30 per MTok, cache read $0.033, cache write $1.375, from the Price
+  List API's `AmazonBedrock` offer. The ECS task role gains `AllowRegistryConverseProfileInvoke`:
+  the `us.amazon.*` profile prefix together with the `amazon.ergo-1.0` foundation model by
+  exact id, so no other Amazon model becomes invocable. A deployment must be redeployed for
+  the IAM change before the model answers.
+
 ## [1.7.0] — 2026-11-15
 
 ### Upgrade notes

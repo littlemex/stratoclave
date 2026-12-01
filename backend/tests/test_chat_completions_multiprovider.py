@@ -30,6 +30,8 @@ class TestRegistryWidening:
         ("nvidia.nemotron-super-3-120b", "nvidia.nemotron-super-3-120b", "us-east-1"),
         ("qwen3-next-80b", "qwen.qwen3-next-80b-a3b", "us-east-1"),
         ("qwen.qwen3-next-80b-a3b", "qwen.qwen3-next-80b-a3b", "us-east-1"),
+        ("ergo-1.0", "us.amazon.ergo-1.0", "us-east-1"),
+        ("amazon.ergo-1.0", "us.amazon.ergo-1.0", "us-east-1"),
     ])
     def test_new_entries_resolve_with_their_own_region(self, name, expected_id, expected_region):
         entry = resolve_model(name)
@@ -44,9 +46,19 @@ class TestRegistryWidening:
         """`/v1/messages` resolves through the legacy Claude-only resolver. Widening
         the chat route must not widen that one, or a Nemotron request would reach a
         route whose request/response shape is Anthropic Messages."""
-        for name in ("nemotron-super-3-120b", "qwen3-next-80b"):
+        for name in ("nemotron-super-3-120b", "qwen3-next-80b", "ergo-1.0"):
             with pytest.raises(ValueError):
                 resolve_bedrock_model(name)
+
+    def test_ergo_is_invoked_through_its_us_inference_profile(self):
+        """Bedrock offers Ergo only through inference profiles, so unlike the bare
+        Nemotron/Qwen ids the entry must carry the `us.` profile and say so in
+        `profile_scope`; a bare `amazon.ergo-1.0` would be refused at invoke time."""
+        entry = resolve_model("ergo-1.0")
+        assert entry.provider == "amazon"
+        assert entry.profile_scope == "us"
+        assert entry.jurisdiction == "us"
+        assert entry.pricing_key == "ergo"
 
     def test_sonnet_5_is_reachable_from_the_anthropic_route(self):
         """Sonnet 5 IS Claude, so unlike Nemotron/Qwen it must also resolve on the
@@ -66,7 +78,7 @@ class TestRegistryWidening:
         `tests/test_pricing_floor.py`."""
         from mvp.pricing import snapshot_rates
 
-        for key in ("nemotron", "qwen"):
+        for key in ("nemotron", "qwen", "ergo"):
             rate = snapshot_rates(key)
             assert rate.input_per_mtok_microusd > 0, key
             assert rate.output_per_mtok_microusd > 0, key
@@ -670,7 +682,7 @@ class TestCostTierTracksPrice:
         targets it exists to reach."""
         from mvp.routing.chains import _tier_for
 
-        for key in ("gemma", "nemotron", "qwen", "haiku-3", "haiku-3-5"):
+        for key in ("gemma", "nemotron", "qwen", "ergo", "haiku-3", "haiku-3-5"):
             assert _tier_for(key) == 1, key
 
     def test_tier_never_contradicts_the_price_ordering(self):

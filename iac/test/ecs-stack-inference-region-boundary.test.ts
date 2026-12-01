@@ -140,6 +140,23 @@ describe('EcsStack Bedrock IAM — unset boundary (today\'s behaviour + jp.)', (
     });
   });
 
+  test('AllowRegistryConverseProfileInvoke grants the us.amazon profile prefix and Ergo by exact id', () => {
+    template.hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Sid: 'AllowRegistryConverseProfileInvoke',
+            Effect: 'Allow',
+            Resource: [
+              `arn:aws:bedrock:*:${ACCOUNT}:inference-profile/us.amazon.*`,
+              'arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0',
+            ],
+          }),
+        ]),
+      },
+    });
+  });
+
   test('AllowOpenAIFamilyBedrockInvoke resources (including project/*) are EXACTLY unchanged from today', () => {
     // Pinned as an exact array, not Match.arrayWith: `project/*` must stay
     // the exact pre-existing literal (not an Fn::Join on AWS::Partition) when
@@ -275,6 +292,21 @@ describe('EcsStack Bedrock IAM — Japan boundary (ap-northeast-1, ap-northeast-
         expect(
           rendered.some((x) => x.includes(`bedrock:${r}:`) && x.includes(`foundation-model/${modelId}`)),
         ).toBe(true);
+      }
+    }
+  });
+
+  test('the registry Converse profile statement is regenerated per-region, profile and model alike', () => {
+    const stmt = bedrockInvokeStatements(template).find(
+      (s) => s.Sid === 'AllowRegistryConverseProfileInvoke',
+    );
+    expect(stmt).toBeDefined();
+    const rendered = renderedResources(stmt);
+    for (const r of BOUNDARY) {
+      for (const suffix of ['inference-profile/us.amazon.*', 'foundation-model/amazon.ergo-1.0']) {
+        expect(rendered.some((x) => x.includes(`bedrock:${r}:`) && x.includes(suffix))).toBe(
+          true,
+        );
       }
     }
   });

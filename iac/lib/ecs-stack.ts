@@ -860,6 +860,42 @@ export class EcsStack extends cdk.Stack {
         resources: registryConverseResources,
       }),
     );
+    // Non-Anthropic Converse models that Bedrock offers ONLY through an inference
+    // profile (Amazon Ergo: `inferenceTypesSupported` is `INFERENCE_PROFILE`), so
+    // the registry names the `us.` profile id rather than the bare id.
+    //
+    // A cross-region profile call is authorized twice: once against the profile
+    // ARN and once against the foundation-model ARN in the destination region.
+    // The profile is granted by its `<scope>.<vendor>.*` prefix (the shape C13
+    // parses to learn the granted scopes), and the foundation model by EXACT id,
+    // so the pair together reaches exactly the listed models. An `us.amazon.*`
+    // profile for a model not listed here (Nova, Titan) still fails its
+    // foundation-model check, which keeps the cost-containment property of the
+    // exact-id grant above.
+    const registryConverseProfileModelIds = ['amazon.ergo-1.0'];
+    const registryConverseProfileResourcesUnconditional = [
+      `arn:aws:bedrock:*:${account}:inference-profile/us.amazon.*`,
+      ...registryConverseProfileModelIds.map(
+        (modelId) => `arn:aws:bedrock:*::foundation-model/${modelId}`,
+      ),
+    ];
+    const registryConverseProfileResources: string[] =
+      inferenceRegions === undefined
+        ? registryConverseProfileResourcesUnconditional
+        : boundaryResourcesFrom(registryConverseProfileResourcesUnconditional);
+    this.taskDefinition.taskRole.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowRegistryConverseProfileInvoke',
+        effect: iam.Effect.ALLOW,
+        actions: [
+          'bedrock:InvokeModel',
+          'bedrock:InvokeModelWithResponseStream',
+          'bedrock:Converse',
+          'bedrock:ConverseStream',
+        ],
+        resources: registryConverseProfileResources,
+      }),
+    );
     // Explicit Deny on the region-less foundation-model ARN, ONLY when a
     // boundary is set. A `global.*` cross-region inference profile
     // authorizes its destination call against exactly this ARN shape

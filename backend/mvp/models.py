@@ -150,7 +150,7 @@ class ModelEntry:
     `responses` → `mvp.openai_responses`.
     """
 
-    provider: Literal["anthropic", "openai", "xai", "google", "nvidia", "qwen"]
+    provider: Literal["anthropic", "openai", "xai", "google", "nvidia", "qwen", "amazon"]
     bedrock_model_id: str
     bedrock_region: str
     aliases: tuple[str, ...]
@@ -238,7 +238,7 @@ _SUPPORTED_SCHEMA_VERSION = 1
 if TYPE_CHECKING:
     from .inference_boundary import Exclusion
 
-_PROVIDERS = frozenset({"anthropic", "openai", "xai", "google", "nvidia", "qwen"})
+_PROVIDERS = frozenset({"anthropic", "openai", "xai", "google", "nvidia", "qwen", "amazon"})
 _WIRE_PROTOCOLS = frozenset({"messages", "responses"})
 _SERVED_BY = frozenset({"bedrock", "vllm", "semantic-router"})
 # `notes` is documentation carried in the data; it has no runtime effect.

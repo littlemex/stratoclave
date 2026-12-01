@@ -186,6 +186,13 @@
       "cache_write_per_mtok_microusd": 175000,
       "notes": "Gemma 4 31B — $0.14/$0.40 per MTok standard tier in the AmazonBedrock offer (measured 2026-08-31). No cache rate is published, so the cache legs are an upper bound (read = input, write = 1.25x input). This row previously defaulted to the Opus tier, which over-charged by ~35x."
     },
+    "ergo": {
+      "input_per_mtok_microusd": 1100000,
+      "output_per_mtok_microusd": 3300000,
+      "cache_read_per_mtok_microusd": 33000,
+      "cache_write_per_mtok_microusd": 1375000,
+      "notes": "Amazon Ergo 1.0 — $1.10/$3.30 per MTok in-region standard tier, cache read $0.033, cache write (30m) $1.375. Measured 2026-12-02 from the Price List API's AmazonBedrock offer (usage types USE1-amazon.ergo-1.0-mantle-*-standard, per 1K tokens there); ListFoundationModelAgreementOffers refuses this model (\"Agreement not supported\"), as it does for every AWS-billed family. The 30-minute cache write is the only cache write the card publishes and the live feed excludes it as a non-default TTL, so this row is what a written cache token is charged at. The `_global_` rows ($1.00/$3.00) are not charged: this registry serves the `us.` profile only."
+    },
     "nemotron": {
       "input_per_mtok_microusd": 150000,
       "output_per_mtok_microusd": 650000,

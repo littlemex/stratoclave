@@ -1,6 +1,6 @@
 """The non-Claude model families the README names are in the shipped registry.
 
-Checked at family level for the names below (GPT-5.x, Grok, Gemma, Nemotron, Qwen):
+Checked at family level for the names below (GPT-5.x, Grok, Gemma, Nemotron, Qwen, Ergo):
 each must match an alias, family or Bedrock id in `backend/mvp/defaults/models.json`.
 Claude names and other vendors are not checked, and a version inside a family (for
 example Sol versus Terra) is not.
@@ -14,7 +14,7 @@ import re
 REPO = pathlib.Path(__file__).resolve().parents[2]
 README = REPO / "README.md"
 REGISTRY = REPO / "backend" / "mvp" / "defaults" / "models.json"
-NAMES = re.compile(r"\b(gpt-5\.\d+|grok[- ]?\d+(?:\.\d+)?|gemma(?:[- ]?\d+)?|nemotron|qwen\d*)(?![\d.])", re.I)
+NAMES = re.compile(r"\b(gpt-5\.\d+|grok[- ]?\d+(?:\.\d+)?|gemma(?:[- ]?\d+)?|nemotron|qwen\d*|ergo(?: \d+(?:\.\d+)?)?)(?![\d.])", re.I)
 
 
 def _norm(name: str) -> str:

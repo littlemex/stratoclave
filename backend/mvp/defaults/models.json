@@ -410,6 +410,30 @@
       "notes": "Served on bedrock-runtime OpenAI-compatible endpoint's OpenAI-compatible surface, so it rides the same transport as the OpenAI family — no new transport, just an entry. Offered in us-west-2. Invoked through the `bedrock-runtime` OpenAI-compatible endpoint, which is the one AWS recommends; `bedrock_model_id` carries the `us.` inference-profile prefix because that endpoint refuses the bare id with \"Invocation ... with on-demand throughput isn't supported\", and because every Anthropic entry already stores its profile id the same way."
     },
     {
+      "provider": "amazon",
+      "bedrock_model_id": "us.amazon.ergo-1.0",
+      "bedrock_region": "us-east-1",
+      "inference_regions": [
+        "us-east-1",
+        "us-east-2",
+        "us-west-1",
+        "us-west-2"
+      ],
+      "aliases": [
+        "ergo-1.0",
+        "amazon.ergo-1.0",
+        "us.amazon.ergo-1.0"
+      ],
+      "wire_protocol": "messages",
+      "profile_scope": "us",
+      "model_family": "ergo-1.0",
+      "access": "general",
+      "jurisdiction_bounded": true,
+      "jurisdiction": "us",
+      "pricing_key": "ergo",
+      "notes": "Amazon Ergo 1.0, an open-weight reasoning model. Served by Converse, so it rides the same transport as the Claude family; not Claude, so it is reachable only via /v1/chat/completions. Bedrock offers it only through inference profiles (inferenceTypesSupported is INFERENCE_PROFILE), so unlike nemotron/qwen it carries the `us.` profile id and profile_scope \"us\"; inference_regions are the four destinations bedrock:ListInferenceProfiles lists for us.amazon.ergo-1.0. Its reasoning comes back as an encrypted `redactedContent` block before the text, on both converse and converse_stream, and spends max_tokens like any other output token."
+    },
+    {
       "provider": "nvidia",
       "bedrock_model_id": "nvidia.nemotron-super-3-120b",
       "bedrock_region": "us-east-1",
