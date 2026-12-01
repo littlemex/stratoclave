@@ -9,7 +9,7 @@ python-multipart==0.0.34
 
 # httpx is used at runtime by the backend to forward signed STS requests
 # and by tests; keep it in the runtime set.
-httpx==0.28.1
+httpx==0.29.0
 
 # Was already present transitively (httpx depends on it), now pinned
 # directly: `core/deployment.py::host_of` relies on `idna.encode(...,
@@ -21,7 +21,7 @@ httpx==0.28.1
 idna==3.20
 
 # AWS
-boto3==1.44.9
+boto3==1.44.13
 # Mints short-lived bearer tokens for the OpenAI-compatible surface on
 # bedrock-runtime (Responses and Chat Completions).
 # `expiry=timedelta(seconds=900)` (mvp/_openai_transport.py's DEFAULT_TOKEN_TTL) keeps
