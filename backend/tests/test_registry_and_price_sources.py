@@ -674,6 +674,7 @@ class TestMigrationEquivalence:
     """
 
     GOLDEN = {
+        "amazon.ergo-1.0": "us.amazon.ergo-1.0",
         "claude-3-5-haiku": "us.anthropic.claude-3-5-haiku-20241022-v1:0",
         "claude-3-5-haiku-20241022": "us.anthropic.claude-3-5-haiku-20241022-v1:0",
         "claude-3-7-sonnet": "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
@@ -703,6 +704,7 @@ class TestMigrationEquivalence:
         "claude-sonnet-4-6": "us.anthropic.claude-sonnet-4-6",
         "claude-sonnet-5": "us.anthropic.claude-sonnet-5",
         "claude-sonnet-5-5": "us.anthropic.claude-sonnet-5-5",
+        "ergo-1.0": "us.amazon.ergo-1.0",
         "global.anthropic.claude-fable-5": "global.anthropic.claude-fable-5",
         "gpt-5.6-sol": "us.openai.gpt-5.6-sol",
         "gpt-5.6-terra": "us.openai.gpt-5.6-terra",
@@ -717,6 +719,7 @@ class TestMigrationEquivalence:
         "openai.gpt-6.3-astra": "us.openai.gpt-6.3-astra",
         "qwen.qwen3-next-80b-a3b": "qwen.qwen3-next-80b-a3b",
         "qwen3-next-80b": "qwen.qwen3-next-80b-a3b",
+        "us.amazon.ergo-1.0": "us.amazon.ergo-1.0",
         "us.anthropic.claude-3-5-haiku-20241022-v1:0": "us.anthropic.claude-3-5-haiku-20241022-v1:0",
         "us.anthropic.claude-3-7-sonnet-20250219-v1:0": "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
         "us.anthropic.claude-3-haiku-20240307-v1:0": "us.anthropic.claude-3-haiku-20240307-v1:0",

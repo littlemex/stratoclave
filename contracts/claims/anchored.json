@@ -1407,8 +1407,8 @@
    "anchor": "contract:C3.4@5dccb5dd"
   },
   {
-   "id": "cl-3d06766a3720",
-   "claim": "`resolve_bedrock_model()` filters the registry on `provider == \"anthropic\"`, so `/v1/messages` cannot see Nemotron or Qwen3 and never has to answer for a non-Anthropic wire shape.",
+   "id": "cl-304b67f5c982",
+   "claim": "`resolve_bedrock_model()` filters the registry on `provider == \"anthropic\"`, so `/v1/messages` cannot see Nemotron, Qwen3 or Ergo and never has to answer for a non-Anthropic wire shape.",
    "anchor": "contract:C1.6@fabb0bb4"
   },
   {
