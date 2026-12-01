@@ -22,7 +22,7 @@ pytest-cov==7.1.0
 pytest-xdist==3.8.0
 
 # AWS SDK mock for backend tests
-moto[dynamodb,cognitoidp,sts]==5.2.5
+moto[dynamodb,cognitoidp,sts]==5.2.6
 # moto[cognitoidp] uses joserfc to sign its fake JWTs.
 # joserfc 1.6.3 fixed CVE-2026-27932 (CPU exhaustion via unbounded
 # PBES2 p2c parameter); 1.7.5 and 1.7.6 fixed CVE-2026-119283 and
@@ -39,7 +39,7 @@ ruff==0.17.6
 # the reserve/settle/release/reap/set-limit lifecycle with Hypothesis against
 # billing/ledger.py (the executable spec of the DynamoDB money logic).
 z3-solver==5.4.1.0
-hypothesis==6.170.17
+hypothesis==6.170.23
 
 # Parses the machine-readable coverage.yaml each workshop scenario carries
 # (scenarios/_schema/coverage.py). Dev/CI only — the workshop tooling never
