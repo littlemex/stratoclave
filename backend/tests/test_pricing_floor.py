@@ -56,6 +56,11 @@ MEASURED = {
     "fable-global": (10_000_000, 50_000_000, 1_000_000, 12_500_000),
     "sonnet": (3_300_000, 16_500_000, 330_000, 4_125_000),
     "sonnet-5": (2_200_000, 11_000_000, 220_000, 2_750_000),
+    # Claude Sonnet 5.5, from bedrock:ListFoundationModelAgreementOffers on
+    # 2026-12-08 in us-east-1 and ap-northeast-1 (input/output/cache_read/
+    # cache_write_tokens_standard = 2.20 / 11 / 0.11 / 2.75 USD per MTok). Same
+    # input and output as Sonnet 5, but half its cache-read price.
+    "sonnet-5-5": (2_200_000, 11_000_000, 110_000, 2_750_000),
     "sonnet-3": (3_000_000, 15_000_000, 300_000, 3_750_000),
     "haiku": (1_100_000, 5_500_000, 110_000, 1_375_000),
     "haiku-3-5": (800_000, 4_000_000, 80_000, 1_000_000),

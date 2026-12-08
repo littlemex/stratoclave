@@ -702,6 +702,7 @@ class TestMigrationEquivalence:
         "claude-sonnet-4-5-20250929": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
         "claude-sonnet-4-6": "us.anthropic.claude-sonnet-4-6",
         "claude-sonnet-5": "us.anthropic.claude-sonnet-5",
+        "claude-sonnet-5-5": "us.anthropic.claude-sonnet-5-5",
         "global.anthropic.claude-fable-5": "global.anthropic.claude-fable-5",
         "gpt-5.6-sol": "us.openai.gpt-5.6-sol",
         "gpt-5.6-terra": "us.openai.gpt-5.6-terra",
@@ -730,6 +731,7 @@ class TestMigrationEquivalence:
         "us.anthropic.claude-sonnet-4-5-20250929-v1:0": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
         "us.anthropic.claude-sonnet-4-6": "us.anthropic.claude-sonnet-4-6",
         "us.anthropic.claude-sonnet-5": "us.anthropic.claude-sonnet-5",
+        "us.anthropic.claude-sonnet-5-5": "us.anthropic.claude-sonnet-5-5",
         "xai.grok-4.6": "us.xai.grok-4.6"
     }
 

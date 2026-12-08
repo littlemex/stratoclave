@@ -126,6 +126,7 @@ def test_the_bundled_registry_under_a_japan_boundary_serves_only_japan(japan):
     entries = models.registry_entries()
     assert entries and all(e.bedrock_model_id.startswith("jp.") for e in entries)
     assert models.resolve_model("claude-opus-4-7").bedrock_model_id == "jp.anthropic.claude-opus-4-7"
+    assert models.resolve_model("claude-sonnet-5-5").bedrock_model_id == "jp.anthropic.claude-sonnet-5-5"
     with pytest.raises(ValueError):
         models.resolve_model("claude-opus-5")  # US-only model: not available here
     with pytest.raises(ValueError):
