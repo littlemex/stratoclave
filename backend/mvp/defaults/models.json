@@ -203,6 +203,23 @@
     },
     {
       "provider": "anthropic",
+      "bedrock_model_id": "us.anthropic.claude-sonnet-5-5",
+      "bedrock_region": "us-east-1",
+      "inference_regions": ["us-east-1", "us-east-2", "us-west-2"],
+      "aliases": [
+        "claude-sonnet-5-5"
+      ],
+      "wire_protocol": "messages",
+      "profile_scope": "us",
+      "model_family": "claude-sonnet-5-5",
+      "access": "general",
+      "jurisdiction_bounded": true,
+      "jurisdiction": "us",
+      "pricing_key": "sonnet-5-5",
+      "notes": "Same $2.20/$11.00 per MTok in-region as Sonnet 5 but cache reads at $0.11 against Sonnet 5's $0.22, so it carries its own key. Destinations us-east-1/us-east-2/us-west-2 from ListInferenceProfiles and the rate card from ListFoundationModelAgreementOffers in us-east-1 (both measured 2026-12-08)."
+    },
+    {
+      "provider": "anthropic",
       "bedrock_model_id": "us.anthropic.claude-sonnet-4-6",
       "bedrock_region": "us-east-1",
       "inference_regions": ["us-east-1", "us-east-2", "us-west-2"],
@@ -485,6 +502,26 @@
       "jurisdiction": "jp",
       "pricing_key": "sonnet",
       "notes": "The Japan variant of us.anthropic.claude-sonnet-4-6: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $3.30/$16.50 per MTok equals the shared pricing_key 'sonnet' (both measured 2026-11-14)."
+    },
+    {
+      "provider": "anthropic",
+      "bedrock_model_id": "jp.anthropic.claude-sonnet-5-5",
+      "bedrock_region": "ap-northeast-1",
+      "inference_regions": [
+        "ap-northeast-1",
+        "ap-northeast-3"
+      ],
+      "aliases": [
+        "claude-sonnet-5-5"
+      ],
+      "wire_protocol": "messages",
+      "profile_scope": "jp",
+      "model_family": "claude-sonnet-5-5",
+      "access": "general",
+      "jurisdiction_bounded": true,
+      "jurisdiction": "jp",
+      "pricing_key": "sonnet-5-5",
+      "notes": "The Japan variant of us.anthropic.claude-sonnet-5-5: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from ListInferenceProfiles in ap-northeast-1 and ap-northeast-3, and the Tokyo Regional CRIS price $2.20/$11.00 per MTok (cache read $0.11, cache write $2.75) equals the shared pricing_key 'sonnet-5-5' (both measured 2026-12-08)."
     },
     {
       "provider": "anthropic",

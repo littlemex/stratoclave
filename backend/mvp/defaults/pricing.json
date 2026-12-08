@@ -95,6 +95,13 @@
       "cache_write_per_mtok_microusd": 2750000,
       "notes": "Claude Sonnet 5 — $2.20/$11.00 per MTok in-region ($2.00/$10.00 global), which is CHEAPER than Sonnet 4.5/4.6. Found by the live feed's key-spread check on its first real run: while it shared the \"sonnet\" key it was charged at $3.30/$16.50, 50% over its own rate."
     },
+    "sonnet-5-5": {
+      "input_per_mtok_microusd": 2200000,
+      "output_per_mtok_microusd": 11000000,
+      "cache_read_per_mtok_microusd": 110000,
+      "cache_write_per_mtok_microusd": 2750000,
+      "notes": "Claude Sonnet 5.5 — $2.20/$11.00 per MTok in-region ($2.00/$10.00 global), the same as Sonnet 5, but cache reads at $0.11 against Sonnet 5's $0.22, so it does not share \"sonnet-5\". Same rate card in us-east-1 and ap-northeast-1 (ListFoundationModelAgreementOffers, measured 2026-12-08)."
+    },
     "sonnet-3": {
       "input_per_mtok_microusd": 3000000,
       "output_per_mtok_microusd": 15000000,

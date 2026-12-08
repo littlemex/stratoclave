@@ -26,6 +26,7 @@ from mvp.models import resolve_bedrock_model, resolve_model
 class TestRegistryWidening:
     @pytest.mark.parametrize("name,expected_id,expected_region", [
         ("claude-sonnet-5", "us.anthropic.claude-sonnet-5", "us-east-1"),
+        ("claude-sonnet-5-5", "us.anthropic.claude-sonnet-5-5", "us-east-1"),
         ("nemotron-super-3-120b", "nvidia.nemotron-super-3-120b", "us-east-1"),
         ("nvidia.nemotron-super-3-120b", "nvidia.nemotron-super-3-120b", "us-east-1"),
         ("qwen3-next-80b", "qwen.qwen3-next-80b-a3b", "us-east-1"),
@@ -695,6 +696,7 @@ class TestCostTierTracksPrice:
 
         assert _tier_for_model("claude-opus-4-6") == 3
         assert _tier_for_model("claude-sonnet-4-6") == 2
+        assert _tier_for_model("claude-sonnet-5-5") == 2
         assert _tier_for_model("claude-haiku-4-5") == 1
 
     def test_aliases_priced_at_or_above_opus_are_not_downgrade_targets(self):

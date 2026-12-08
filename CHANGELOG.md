@@ -34,6 +34,15 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ## [Unreleased]
 
+### Added
+
+- Claude Sonnet 5.5 as `claude-sonnet-5-5`, served from `us.anthropic.claude-sonnet-5-5`
+  in a US deployment and from the Japan profile `jp.anthropic.claude-sonnet-5-5` (Tokyo
+  and Osaka) in a deployment whose inference boundary is Japan. It carries its own
+  pricing key `sonnet-5-5`: input and output match Sonnet 5, cache reads are half.
+  The existing `inference-profile/jp.anthropic.*` grant already covers the Japan
+  profile, so no IAM change.
+
 ## [1.7.0] — 2026-11-15
 
 ### Upgrade notes
