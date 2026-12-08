@@ -298,8 +298,8 @@
   "cl-3cd41cc27be6": {
    "first_seen": "seeded from contracts/claims/anchored.json at the point the ratchet was introduced (CONTRACT-claim-coverage item 3)"
   },
-  "cl-3d06766a3720": {
-   "first_seen": "seeded from contracts/claims/anchored.json at the point the ratchet was introduced (CONTRACT-claim-coverage item 3)"
+  "cl-304b67f5c982": {
+   "first_seen": "Amazon Ergo 1.0 onboarding: the sentence now names Ergo alongside Nemotron and Qwen3"
   },
   "cl-3d99fa090c2c": {
    "first_seen": "seeded from contracts/claims/anchored.json at the point the ratchet was introduced (CONTRACT-claim-coverage item 3)"
@@ -1545,6 +1545,11 @@
   }
  },
  "retired": {
+  "cl-3d06766a3720": {
+   "disposition": "reworded-to",
+   "target": "cl-304b67f5c982",
+   "why": "Amazon Ergo 1.0 joined the non-Anthropic Converse entries, so the sentence listing the models /v1/messages cannot see now names it too; the obligation is unchanged"
+  },
   "cl-16d7e9b8a7a8": {
    "disposition": "reworded-to",
    "target": "cl-261415bbe25e",

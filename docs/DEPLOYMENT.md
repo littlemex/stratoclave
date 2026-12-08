@@ -464,7 +464,9 @@ What is enforced, and where:
 - **BEDROCK_PRIMARY_REGION decides which bundled entries can be served.** The
   bundled Claude entries are recorded for calls from `us-east-1` (`us.`
   profiles) or `ap-northeast-1` (`jp.` profiles); `nvidia.nemotron-super-3-120b`
-  and `qwen.qwen3-next-80b-a3b` are recorded for `us-east-1` only — a boundary
+  and `qwen.qwen3-next-80b-a3b` are recorded for `us-east-1` only (as is
+  `us.amazon.ergo-1.0`, a `us.` profile whose destinations are `us-east-1`,
+  `us-east-2`, `us-west-1` and `us-west-2`) — a boundary
   whose `BEDROCK_PRIMARY_REGION` is not `us-east-1` leaves them out of the
   gateway's model listing entirely, regardless of which other regions are in
   `STRATOCLAVE_INFERENCE_REGIONS`. The IAM boundary itself still grants a

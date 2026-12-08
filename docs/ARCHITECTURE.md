@@ -775,7 +775,7 @@ transports, selected by the resolved `ModelEntry.wire_protocol`
 
 | `wire_protocol` | Upstream | Models |
 |---|---|---|
-| `messages` | Bedrock `converse` / `converse_stream`, in the deployment's Converse region | Claude family, Nemotron, Qwen3 |
+| `messages` | Bedrock `converse` / `converse_stream`, in the deployment's Converse region | Claude family, Nemotron, Qwen3, Ergo |
 | `responses` | bedrock-runtime `/openai/v1/chat/completions`, a native pass-through | GPT-5.x, Grok, Gemma 4 |
 
 The route exists so that an OpenAI-compatible client which cannot speak the
@@ -792,7 +792,7 @@ formatting, usage parsing — so the endpoint exists in exactly one place.
 
 - Non-Claude Converse entries are reachable here only. `resolve_bedrock_model()`
   filters the registry on `provider == "anthropic"`, so `/v1/messages` cannot see
-  Nemotron or Qwen3 and never has to answer for a non-Anthropic wire shape.
+  Nemotron, Qwen3 or Ergo and never has to answer for a non-Anthropic wire shape.
 - Entries the route cannot serve are rejected before the reservation:
   `served_by != "bedrock"` (self-hosted vLLM has no Bedrock region) and
   `virtual` pool placeholders (never a charge-of-record model) return HTTP 400,

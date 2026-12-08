@@ -71,6 +71,10 @@ MEASURED = {
     "gemma": (140_000, 400_000, 140_000, 175_000),
     "nemotron": (150_000, 650_000, 150_000, 187_500),
     "qwen": (140_000, 1_200_000, 140_000, 175_000),
+    # Amazon Ergo 1.0, from the Price List API's AmazonBedrock offer on 2026-12-02
+    # (USE1-amazon.ergo-1.0-mantle-*-standard, per 1K tokens there: input/output/
+    # cache_read/cache_write_30m = 0.0011/0.0033/0.000033/0.001375 USD).
+    "ergo": (1_100_000, 3_300_000, 33_000, 1_375_000),
 }
 
 # Keys whose cache legs are an UPPER BOUND rather than a published price, because
