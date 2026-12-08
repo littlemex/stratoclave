@@ -24,6 +24,7 @@ def _run(tmp_path: pathlib.Path, conftest: str, body: str) -> str:
     (tmp_path / "test_case.py").write_text(textwrap.dedent(body))
     out = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:xdist",
+         "-p", "no:warnings",
          "--rootdir", str(tmp_path), str(tmp_path)],
         cwd=tmp_path, capture_output=True, text=True)
     return out.stdout + out.stderr
