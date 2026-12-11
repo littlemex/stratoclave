@@ -43,6 +43,19 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   The existing `inference-profile/jp.anthropic.*` grant already covers the Japan
   profile, so no IAM change.
 
+### Fixed
+
+- The `vpc-contract` step of the VPC-origin migration no longer fails on a deployment
+  that sets `BACKEND_REQUESTS_PER_TARGET`. The request-count scaling policy imports the
+  public ALB's listener ARN and target-group full name, and `vpc-contract` removed both
+  exports while the live EcsStack still imported them ("Cannot delete export ... as it
+  is in use by ...-ecs"). AlbStack now keeps both exported through `vpc-switch` and
+  `vpc-contract`, and keeps the internal ALB's two matching values exported under
+  `vpc-expand` so that rolling back from `vpc-switch` does not hit the same refusal.
+- From `vpc-switch` on, request-count scaling tracks the internal ALB's target group,
+  which is where CloudFront sends every request. It used to keep reading the public
+  target group during `vpc-switch`, whose request count is zero there.
+
 ## [1.7.0] — 2026-11-15
 
 ### Upgrade notes

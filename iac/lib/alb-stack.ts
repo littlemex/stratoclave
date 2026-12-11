@@ -246,6 +246,15 @@ export class AlbStack extends cdk.Stack {
    * attach to the same target group twice.
    */
   public readonly additionalTargetGroup?: elbv2.ApplicationTargetGroup;
+  /**
+   * The target group CloudFront actually sends requests to, which is what a
+   * request-count scaling policy has to read: `targetGroup` everywhere
+   * except `vpc-switch`, where `targetGroup` is still the public one (the
+   * service stays registered with it so switching back is a revert) but
+   * every CloudFront behaviour already targets the internal ALB. Reading the
+   * public target group there would scale on a request count of zero.
+   */
+  public readonly requestCountTargetGroup: elbv2.ApplicationTargetGroup;
 
   constructor(scope: Construct, id: string, props: AlbStackProps) {
     super(scope, id, props);
@@ -386,6 +395,21 @@ export class AlbStack extends cdk.Stack {
         this.exportValue(publicBuilt.alb.loadBalancerDnsName);
         this.exportValue(publicBuilt.targetGroup.targetGroupArn);
       }
+      // The same gap, for the two values EcsStack's request-count scaling
+      // policy reads to build its `ALBRequestCountPerTarget` resource label
+      // (the listener ARN, split for the load balancer's own name, and the
+      // target group's full name). Under `public`/`vpc-expand` that policy
+      // tracks the public target group, and from `vpc-switch` on it tracks
+      // the internal one (`requestCountTargetGroup` below), so EcsStack
+      // stops importing both values one state EARLIER than the two above:
+      // `vpc-switch`'s deploy is the one where their last consumer goes
+      // away, while the live EcsStack is still `vpc-expand`'s. They stay
+      // exported through `vpc-contract` as well, for a deployment that
+      // reached `vpc-switch` while the policy still tracked the public
+      // target group, whose live EcsStack still imports them at that point.
+      if (cloudfrontOrigin === 'vpc-switch' || cloudfrontOrigin === 'vpc-contract') {
+        this.exportRequestCountLabelInputs(publicBuilt);
+      }
 
       this.publicAlb = publicBuilt.alb;
     }
@@ -478,6 +502,17 @@ export class AlbStack extends cdk.Stack {
       });
       new cdk.CfnOutput(this, 'InternalAlbArn', { value: internalBuilt.alb.loadBalancerArn });
 
+      // The mirror image of the public ALB's `vpc-switch`/`vpc-contract`
+      // exports above, for the rollback `vpc-switch -> vpc-expand`: there
+      // the live EcsStack is `vpc-switch`'s, whose request-count scaling
+      // policy imports the internal listener ARN and target-group full name,
+      // and the rollback's EcsStack moves the policy back to the public
+      // target group. Without these two lines AlbStack, deployed first,
+      // would delete both exports while they are still imported.
+      if (cloudfrontOrigin === 'vpc-expand') {
+        this.exportRequestCountLabelInputs(internalBuilt);
+      }
+
       this.internalAlb = internalBuilt.alb;
       this.internalTargetGroup = internalBuilt.targetGroup;
     }
@@ -509,6 +544,10 @@ export class AlbStack extends cdk.Stack {
     this.targetGroup = primary.targetGroup;
     this.httpListener = primary.httpListener;
     this.httpsListener = primary.httpsListener;
+    this.requestCountTargetGroup =
+      cloudfrontOrigin === 'vpc-switch' && internalBuilt
+        ? internalBuilt.targetGroup
+        : primary.targetGroup;
 
     // Never set under `vpc-contract`: `targetGroup` above is ALREADY the
     // internal one there (`preferInternalAsPrimary`), and the whole point
@@ -521,6 +560,22 @@ export class AlbStack extends cdk.Stack {
     }
 
     applyCommonTags(this, prefix, 'ALB');
+  }
+
+  /**
+   * Keeps exported the two values a request-count scaling policy on
+   * `built.targetGroup` imports: the target group's full name, and the ARN
+   * of the listener CDK reads the load balancer's name from, which is the
+   * first listener that forwards to the target group (`buildAlb` attaches
+   * the HTTPS listener when there is one, and the :80 listener only
+   * forwards when there is not).
+   */
+  private exportRequestCountLabelInputs(built: BuiltAlb): void {
+    this.exportValue(built.targetGroup.targetGroupFullName);
+    const forwarding = built.httpsListener ?? built.httpListener;
+    if (forwarding) {
+      this.exportValue(forwarding.listenerArn);
+    }
   }
 
   /**

@@ -653,6 +653,12 @@ What each step does:
   previous step's configuration, not a rebuild. From this step on, the
   public ALB's deletion protection is forced off (`lib/alb-stack.ts`) —
   every state from here on is explicitly working towards deleting it.
+  Request-count scaling (`BACKEND_REQUESTS_PER_TARGET`) moves to the
+  internal ALB's target group in the same step, since that is now where
+  every request arrives. EcsStack and FrontendStack deploy one after the
+  other, so for the minutes between the two (and while the distribution
+  propagates) the policy reads a target group that has no traffic yet; it
+  has no data points then and does not act, and CPU tracking still applies.
   `deploy-all.sh` refuses to run this step until a prior `vpc-expand` has
   deployed (the internal ALB exists).
 - **`vpc-contract`**: FrontendStack stops declaring the public `ALBOrigin`
