@@ -644,6 +644,7 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
   // lib/alb-stack.ts's `additionalTargetGroup` doc and lib/ecs-stack.ts's
   // prop of the same name.
   additionalTargetGroup: albStack.additionalTargetGroup,
+  requestCountTargetGroup: albStack.requestCountTargetGroup,
   userPoolArn: cognitoStack.userPool.userPoolArn,
   dynamoDbTableArns: dynamoDBStack.allTableArns,
   // Hard allowlist of regions Bedrock inference may run in

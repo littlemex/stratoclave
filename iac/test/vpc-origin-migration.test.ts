@@ -51,6 +51,12 @@ describe('STRATOCLAVE_CLOUDFRONT_ORIGIN migration states', () => {
       STRATOCLAVE_PREFIX: PREFIX,
       CDK_NAG: 'off',
       STRATOCLAVE_CLOUDFRONT_ORIGIN: cloudfrontOrigin,
+      // Registers EcsStack's request-count scaling policy, whose resource
+      // label imports two more values from AlbStack (the listener ARN and
+      // the target group's full name). A deployment sized from a sweep sets
+      // this, and without it the export-transition checks below never see
+      // those two imports at all.
+      BACKEND_REQUESTS_PER_TARGET: '300',
     });
     execFileSync('npx', ['cdk', 'synth', '--all', '-o', outDir, '--quiet'], {
       cwd: iacDir,
@@ -339,6 +345,59 @@ describe('STRATOCLAVE_CLOUDFRONT_ORIGIN migration states', () => {
     const services = ecsTpl.findResources('AWS::ECS::Service');
     const svc = Object.values(services)[0] as any;
     expect(svc.Properties.LoadBalancers).toHaveLength(1);
+  });
+
+  test('request-count scaling reads the target group CloudFront sends requests to, in every state', () => {
+    function requestCountLabel(raw: Record<string, any>): string {
+      const policies = Object.values(raw.Resources || {}).filter(
+        (r: any) =>
+          r.Type === 'AWS::ApplicationAutoScaling::ScalingPolicy' &&
+          r.Properties?.TargetTrackingScalingPolicyConfiguration?.PredefinedMetricSpecification
+            ?.PredefinedMetricType === 'ALBRequestCountPerTarget',
+      ) as any[];
+      expect(policies).toHaveLength(1);
+      return JSON.stringify(
+        policies[0].Properties.TargetTrackingScalingPolicyConfiguration.PredefinedMetricSpecification.ResourceLabel,
+      );
+    }
+    // Before the switch, CloudFront sends every request to the public ALB.
+    for (const out of [publicOut, expandOut]) {
+      const label = requestCountLabel(out.raw.ecs);
+      expect(label).toMatch(/ExportsOutputRefAlbHttpListener/);
+      expect(label).toMatch(/ExportsOutputFnGetAttBackendTargetGroup/);
+      expect(label).not.toMatch(/Internal/);
+    }
+    // From the switch on, every behaviour targets the VPC origin, so the
+    // public target group's request count is zero.
+    for (const out of [switchOut, contractOut, vpcOut]) {
+      const label = requestCountLabel(out.raw.ecs);
+      expect(label).toMatch(/ExportsOutputRefInternalAlbInternalHttpListener/);
+      expect(label).toMatch(/ExportsOutputFnGetAttInternalBackendTargetGroup/);
+      expect(label).not.toMatch(/ExportsOutputRefAlbHttpListener|ExportsOutputFnGetAttBackendTargetGroup/);
+    }
+  });
+
+  // The transition checks above only see a NEW-code history, where the
+  // scaling policy already left the public target group at vpc-switch. A
+  // deployment that reached vpc-switch on older code still has an EcsStack
+  // importing the public values when it runs vpc-contract, so those exports
+  // have to be in vpc-contract's own template, not merely unneeded there.
+  test('the request-count label inputs stay exported one state past their last consumer, in both directions', () => {
+    const outputs = (raw: Record<string, any>) => Object.keys(raw.Outputs || {});
+    for (const out of [switchOut, contractOut]) {
+      expect(outputs(out.raw.alb)).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^ExportsOutputRefAlbHttpListener/),
+          expect.stringMatching(/^ExportsOutputFnGetAttBackendTargetGroup[A-F0-9]+TargetGroupFullName/),
+        ]),
+      );
+    }
+    expect(outputs(expandOut.raw.alb)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^ExportsOutputRefInternalAlbInternalHttpListener/),
+        expect.stringMatching(/^ExportsOutputFnGetAttInternalBackendTargetGroup[A-F0-9]+TargetGroupFullName/),
+      ]),
+    );
   });
 
   test('vpc (contract): the public ALB and its export are gone entirely', () => {

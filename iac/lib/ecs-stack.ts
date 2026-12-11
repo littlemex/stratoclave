@@ -40,6 +40,15 @@ export interface EcsStackProps extends cdk.StackProps {
    */
   additionalTargetGroup?: elbv2.ApplicationTargetGroup;
 
+  /**
+   * The target group whose request count drives request-count scaling.
+   * Defaults to `targetGroup`. Set by `bin/iac.ts` to `lib/alb-stack.ts`'s
+   * `requestCountTargetGroup`, which differs from `targetGroup` only during
+   * `vpc-switch`: there the service is registered with both target groups
+   * but CloudFront sends every request to the internal one.
+   */
+  requestCountTargetGroup?: elbv2.ApplicationTargetGroup;
+
   /** Cognito User Pool ARN (used to scope Task Role permissions) */
   userPoolArn: string;
 
@@ -1294,7 +1303,7 @@ export class EcsStack extends cdk.Stack {
     if (maxCapacity > baseCount && props.autoScaling?.requestsPerTarget !== undefined) {
       scaling.scaleOnRequestCount('RequestCountScaling', {
         requestsPerTarget: props.autoScaling.requestsPerTarget,
-        targetGroup: props.targetGroup,
+        targetGroup: props.requestCountTargetGroup ?? props.targetGroup,
         scaleInCooldown,
         scaleOutCooldown,
       });
