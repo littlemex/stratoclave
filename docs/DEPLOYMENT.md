@@ -25,10 +25,11 @@ If you only want to use an existing Stratoclave deployment, you do not need this
 12. [Updates and re-deploys](#updates-and-re-deploys)
 13. [Local development](#local-development)
 14. [Binding AWS sign-in to this gateway](#binding-aws-sign-in-to-this-gateway)
-15. [Rate limits on sign-in routes](#rate-limits-on-sign-in-routes)
-16. [Backend environment variables](#backend-environment-variables)
-17. [Teardown](#teardown)
-18. [Troubleshooting](#troubleshooting)
+15. [Refusing credentials scoped down for a tool](#refusing-credentials-scoped-down-for-a-tool)
+16. [Rate limits on sign-in routes](#rate-limits-on-sign-in-routes)
+17. [Backend environment variables](#backend-environment-variables)
+18. [Teardown](#teardown)
+19. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -1502,6 +1503,70 @@ fields @timestamp, presented_host, reason
 
 Rate limits on the sign-in routes, including what they do not cover on the private entry and for requests that fail authentication on an authenticated route, are in "Rate limits on sign-in routes" immediately below.
 
+## Refusing credentials scoped down for a tool
+
+A signed `GetCallerIdentity` proves who signed it and nothing else. IAM cannot deny that call: temporary credentials narrowed with `sts:GetScopedCredentials`, even to a policy that denies every action, still return the same Arn and UserId. A user who scopes their session down before handing it to a coding agent or a CI job would therefore be handing over their Stratoclave sign-in too.
+
+CLI 0.2.2 and later, signing in with temporary credentials to a gateway that advertises it (`cli.sso.scope_probe` in `/.well-known/stratoclave-config`), send a second signed request beside the `GetCallerIdentity`: the scope probe, `sts:GetScopedCredentials` with a `Policy` that is not JSON. The exact body is fixed in `contracts/sts_scope_probe.json`, shared by the CLI and the gateway, and the gateway refuses any other body byte for byte. STS checks permission for the action before it parses the policy, so it answers with an error either way and issues no credential:
+
+| The credential that signed the probe | STS answers | Meaning |
+| --- | --- | --- |
+| An unscoped session (`aws sso login`, SAML, `AssumeRole`, `GetSessionToken`), or one scoped by duration only | 400 `MalformedPolicyDocument` | not scoped down for a tool |
+| A session scoped with a policy that does not allow `sts:GetScopedCredentials` | 403 `AccessDenied` | scoped down |
+| A session scoped with `Allow *` plus `Deny sts:GetScopedCredentials` | 403 `AccessDenied` | scoped down |
+| A session scoped with a policy that allows `sts:GetScopedCredentials` (`Allow *`, `sts:*`) | 400 `MalformedPolicyDocument` | **not detected** |
+| A session whose role lacks `sts:GetScopedCredentials` | 403 `AccessDenied` | cannot be told apart from scoped down |
+| A long-term IAM user key (`AKIA…`) | 403 `AccessDenied` | the CLI does not send the probe for these |
+
+These answers were measured against STS on 2026-12-13 in `us-east-1`, `us-west-2` and `ap-northeast-1`. The gateway reads only the status and the exact `Error/Code`; any other answer (throttling, an expired token, a 5xx) counts as not proven.
+
+**What the probe does not see.** A scope that itself allows `sts:GetScopedCredentials` answers like an unscoped session. Tell users to add this statement to every policy they scope a session down with for a tool:
+
+```json
+{
+  "Effect": "Deny",
+  "Action": "sts:GetScopedCredentials",
+  "Resource": "*"
+}
+```
+
+A session policy passed to `sts:AssumeRole` is a scope too, and the probe sees it the same way: a session policy without the action is refused, one that allows it is not detected (both measured).
+
+**The probe binds to the sign-in it accompanies.** It must be signed with the same access key and session token as the `GetCallerIdentity`, name the same signed `X-Stratoclave-Audience`, be signed within 60 seconds of it, and go to the root of the STS endpoint of the gateway's own region (`AWS_REGION`; advertised as `cli.sso.scope_probe_region`) with a credential scope for that region. It is single-use like every sign-in request. A replay of the probe is useless to anyone who captures it: STS issues nothing for it. Every attempt STS has verified counts against that caller's sign-in rate limit once, before the probe is sent, so an attempt the probe refuses, or a burst of parallel attempts, is limited like a sign-in.
+
+**A key refused as scoped stays refused.** A credential's scope does not change, so when STS refuses the probe for an access key because a session policy does not allow the action, the gateway records a hash of that key in the nonces table for 36 hours (the longest a scoped credential lives; kept in memory if the write fails). If the same key is later answered as unscoped, STS is answering inconsistently: that sign-in is refused (`sts_scope_probe_key_refused`), `sso_sts_scope_probe_inconsistent` is logged at ERROR, and the canary below runs at once. A key refused only because its role lacked the permission is not recorded, so granting the permission takes effect on the next sign-in.
+
+**The canary.** "Permission first, policy second" is how STS behaves, not something AWS documents. The gateway checks it once a minute in the background, on every deployment outside a local environment and whenever the requirement is on: the probe signed with the gateway's own task role must be answered 400, and signed with the task role scoped down to `sts:GetCallerIdentity` only, 403. A wrong answer (`sso_sts_scope_canary_failed`, ERROR), including a probe from any user answered 200, stops every task trusting probe answers for at least an hour (the failure is recorded in the nonces table, so a restart or another task does not clear it; other tasks pick it up at their next check, within about a minute and a half; a failure seen while the table cannot be read is still recorded), and until a check passes after that hour (`sso_sts_scope_canary_cleared`). A task role that lacks `sts:GetScopedCredentials`, or that STS refuses to scope, is a setup problem rather than a wrong answer (`sso_sts_scope_canary_misconfigured`, ERROR while the requirement is on, WARNING while it is off): probe answers are not trusted until the next check passes, without the hour's hold. If STS rewords the message that marks a scoped session, the canary logs `sso_sts_scope_canary_hint_changed` (WARNING): refusals still hold, but refused keys are no longer remembered. While the canary gets no answer (`sso_sts_scope_canary_indeterminate`; it retries every ten seconds), the last pass is trusted for four minutes. While probe answers are not trusted, sign-ins that depend on the probe are refused with 503 `sts_scope_probe_unverified`. The task role is granted `sts:GetScopedCredentials` on `arn:aws:sts::<account>:self` for this, which lets it narrow its own session and nothing else; the scoped credential is held in memory for the one request and never logged.
+
+**The permission the sign-in roles need.** Every role users sign in with needs `sts:GetScopedCredentials`. AWS's `ReadOnlyAccess` managed policy does not include it. STS evaluates the action against the calling session, `arn:aws:sts::<account>:self`:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "sts:GetScopedCredentials",
+  "Resource": "*"
+}
+```
+
+For IAM Identity Center, add it to each permission set's inline policy. It lets a session narrow itself further and nothing else.
+
+**Turning the requirement on.** Until it is on, the gateway signs in a session whose probe was refused, or that sent none, and records the answer.
+
+1. Grant the permission above to every role users sign in with.
+2. Have everyone upgrade to CLI 0.2.2 or later.
+3. Watch `sso_sts_exchange_verified`: `scope_probe` is `unscoped`, `refused` (with `scope_probe_hint` `scoped_credential`, `not_permitted` or `long_term_key`, read from STS's message for this purpose only), `indeterminate`, or `absent` for a CLI that sent none. `refused` with `not_permitted` is a role that still lacks the permission.
+4. Set `STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED=true` (CDK context `stsScopeProbeRequired`) and redeploy. A sign-in with temporary credentials then needs a probe answered `unscoped` on an endpoint the canary trusts; without a probe it is refused before anything is sent to STS (`sts_scope_probe_required`), and a refused probe is refused (`sts_scope_probe_refused`, with `detail.hint`). The flag is read strictly, like `STRATOCLAVE_STS_AUDIENCE_REQUIRED`; a typo fails startup. While it is off the gateway logs `sso_sts_scope_probe_not_required` at startup. Check the canary's own events before turning it on: a `sso_sts_scope_canary_failed` naming the task role means the deployment's IAM change has not reached it.
+
+```text
+fields @timestamp, arn, scope_probe, scope_probe_hint
+| filter @message like /sso_sts_exchange_verified/ and @message not like /"scope_probe": ?"unscoped"/
+| stats count() by arn, scope_probe, scope_probe_hint
+```
+
+**Long-term IAM user keys** cannot call `sts:GetScopedCredentials` and cannot be scoped down by it, so the hole does not apply to them. With the requirement on, a sign-in without a probe is still accepted when the request presents an `AKIA…` key with no session token and STS reports an IAM user; anything else without a probe is refused. IAM users remain refused by the trust policy unless an account allows them. A `GetSessionToken` session is temporary, takes the probe, and can be scoped down like any other (measured: refused when scoped).
+
+**Why not the call that reports the scope.** `GetScopedCredentials` with a valid deny-all policy also reports how many scope layers a session carries, which would catch every scope, including one that allows the action. It was not chosen because it returns a credential: one that denies every action but still passes `GetCallerIdentity`, and the same signed request replays at STS for the SigV4 window (accepted 600 seconds later, measured), each time returning a fresh one. Anyone who saw the request, starting with the gateway, could then sign in as the user at every other service that trusts `GetCallerIdentity`. The probe returns nothing to replay.
+
 ## Rate limits on sign-in routes
 
 An authenticated route is bucketed by the verified user (`core.rate_limit._request_key`); a user behind a shared address, or on the private entry where every request arrives from the load balancer, is not throttled by anyone else sharing it. Sign-in routes have no verified user yet, so they are rate-limited differently, and twice:
@@ -1532,6 +1597,7 @@ Injected automatically by `iac/bin/iac.ts` when you deploy; listed here so you c
 | `STRATOCLAVE_API_ENDPOINT`               | yes                     | yes         | Published in `/.well-known/stratoclave-config`. Outside a local environment (`ENVIRONMENT` `development`, `local` or `test`) the gateway refuses to start without it, and the document is never built from request headers. Its host is also what a signed AWS sign-in must name (see [Binding AWS sign-in to this gateway](#binding-aws-sign-in-to-this-gateway)). |
 | `STRATOCLAVE_STS_AUDIENCES`              | no                      | yes, from CDK context `stsAudiences` (default empty) | Comma-separated extra URLs this gateway is reached under, whose hosts a signed AWS sign-in may also name. Every entry must be an absolute http(s) URL, or the gateway refuses to start. Sourced from CDK context, not `process.env` — set it in `iac/cdk.json`'s own "context" object (a `-c` flag on one `cdk deploy` invocation is not repeated by the next), so a value configured once is not silently dropped by a later deploy from a different shell. |
 | `STRATOCLAVE_STS_AUDIENCE_REQUIRED`      | no                      | yes, from CDK context `stsAudienceRequired` (default empty = off) | When on, an AWS sign-in whose signed request carries no `X-Stratoclave-Audience` at all is refused; a request bound to a host that IS NOT this gateway's is refused regardless of this setting (see [Binding AWS sign-in to this gateway](#binding-aws-sign-in-to-this-gateway)). Off by default so CLIs older than 0.2.1 keep working; see that same section's runbook. Read strictly, both by the backend (`core.deployment.strict_flag`) and at synth time (`iac/bin/iac.ts`): `1`/`true`/`yes`/`on` for on, `0`/`false`/`no`/`off`/empty for off, anything else fails synth (and, independently, the backend's own startup) rather than silently reading as off. |
+| `STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED`   | no                      | yes, from CDK context `stsScopeProbeRequired` (default empty = off) | When on, a sign-in with temporary AWS credentials must carry the scope probe and STS must answer it as an unscoped session, so credentials scoped down with `sts:GetScopedCredentials` for a tool cannot sign in; a long-term IAM user key signs in without one. Off by default because every sign-in role needs `sts:GetScopedCredentials`, which `ReadOnlyAccess` lacks; while off, probe answers are only logged. See [Refusing credentials scoped down for a tool](#refusing-credentials-scoped-down-for-a-tool). Read strictly, like `STRATOCLAVE_STS_AUDIENCE_REQUIRED`. |
 | `STRATOCLAVE_PREFIX`                     | yes                     | yes (`stratoclave`) | DynamoDB, Secrets, and SSM key prefix. |
 | `DYNAMODB_USERS_TABLE`                   | yes                     | yes         | |
 | `DYNAMODB_USER_TENANTS_TABLE`            | yes                     | yes         | |

@@ -16,7 +16,7 @@ import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Literal, Optional
+from typing import Callable, Literal, Optional
 from urllib.parse import urlparse, parse_qs
 
 import httpx
@@ -98,8 +98,14 @@ def verify_and_call_sts(
     url: str,
     headers: dict[str, str],
     body: str = "",
+    scope_probe: Optional[SignedStsRequest] = None,
+    on_verified: Optional[Callable[[StsIdentity], None]] = None,
 ) -> StsIdentity:
     """Validate the presigned request received from the CLI and call STS directly to verify identity.
+
+    `scope_probe` is the second signed request a CLI 0.2.2 or later sends with
+    temporary credentials (`mvp.sso_scope_probe`): it tells the user's own session
+    from one scoped down for a tool, which `GetCallerIdentity` cannot.
 
     Replay protection (P3-1): before transporting the signed request to
     STS, record its fingerprint in the nonces table with a short TTL.
@@ -114,8 +120,21 @@ def verify_and_call_sts(
     pattern therefore stays safe without migrating to the boto3 STS
     client (which would force us to re-sign and lose the pass-through).
     """
+    from . import sso_scope_probe as probe_mod
+
     _validate_inputs(method, url, headers, body)
     audience_bound = _check_audience(headers)
+    probe = None
+    if scope_probe is not None:
+        probe = probe_mod.validate_probe(scope_probe.method, scope_probe.url,
+                                         scope_probe.headers, scope_probe.body, headers)
+    elif probe_mod.scope_probe_required() and not _claims_long_term_key(headers):
+        # Refused before STS is called: a key that is not `AKIA...`, or that comes
+        # with a session token, cannot turn into a long-term IAM user key by being
+        # verified. The opposite claim is believed only after STS verifies it, below.
+        probe_mod.refuse(probe_mod.Refusal.PROBE_REQUIRED, (
+            "this gateway requires temporary AWS credentials to sign in with the scope "
+            "probe; update the CLI to 0.2.2 or later"))
 
     # Replay guard (P3-1, sweep-4 C-Critical-B2 fail-closed restored).
     #
@@ -133,38 +152,9 @@ def verify_and_call_sts(
     #   any OTHER exception             -> 401 "dependency unavailable"
     # Operators still see the error in logs, but the request is
     # refused rather than silently degraded.
-    from dynamo.sso_nonces import NonceReplayError, SsoNoncesRepository
-
-    lowered = {k.lower(): v for k, v in headers.items()}
-    auth_header = lowered.get("authorization", "")
-    x_amz_date = lowered.get("x-amz-date", "")
-    try:
-        SsoNoncesRepository().consume(
-            authorization=auth_header, x_amz_date=x_amz_date
-        )
-    except NonceReplayError:
-        raise HTTPException(
-            status_code=401,
-            detail="Replay detected: this signed request has already been used.",
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        # Fail-closed on ANY other error. We expose a generic 401 to
-        # the caller (no leaking of backend topology) and log the
-        # actual cause at ERROR level so oncall can fix the underlying
-        # table / IAM / throttling problem.
-        _log.error(
-            "sso_nonce_store_unavailable_fail_closed",
-            error=str(e), error_type=type(e).__name__,
-        )
-        raise HTTPException(
-            status_code=401,
-            detail=(
-                "SSO replay protection temporarily unavailable — request refused. "
-                "Retry later; if the problem persists contact the service operator."
-            ),
-        )
+    _consume_nonce(headers)
+    if scope_probe is not None:
+        _consume_nonce(scope_probe.headers)
 
     # Forward the signed request to STS unchanged (body is part of the sigv4 signature and must not be modified).
     try:
@@ -198,8 +188,76 @@ def verify_and_call_sts(
     # After STS has verified the caller, so junk cannot inflate it: the share of
     # unbound exchanges is how an operator knows every CLI is upgraded before
     # turning STRATOCLAVE_STS_AUDIENCE_REQUIRED on (docs/DEPLOYMENT.md).
-    _log.info("sso_sts_exchange_verified", arn=identity.arn, audience_bound=audience_bound)
+    # Charged before the probe is sent, so an attempt the probe refuses, and a burst
+    # of parallel attempts, count against the caller like a sign-in does.
+    if on_verified is not None:
+        on_verified(identity)
+    probe_outcome, hint = probe_mod.evaluate(
+        probe, exempt=_claims_long_term_key(headers) and identity.identity_type == "iam_user")
+    _log.info("sso_sts_exchange_verified", arn=identity.arn, audience_bound=audience_bound,
+              scope_probe=probe_outcome,
+              scope_probe_hint=hint)
     return identity
+
+
+def _consume_nonce(headers: dict[str, str]) -> None:
+    """Record a signed request as used; refuse it if it was. Fails closed."""
+    from dynamo.sso_nonces import NonceReplayError, SsoNoncesRepository
+
+    lowered = {k.lower(): v for k, v in headers.items()}
+    auth_header = lowered.get("authorization", "")
+    x_amz_date = lowered.get("x-amz-date", "")
+    try:
+        SsoNoncesRepository().consume(
+            authorization=auth_header, x_amz_date=x_amz_date
+        )
+    except NonceReplayError:
+        raise HTTPException(
+            status_code=401,
+            detail="Replay detected: this signed request has already been used.",
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        # Fail-closed on ANY other error. We expose a generic 401 to
+        # the caller (no leaking of backend topology) and log the
+        # actual cause at ERROR level so oncall can fix the underlying
+        # table / IAM / throttling problem.
+        _log.error(
+            "sso_nonce_store_unavailable_fail_closed",
+            error=str(e), error_type=type(e).__name__,
+        )
+        raise HTTPException(
+            status_code=401,
+            detail=(
+                "SSO replay protection temporarily unavailable — request refused. "
+                "Retry later; if the problem persists contact the service operator."
+            ),
+        )
+
+
+#: Long-term IAM user access keys: they cannot call `GetScopedCredentials` and cannot be
+#: scoped down, so they sign in with `GetCallerIdentity` alone.
+_LONG_TERM_KEY_PREFIX = "AKIA"
+
+
+def _claims_long_term_key(headers: dict[str, str]) -> bool:
+    """Whether the request presents itself as signed with a long-term key: an `AKIA...`
+    key id and no session token. A claim only; STS's answer decides."""
+    lowered = {k.lower() for k in headers}
+    key = access_key_id_of(headers)
+    return (key is not None and key.startswith(_LONG_TERM_KEY_PREFIX)
+            and "x-amz-security-token" not in lowered)
+
+
+@dataclass(frozen=True)
+class SignedStsRequest:
+    """A SigV4-signed STS request as the CLI sent it."""
+
+    method: str
+    url: str
+    headers: dict[str, str]
+    body: str = ""
 
 
 def _validate_inputs(method: str, url: str, headers: dict[str, str], body: str = "") -> None:

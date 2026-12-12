@@ -130,6 +130,20 @@ describe('EcsStack', () => {
     });
   });
 
+  test('Task Role may scope down only its own session, for the scope-probe canary', () => {
+    template.hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: 'sts:GetScopedCredentials',
+            Effect: 'Allow',
+            Resource: 'arn:aws:sts::123456789012:self',
+          }),
+        ]),
+      },
+    });
+  });
+
   // ECS-06: CloudWatch LogGroup retention bumped to 90 days (2026-06
   // hardening, A-08-log) so that incident forensics span the typical
   // SOC2/ISO27001 audit window. RemovalPolicy is RETAIN so a stack

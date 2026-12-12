@@ -274,7 +274,7 @@ Successful output ends with `[OK] Logged in as <email>. Token saved to ~/.strato
 
 ### `auth sso`
 
-Exchange an AWS SSO / STS session for a Stratoclave token. No Cognito password required. The CLI signs a `sts:GetCallerIdentity` request using the local AWS credentials chain, and the backend validates the identity.
+Exchange an AWS SSO / STS session for a Stratoclave token. No Cognito password required. The CLI signs a `sts:GetCallerIdentity` request using the local AWS credentials chain, and the backend validates the identity. With temporary credentials, against a gateway that advertises it, the CLI also signs the scope probe, which lets the gateway refuse credentials scoped down with `sts:GetScopedCredentials` for a tool; a refusal of that kind says so and suggests a Stratoclave API key for the tool instead ([docs/DEPLOYMENT.md](DEPLOYMENT.md#refusing-credentials-scoped-down-for-a-tool)).
 
 ```bash
 stratoclave auth sso [--profile PROFILE] [--region REGION]

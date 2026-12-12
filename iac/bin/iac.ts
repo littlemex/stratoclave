@@ -259,6 +259,21 @@ if (!recognisedBooleanSpellings.includes(stsAudienceRequired.toLowerCase())) {
       `set it with -c stsAudienceRequired=true (or persist it in cdk.json's "context").`,
   );
 }
+// Same reasoning and same strict spellings as `stsAudienceRequired`: whether
+// temporary AWS credentials must send the scope probe and pass it
+// (`mvp.sso_scope_probe.scope_probe_required`). Off by default: every role that
+// signs in needs `sts:GetScopedCredentials` first, and AWS managed policies such
+// as ReadOnlyAccess do not include it. See
+// docs/DEPLOYMENT.md, "Refusing credentials scoped down for a tool".
+const stsScopeProbeRequiredRaw = app.node.tryGetContext('stsScopeProbeRequired');
+const stsScopeProbeRequired =
+  stsScopeProbeRequiredRaw === undefined ? '' : String(stsScopeProbeRequiredRaw);
+if (!recognisedBooleanSpellings.includes(stsScopeProbeRequired.toLowerCase())) {
+  throw new Error(
+    `stsScopeProbeRequired context value must be a recognised boolean (got "${stsScopeProbeRequired}"); ` +
+      `set it with -c stsScopeProbeRequired=true (or persist it in cdk.json's "context").`,
+  );
+}
 const authLoginRateLimit =
   (app.node.tryGetContext('authLoginRateLimit') as string | undefined) || '10/minute';
 const authRespondRateLimit =
@@ -910,6 +925,11 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     // caught before a task is ever built). Off by default so CLIs older
     // than 0.2.1 keep working; see the same runbook.
     STRATOCLAVE_STS_AUDIENCE_REQUIRED: stsAudienceRequired,
+    // Requires temporary AWS credentials to pass the scope probe, which a
+    // credential scoped down for a tool fails
+    // (`stsScopeProbeRequired` above; docs/DEPLOYMENT.md, "Refusing credentials
+    // scoped down for a tool").
+    STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED: stsScopeProbeRequired,
     // Sign-in rate limits (`core/rate_limit.py`'s `LOGIN_RATE_LIMIT` /
     // `RESPOND_RATE_LIMIT` / `SSO_EXCHANGE_RATE_LIMIT`), also from CDK
     // context for the same persistence reason -- see docs/DEPLOYMENT.md,

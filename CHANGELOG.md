@@ -36,6 +36,17 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Added
 
+- The scope probe: a sign-in with temporary AWS credentials (CLI 0.2.2) also
+  signs `sts:GetScopedCredentials` with a policy that is not JSON, which STS
+  refuses for a session scoped down without that action and answers with a
+  malformed-policy error otherwise, issuing nothing. With
+  `STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED` on (CDK context `stsScopeProbeRequired`,
+  default off), credentials a user scoped down for a tool cannot sign in as that
+  user; while off, the answer is logged on `sso_sts_exchange_verified`. A canary
+  checks the behaviour against STS with the task role, which is granted
+  `sts:GetScopedCredentials` on its own session. Clause C6.14;
+  [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#refusing-credentials-scoped-down-for-a-tool).
+
 - Claude Sonnet 5.5 as `claude-sonnet-5-5`, served from `us.anthropic.claude-sonnet-5-5`
   in a US deployment and from the Japan profile `jp.anthropic.claude-sonnet-5-5` (Tokyo
   and Osaka) in a deployment whose inference boundary is Japan. It carries its own
