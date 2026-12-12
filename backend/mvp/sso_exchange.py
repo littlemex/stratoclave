@@ -49,7 +49,7 @@ from dynamo import (
 
 from .authz import log_audit_event
 from .sso_gate import validate_sso_identity
-from .sso_sts import verify_and_call_sts
+from .sso_sts import SignedStsRequest, verify_and_call_sts
 
 
 router = APIRouter(prefix="/api/mvp/auth", tags=["mvp-sso"])
@@ -59,16 +59,23 @@ _log = logging.getLogger(__name__)
 # ------------------------------------------------------------------
 # Request / Response models
 # ------------------------------------------------------------------
-class SsoExchangeRequest(BaseModel):
-    """The sigv4 presigned request sent by the CLI."""
+class SignedStsRequestModel(BaseModel):
+    """One SigV4-signed STS request, as the CLI signed it."""
 
     model_config = ConfigDict(extra="forbid")
     method: str = Field(pattern="^(POST|post)$")
     url: str = Field(min_length=1, max_length=2048)
     headers: dict[str, str]
-    # The STS GetCallerIdentity body is a fixed string, but it is included in the sigv4
-    # signature and must be forwarded exactly as received from the CLI.
+    # The STS body is a fixed string, but it is included in the sigv4 signature and
+    # must be forwarded exactly as received from the CLI.
     body: str = Field(default="", max_length=2048)
+
+
+class SsoExchangeRequest(SignedStsRequestModel):
+    """The signed `GetCallerIdentity` sent by the CLI, and with temporary credentials
+    the scope probe signed with the same credential (`mvp.sso_scope_probe`)."""
+
+    scope_probe: Optional[SignedStsRequestModel] = None
 
 
 class SsoExchangeResponse(BaseModel):
@@ -214,6 +221,16 @@ def _cognito_admin_password_auth(
 # ------------------------------------------------------------------
 # Endpoint
 # ------------------------------------------------------------------
+def _charge_identity(request: Request, sts_identity) -> None:
+    check_identity_rate_limit(
+        "auth_sso_exchange_identity",
+        "sts",
+        f"{sts_identity.account_id}:{sts_identity.principal_id or sts_identity.arn}",
+        sign_in_address(request),
+        SSO_EXCHANGE_RATE_LIMIT,
+    )
+
+
 @router.post("/sso-exchange", response_model=SsoExchangeResponse)
 @limiter.limit(SSO_EXCHANGE_RATE_LIMIT)
 def sso_exchange(request: Request, body: SsoExchangeRequest) -> SsoExchangeResponse:
@@ -238,12 +255,29 @@ def sso_exchange(request: Request, body: SsoExchangeRequest) -> SsoExchangeRespo
     (meaning STS verified the signature against real, held credentials) does
     this charge the IDENTITY THAT WAS ACTUALLY VERIFIED, below."""
     _ = request
+    # Charged exactly once per verified attempt: by `verify_and_call_sts` as soon as
+    # STS has verified the caller (before the scope probe, so a refused or parallel
+    # attempt is charged too), or here if it returned without doing so.
+    charged: list[bool] = []
+
+    def charge(identity) -> None:
+        if not charged:
+            charged.append(True)
+            _charge_identity(request, identity)
+
     # 1. Verify STS presigned request and extract identity.
     sts_identity = verify_and_call_sts(
         method=body.method,
         url=body.url,
         headers=dict(body.headers),
         body=body.body,
+        scope_probe=None if body.scope_probe is None else SignedStsRequest(
+            method=body.scope_probe.method,
+            url=body.scope_probe.url,
+            headers=dict(body.scope_probe.headers),
+            body=body.scope_probe.body,
+        ),
+        on_verified=charge,
     )
 
     # Charge the bucket for the identity STS just verified -- the account id
@@ -252,13 +286,7 @@ def sso_exchange(request: Request, body: SsoExchangeRequest) -> SsoExchangeRespo
     # that has none), not the RoleSessionName tail of the ARN, which whoever
     # called AssumeRole picks and could rotate per request to evade a
     # per-ARN bucket the same way an unverified access key id could.
-    check_identity_rate_limit(
-        "auth_sso_exchange_identity",
-        "sts",
-        f"{sts_identity.account_id}:{sts_identity.principal_id or sts_identity.arn}",
-        sign_in_address(request),
-        SSO_EXCHANGE_RATE_LIMIT,
-    )
+    charge(sts_identity)
 
     # 2. Run the 4-gate validation.
     try:

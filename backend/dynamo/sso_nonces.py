@@ -91,6 +91,17 @@ class SsoNoncesRepository:
 
         return nonce
 
+    def mark(self, key: str, ttl_seconds: int) -> None:
+        """Record `key` (not a signature) for `ttl_seconds`, overwriting any earlier mark."""
+        now = int(time.time())
+        self._table.put_item(Item={"nonce": key, "created_at": now, "expires_at": now + ttl_seconds})
+
+    def is_marked(self, key: str) -> bool:
+        """Whether `key` was marked and has not expired (TTL deletion lags, so the expiry
+        is checked here too)."""
+        item = self._table.get_item(Key={"nonce": key}, ConsistentRead=True).get("Item")
+        return item is not None and int(item.get("expires_at", 0)) > int(time.time())
+
 
 def nonce_storage_available() -> bool:
     """Return True if the nonces table is usable (env var set and

@@ -506,12 +506,13 @@ export OPENAI_API_KEY=$STRATOCLAVE_API_KEY</pre></div>
         <div>
           <div class="eyebrow" data-t="vs.eyebrow">Vouch-by-STS</div>
           <h3 style="font-size:24px;margin-bottom:10px" data-t="vs.h">Sign in with the AWS login you already have</h3>
-          <p data-t="vs.p1">The CLI signs <code>sts:GetCallerIdentity</code> on your machine and sends the signed request. The gateway forwards it to AWS STS unchanged and trusts only the Arn, UserId and Account that STS returns. Your AWS credentials never leave your laptop, and the gateway never holds an identity-provider refresh token, so a compromised gateway cannot reach your IAM Identity Center or SAML IdP.</p>
+          <p data-t="vs.p1">The CLI signs an STS request on your machine and sends the signed request. The gateway forwards it to AWS STS unchanged and trusts only the Arn, UserId and Account that STS returns. Your AWS credentials never leave your laptop, and the gateway never holds an identity-provider refresh token, so a compromised gateway cannot reach your IAM Identity Center or SAML IdP.</p>
           <details class="more"><summary data-t="vs.more">Which logins work, and what is refused</summary><div class="body"><p data-t="vs.p2">Works with <code>aws sso login</code>, saml2aws, and Entra ID, Okta or ADFS through SAML. Each signed request is accepted once, and it names this gateway's host, so a request signed for another server is refused. Trusted accounts and allowed role patterns are set per AWS account; long-lived IAM users and EC2 instance profiles are refused by default. This is the same pattern as HashiCorp Vault's AWS auth method.</p></div></details>
+          <details class="more"><summary data-t="vs.sc">Credentials scoped down for a tool cannot sign in as you</summary><div class="body"><p data-t="vs.sp1">A signed <code>GetCallerIdentity</code> proves only who signed it. IAM cannot deny that call, so temporary credentials you narrowed with <code>sts:GetScopedCredentials</code> before handing them to a coding agent or a CI job still return your Arn, even when the scope denies everything. Signing in with them would give the tool your Stratoclave identity and budget.</p><p data-t="vs.sp2">So beside the signed <code>GetCallerIdentity</code>, the CLI signs a second request with the same credential: <code>sts:GetScopedCredentials</code> with a policy that is not valid JSON. STS checks permission before it reads the policy, so it answers with an error either way and issues nothing: a malformed-policy error for your own session, access denied for one scoped down for a tool. The gateway signs you in only on the first answer. A scope that itself allows <code>sts:GetScopedCredentials</code> (<code>Allow *</code>, for example) answers like your own session; add <code>Deny sts:GetScopedCredentials</code> to every scope you hand to a tool.</p><p data-t="vs.sp3">The order "permission first, policy second" is how STS behaves, not something AWS documents, so the gateway checks it: it scopes down its own session, sends the same request, and stops trusting the answers while STS stops refusing the scoped one. Your role needs <code>sts:GetScopedCredentials</code>, which <code>ReadOnlyAccess</code> does not include, so the requirement is off until an operator turns on <code>STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED</code>; until then the gateway only records each answer. <a href="https://github.com/littlemex/stratoclave/blob/main/docs/DEPLOYMENT.md#refusing-credentials-scoped-down-for-a-tool">docs/DEPLOYMENT.md</a> gives the runbook.</p></div></details>
         </div>
         <div>
-          <svg id="vouch-svg" role="img" aria-labelledby="vouch-title"><title id="vouch-title" data-t="vs.alt">Vouch-by-STS: the CLI signs GetCallerIdentity, the gateway checks the request and forwards it unchanged to AWS STS, STS returns the Arn, the gateway checks the account and role, and issues an access token.</title></svg>
-          <div hidden><span data-t="vs.n1">CLI signs GetCallerIdentity</span><span data-t="vs.n2">Gateway checks the request</span><span data-t="vs.n3">AWS STS verifies, returns Arn</span><span data-t="vs.n4">Gateway checks account, role</span><span data-t="vs.n5">Access token issued</span><span data-t="vs.k1">credentials stay local</span><span data-t="vs.k2">action, host, time, nonce</span><span data-t="vs.k3">forwarded unchanged</span><span data-t="vs.k4">trusted account, role pattern</span><span data-t="vs.k5">no IdP refresh token</span></div>
+          <svg id="vouch-svg" role="img" aria-labelledby="vouch-title"><title id="vouch-title" data-t="vs.alt">Vouch-by-STS: the CLI signs an STS request, the gateway checks the request and forwards it unchanged to AWS STS, STS returns the Arn, the gateway checks the account and role, and issues an access token.</title></svg>
+          <div hidden><span data-t="vs.n1">CLI signs an STS request</span><span data-t="vs.n2">Gateway checks the request</span><span data-t="vs.n3">AWS STS verifies, returns Arn</span><span data-t="vs.n4">Gateway checks account, role</span><span data-t="vs.n5">Access token issued</span><span data-t="vs.k1">credentials stay local</span><span data-t="vs.k2">action, host, time, nonce</span><span data-t="vs.k3">forwarded unchanged</span><span data-t="vs.k4">trusted account, role pattern</span><span data-t="vs.k5">no IdP refresh token</span></div>
         </div>
       </div>
     </div>
@@ -1294,7 +1295,7 @@ Object.assign(window.__JA, {
 'tools.e3': '<code>POST /openai/v1/responses</code> OpenAI Responses 互換。codex CLI 向けで、Bedrock 上の OpenAI 互換モデルが応答します。',
 'tools.d1': '3 つの入り口と、3 つの役割',
 'tools.d1p1': 'サインインは Cognito (メールとパスワード)、Vouch-by-STS (パスワードなし)、<code>sk-stratoclave-*</code> の API キーの 3 通りです。役割は admin (テナント全体)、team_lead (自分のチーム)、user (自分だけ) の 3 つです。入り口が役割を決めることはなく、どの役割もほかのテナントには届きません。',
-'tools.d1p2': 'Vouch-by-STS では、CLI が <code>sts:GetCallerIdentity</code> に署名し、ゲートウェイはその署名済みリクエストをそのまま STS に転送して、STS が返す Arn、UserId、Account だけを信頼します。<code>aws sso login</code>、saml2aws、SAML 経由の Entra ID、Okta、ADFS で使えます。ゲートウェイが IdP のリフレッシュトークンを持つことはありません。長期の IAM ユーザーと EC2 インスタンスプロファイルは、既定で拒否します。',
+'tools.d1p2': 'Vouch-by-STS では、CLI が STS へのリクエストに署名し、ゲートウェイはその署名済みリクエストをそのまま STS に転送して、STS が返す Arn、UserId、Account だけを信頼します。<code>aws sso login</code>、saml2aws、SAML 経由の Entra ID、Okta、ADFS で使えます。ゲートウェイが IdP のリフレッシュトークンを持つことはありません。長期の IAM ユーザーと EC2 インスタンスプロファイルは、既定で拒否します。',
 'tools.d2': '境界の守り: VPN は要らない',
 'tools.d2p': 'CloudFront が TLS 1.2 以上と HSTS、厳格な CSP で配信します。WAFv2 のルールは CommonRuleSet、KnownBadInputs、IpReputation、IP ごとのレート制限の 4 つです。S3 のバケットには Origin Access Control を通してしか届かず、ALB には CloudFront からしか届きません。',
 'tools.n0': '本物の claude を、短時間だけ有効なキーで起動します。Claude Code は別にインストールしてください。',
@@ -1421,10 +1422,10 @@ Object.assign(window.__JA, {
 'tools.dE': '3 つのエンドポイント',
 'vs.eyebrow': 'Vouch-by-STS',
 'vs.h': 'いま使っている AWS のログインで、そのままサインイン',
-'vs.p1': 'CLI が手元で <code>sts:GetCallerIdentity</code> に署名し、その署名済みリクエストを送ります。ゲートウェイはそれを手を加えずに AWS STS へ転送し、STS が返す Arn、UserId、Account だけを信用します。AWS の認証情報はノート PC から出ていきません。ゲートウェイは IdP のリフレッシュトークンを持たないので、たとえ乗っ取られても、IAM Identity Center や SAML の IdP には手が届きません。',
+'vs.p1': 'CLI が手元で STS へのリクエストに署名し、その署名済みリクエストを送ります。ゲートウェイはそれを手を加えずに AWS STS へ転送し、STS が返す Arn、UserId、Account だけを信用します。AWS の認証情報はノート PC から出ていきません。ゲートウェイは IdP のリフレッシュトークンを持たないので、たとえ乗っ取られても、IAM Identity Center や SAML の IdP には手が届きません。',
 'vs.p2': '<code>aws sso login</code>、saml2aws、SAML 経由の Entra ID、Okta、ADFS で使えます。署名済みリクエストは 1 回しか受け付けません。署名にはこのゲートウェイのホスト名も入るので、別のサーバー宛てに作られた署名は拒否します。信頼する AWS アカウントと許可するロールのパターンは、アカウントごとに決めます。長期の IAM ユーザーと EC2 インスタンスプロファイルは、既定で拒否します。HashiCorp Vault の AWS 認証と同じ方式です。',
-'vs.alt': 'Vouch-by-STS の流れ。CLI が GetCallerIdentity に署名し、ゲートウェイがリクエストを確かめて AWS STS にそのまま転送し、STS が Arn を返し、ゲートウェイがアカウントとロールを確かめてアクセストークンを発行する。',
-'vs.n1': 'CLI が GetCallerIdentity に署名', 'vs.k1': '認証情報は手元から出ない',
+'vs.alt': 'Vouch-by-STS の流れ。CLI が STS へのリクエストに署名し、ゲートウェイがリクエストを確かめて AWS STS にそのまま転送し、STS が Arn を返し、ゲートウェイがアカウントとロールを確かめてアクセストークンを発行する。',
+'vs.n1': 'CLI が STS へのリクエストに署名', 'vs.k1': '認証情報は手元から出ない',
 'vs.n2': 'ゲートウェイがリクエストを確認', 'vs.k2': 'アクション、宛先、時刻、使い捨ての値',
 'vs.n3': 'AWS STS が署名を検証し Arn を返す', 'vs.k3': '手を加えずに転送',
 'vs.n4': 'ゲートウェイがアカウントとロールを確認', 'vs.k4': '信頼するアカウント、ロールのパターン',
@@ -1511,8 +1512,12 @@ Object.assign(window.__JA, {
 'ob.s3p': 'AWS SSO、saml2aws、パスワードのいずれかでサインインし、有効期限の短いキーで Claude Code や codex をゲートウェイ経由で動かします。',
 'ob.other': 'ほかのツールと 3 つのエンドポイント',
 'vs.h': '普段の AWS ログインで、そのままサインイン',
-'vs.p1': 'CLI が手元で <code>sts:GetCallerIdentity</code> に署名し、その署名済みリクエストを送ります。ゲートウェイはそれを手を加えずに AWS STS へ転送し、STS が返す Arn、UserId、Account だけを信用します。AWS の認証情報が手元の端末から出ることはありません。ゲートウェイは IdP のリフレッシュトークンを持たないため、万一侵害されても IAM Identity Center や SAML IdP には到達できません。',
+'vs.p1': 'CLI が手元で STS へのリクエストに署名し、その署名済みリクエストを送ります。ゲートウェイはそれを手を加えずに AWS STS へ転送し、STS が返す Arn、UserId、Account だけを信用します。AWS の認証情報が手元の端末から出ることはありません。ゲートウェイは IdP のリフレッシュトークンを持たないため、万一侵害されても IAM Identity Center や SAML IdP には到達できません。',
 'vs.more': '使えるログインと、拒否されるもの',
+'vs.sc': 'ツール向けに絞った認証情報では、あなたとしてサインインできない',
+'vs.sp1': '署名済みの <code>GetCallerIdentity</code> が示すのは、誰が署名したかだけです。IAM はこの呼び出しを拒否できません。そのため、コーディングエージェントや CI ジョブに渡す前に <code>sts:GetScopedCredentials</code> で権限を絞った一時的な認証情報でも、すべてを拒否するように絞った場合でさえ、あなたの Arn が返ります。これでサインインできてしまうと、ツールがあなたの Stratoclave の ID と予算を使えることになります。',
+'vs.sp2': 'そこで CLI は、署名済みの <code>GetCallerIdentity</code> に加えて、同じ認証情報でもう 1 つのリクエストに署名します。中身は <code>sts:GetScopedCredentials</code> で、ポリシーにはわざと JSON ではない文字列を入れます。STS はポリシーを読む前に権限を確かめるので、どちらの場合もエラーを返し、何も発行しません。あなた自身のセッションならポリシーの形式エラー、ツール向けに絞ったものならアクセス拒否です。ゲートウェイがサインインを認めるのは前者の場合だけです。ただし、絞り込み自体が <code>sts:GetScopedCredentials</code> を許している場合 (たとえば <code>Allow *</code>) は、あなた自身のセッションと同じ答えになります。ツールに渡す絞り込みには、必ず <code>Deny sts:GetScopedCredentials</code> を加えてください。',
+'vs.sp3': '「権限を先に確かめ、ポリシーは後で読む」という順序は、STS の実際の振る舞いであって、AWS が文書で約束しているものではありません。そのためゲートウェイ自身が確かめます。自分のセッションを絞って同じリクエストを送り、STS が絞ったほうを拒否しなくなったら、答えを信用するのをやめます。サインインに使うロールには <code>sts:GetScopedCredentials</code> の権限が要り、<code>ReadOnlyAccess</code> には含まれていません。そのため、運用者が <code>STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED</code> を有効にするまでは、ゲートウェイは答えを記録するだけです。手順は <a href="https://github.com/littlemex/stratoclave/blob/main/docs/DEPLOYMENT.md#refusing-credentials-scoped-down-for-a-tool">docs/DEPLOYMENT.md</a> にあります。',
 'vs.k2': 'アクション、ホスト、時刻、nonce',
 'tn.eyebrow': 'テナント、チーム、枠',
 'tn.h': 'テナント、ロール、予算を標準装備。社内 SaaS のように運用できる。',

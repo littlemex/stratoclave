@@ -707,6 +707,17 @@ with long-lived keys (default DENY unless explicitly allowed per trusted
 account), and so on. EC2 instance profiles are rejected by default because
 they cannot be attributed to a single human.
 
+A signed `GetCallerIdentity` says who signed it, not whether the credential was
+narrowed with `sts:GetScopedCredentials` before it was handed to a coding agent:
+IAM cannot deny that call. With temporary credentials, CLI 0.2.2 also signs a
+scope probe, a `GetScopedCredentials` request STS answers with a malformed-policy
+error for the user's own session and with access denied for one scoped down
+without that action, issuing nothing in both cases. With
+`STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED` on, the gateway signs in only the first.
+[docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md#refusing-credentials-scoped-down-for-a-tool)
+covers the permission it needs, the canary that checks STS still answers this way,
+and the scopes it does not detect.
+
 Because Stratoclave never stores an IdP refresh token, a full backend
 compromise cannot pivot into the customer's IAM Identity Center or SAML IdP.
 The worst-case blast radius is bounded to Stratoclave's own resources —

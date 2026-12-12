@@ -1148,6 +1148,19 @@ export class EcsStack extends cdk.Stack {
       }),
     );
 
+    // The scope probe's canary (`backend/mvp/sso_scope_probe.py`): the gateway scopes
+    // its own session down and checks that STS still refuses the probe for it before
+    // trusting a probe answer. STS evaluates this action against the calling
+    // session itself, `arn:aws:sts::<account>:self`; it grants nothing beyond
+    // narrowing the task's own credentials further.
+    this.taskDefinition.taskRole.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ['sts:GetScopedCredentials'],
+        resources: [`arn:aws:sts::${account}:self`],
+      }),
+    );
+
     // SSM Parameter Store (restricted to /${prefix}/* only)
     this.taskDefinition.taskRole.addToPrincipalPolicy(
       new iam.PolicyStatement({

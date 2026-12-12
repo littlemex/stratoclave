@@ -22,6 +22,7 @@ Schema (`schema_version = "1"`):
       "cli": {
         "default_model": "us.anthropic.claude-opus-4-7",
         "callback_port": 18080,
+        "sso": {"scope_probe": true, "scope_probe_required": false, "scope_probe_region": "us-east-1"},
         "codex": {                              // only when STRATOCLAVE_CODEX_ENABLED=true
           "default_model":     "us.openai.gpt-5.6-sol",
           "openai_base_path":  "/openai/v1",
@@ -99,10 +100,22 @@ class CodexHints(BaseModel):
     supported_regions: list[str]
 
 
+class SsoHints(BaseModel):
+    """How the CLI signs in with AWS credentials (`mvp.sso_scope_probe`).
+    `scope_probe` tells a CLI this gateway accepts the scope probe beside the signed
+    `GetCallerIdentity`, so a new CLI never sends a field an older gateway refuses;
+    `scope_probe_required` tells it that signing in without one will be refused."""
+    scope_probe: bool
+    scope_probe_required: bool
+    #: The one region the probe is signed for and sent to.
+    scope_probe_region: str
+
+
 class CliHints(BaseModel):
     default_model: str
     callback_port: int
     codex: Optional[CodexHints] = None
+    sso: Optional[SsoHints] = None
 
 
 class StratoclaveConfig(BaseModel):
@@ -225,6 +238,13 @@ def _require_env(name: str) -> str:
     return value
 
 
+def _sso_hints() -> "SsoHints":
+    from .sso_scope_probe import gateway_region, scope_probe_required
+
+    return SsoHints(scope_probe=True, scope_probe_required=scope_probe_required(),
+                    scope_probe_region=gateway_region())
+
+
 def _codex_enabled() -> bool:
     """Mirrors `mvp/openai_responses.py::_codex_enabled` (kept local rather
     than imported to avoid pulling the money-pipeline import graph into this
@@ -322,6 +342,7 @@ def get_stratoclave_config(request: Request, response: Response) -> StratoclaveC
             default_model=default_model,
             callback_port=_DEFAULT_CALLBACK_PORT,
             codex=codex_hints,
+            sso=_sso_hints(),
         ),
     )
 

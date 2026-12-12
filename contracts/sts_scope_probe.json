@@ -1,0 +1,10 @@
+{
+ "_": "The scope probe Stratoclave's sign-in sends next to GetCallerIdentity, shared by the CLI (cli/src/mvp/sso.rs) and the gateway (backend/mvp/sso_scope_probe.py); both test their copy against this file. STS authorizes sts:GetScopedCredentials before it parses the Policy, so this malformed Policy is answered 400 MalformedPolicyDocument for a session whose scope (if any) allows the action, and 403 AccessDenied for one whose scope does not. No credential is issued either way. Measured against STS on 2026-12-13 in us-east-1, us-west-2 and ap-northeast-1.",
+ "action": "GetScopedCredentials",
+ "body": "Action=GetScopedCredentials&DurationSeconds=1&Policy=stratoclave-scope-probe&Version=2011-06-15",
+ "content_type": "application/x-www-form-urlencoded",
+ "unscoped_status": 400,
+ "unscoped_error_code": "MalformedPolicyDocument",
+ "scoped_status": 403,
+ "scoped_error_code": "AccessDenied"
+}

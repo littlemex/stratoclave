@@ -1120,6 +1120,12 @@ call on behalf of a caller. `backend/mvp/sso_sts.py` defends:
   endpoints.
 - The URL scheme must be `https`.
 - The query must contain exactly `Action=GetCallerIdentity`.
+- The scope probe beside it (`backend/mvp/sso_scope_probe.py`) is accepted
+  only as a POST to the root of a regional STS endpoint with the canonical
+  body from `contracts/sts_scope_probe.json`, a fixed set of headers, and the
+  same access key, session token and signed audience as the
+  `GetCallerIdentity`; it is rebuilt from those parts rather than proxied, and
+  redirects are not followed.
 - The HTTP method must be `POST`.
 - The `X-Amz-Date` header must be within ±5 minutes of the backend's
   wall clock.

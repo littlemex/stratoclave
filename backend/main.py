@@ -136,12 +136,14 @@ async def lifespan(app: FastAPI):
     # this stops startup rather than logging, unlike the seed below.
     from core.deployment import validate_api_endpoint, validate_api_endpoint_private
     from mvp.deps import validate_default_org_id
+    from mvp.sso_scope_probe import validate_scope_probe_config
     from mvp.sso_sts import validate_audience_config
 
     validate_default_org_id()
     validate_api_endpoint()
     validate_api_endpoint_private()
     validate_audience_config()
+    validate_scope_probe_config()
 
     # The inference boundary (STRATOCLAVE_INFERENCE_REGIONS): refuse a deployment
     # whose region, default model or model names contradict it, before traffic.
