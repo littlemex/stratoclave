@@ -712,8 +712,8 @@ narrowed with `sts:GetScopedCredentials` before it was handed to a coding agent:
 IAM cannot deny that call. With temporary credentials, CLI 0.2.2 also signs a
 scope probe, a `GetScopedCredentials` request STS answers with a malformed-policy
 error for the user's own session and with access denied for one scoped down
-without that action, issuing nothing in both cases. With
-`STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED` on, the gateway signs in only the first.
+without that action, issuing nothing in both cases. The gateway signs in only the
+first (`STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED`, on by default).
 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md#refusing-credentials-scoped-down-for-a-tool)
 covers the permission it needs, the canary that checks STS still answers this way,
 and the scopes it does not detect.

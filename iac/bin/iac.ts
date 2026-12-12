@@ -261,13 +261,17 @@ if (!recognisedBooleanSpellings.includes(stsAudienceRequired.toLowerCase())) {
 }
 // Same reasoning and same strict spellings as `stsAudienceRequired`: whether
 // temporary AWS credentials must send the scope probe and pass it
-// (`mvp.sso_scope_probe.scope_probe_required`). Off by default: every role that
-// signs in needs `sts:GetScopedCredentials` first, and AWS managed policies such
-// as ReadOnlyAccess do not include it. See
+// (`mvp.sso_scope_probe.scope_probe_required`). On by default, written to the
+// task as an explicit `true`; `"stsScopeProbeRequired": false` in cdk.json's
+// "context" turns it off (a `-c` flag lasts one deploy) for a deployment whose
+// sign-in roles do not yet allow `sts:GetScopedCredentials`
+// (AWS managed policies such as ReadOnlyAccess do not include it). See
 // docs/DEPLOYMENT.md, "Refusing credentials scoped down for a tool".
 const stsScopeProbeRequiredRaw = app.node.tryGetContext('stsScopeProbeRequired');
 const stsScopeProbeRequired =
-  stsScopeProbeRequiredRaw === undefined ? '' : String(stsScopeProbeRequiredRaw);
+  stsScopeProbeRequiredRaw === undefined || String(stsScopeProbeRequiredRaw) === ''
+    ? 'true'
+    : String(stsScopeProbeRequiredRaw);
 if (!recognisedBooleanSpellings.includes(stsScopeProbeRequired.toLowerCase())) {
   throw new Error(
     `stsScopeProbeRequired context value must be a recognised boolean (got "${stsScopeProbeRequired}"); ` +

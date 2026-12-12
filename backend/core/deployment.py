@@ -30,14 +30,16 @@ def flag(name: str) -> bool:
     return os.getenv(name, "").strip().lower() in _TRUE
 
 
-def strict_flag(name: str) -> bool:
+def strict_flag(name: str, *, default: bool = False) -> bool:
     """A boolean setting that refuses to be misread: on for 1/true/yes/on, off
-    for the empty string/0/false/no/off (any case), and anything else is a
-    startup failure rather than a silent off. `enabled`, `y` and `required` are
-    all plausible things an operator could type for "on" that `flag()` would
-    read as off; a setting that gates a security control should fail loudly on
-    a typo instead of shipping disabled."""
+    for 0/false/no/off (any case), `default` when unset or empty, and anything
+    else is a startup failure rather than a silent off. `enabled`, `y` and
+    `required` are all plausible things an operator could type for "on" that
+    `flag()` would read as off; a setting that gates a security control should
+    fail loudly on a typo instead of shipping disabled."""
     raw = os.getenv(name, "").strip().lower()
+    if raw == "":
+        return default
     if raw in _TRUE:
         return True
     if raw in _FALSE:

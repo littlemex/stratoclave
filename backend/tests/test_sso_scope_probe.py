@@ -734,6 +734,28 @@ def test_the_canary_without_gateway_credentials_is_indeterminate(monkeypatch):
 # --- startup and discovery ------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("environment, value, required", [
+    pytest.param("production", None, True, id="deployment-unset-is-on"),
+    pytest.param("production", "", True, id="deployment-empty-is-on"),
+    pytest.param("production", "false", False, id="deployment-explicit-off"),
+    pytest.param(None, None, True, id="unset-environment-is-a-deployment"),
+    pytest.param("", None, True, id="empty-environment-is-a-deployment"),
+    pytest.param("development", None, False, id="local-unset-is-off"),
+    pytest.param("local", "false", False, id="local-explicit-off"),
+    pytest.param("test", "true", True, id="local-explicit-on"),
+])
+def test_the_requirement_is_on_by_default_outside_a_local_environment(monkeypatch, environment, value, required):
+    if environment is None:
+        monkeypatch.delenv("ENVIRONMENT", raising=False)
+    else:
+        monkeypatch.setenv("ENVIRONMENT", environment)
+    if value is None:
+        monkeypatch.delenv("STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED", raising=False)
+    else:
+        monkeypatch.setenv("STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED", value)
+    assert probe.scope_probe_required() is required
+
+
 def test_an_unrecognised_required_value_fails_startup(monkeypatch):
     monkeypatch.setenv("STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED", "enabled")
     with pytest.raises(Exception):
