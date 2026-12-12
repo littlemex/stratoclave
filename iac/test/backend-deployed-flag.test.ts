@@ -263,6 +263,22 @@ describe('STRATOCLAVE_STS_AUDIENCES / STRATOCLAVE_STS_AUDIENCE_REQUIRED persist 
     expect(() => synth(prefix, {}, ['-c', 'stsAudienceRequired=enabled'])).toThrow();
   }, 120_000);
 
+  test('the scope probe is required by default and turned off only by an explicit context value', () => {
+    const unset = backendContainerEnv(synth(`probedef${Math.random().toString(36).slice(2, 6)}`, {}));
+    expect(unset.STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED).toBe('true');
+    const empty = backendContainerEnv(
+      synth(`probeempty${Math.random().toString(36).slice(2, 6)}`, {}, ['-c', 'stsScopeProbeRequired=']),
+    );
+    expect(empty.STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED).toBe('true');
+    const off = backendContainerEnv(
+      synth(`probeoff${Math.random().toString(36).slice(2, 6)}`, {}, ['-c', 'stsScopeProbeRequired=false']),
+    );
+    expect(off.STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED).toBe('false');
+    expect(() =>
+      synth(`probebad${Math.random().toString(36).slice(2, 6)}`, {}, ['-c', 'stsScopeProbeRequired=enabled']),
+    ).toThrow();
+  }, 180_000);
+
   test('auth rate-limit settings also come from context and default to the old numbers', () => {
     const prefix = `ratectx${Math.random().toString(36).slice(2, 6)}`;
     const defaults = synth(prefix, {});

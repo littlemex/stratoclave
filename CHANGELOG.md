@@ -40,9 +40,9 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   signs `sts:GetScopedCredentials` with a policy that is not JSON, which STS
   refuses for a session scoped down without that action and answers with a
   malformed-policy error otherwise, issuing nothing. With
-  `STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED` on (CDK context `stsScopeProbeRequired`,
-  default off), credentials a user scoped down for a tool cannot sign in as that
-  user; while off, the answer is logged on `sso_sts_exchange_verified`. A canary
+  `STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED` on (CDK context `stsScopeProbeRequired`),
+  credentials a user scoped down for a tool cannot sign in as that user; while
+  off, the answer is logged on `sso_sts_exchange_verified`. A canary
   checks the behaviour against STS with the task role, which is granted
   `sts:GetScopedCredentials` on its own session. Clause C6.14;
   [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#refusing-credentials-scoped-down-for-a-tool).
@@ -53,6 +53,18 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   pricing key `sonnet-5-5`: input and output match Sonnet 5, cache reads are half.
   The existing `inference-profile/jp.anthropic.*` grant already covers the Japan
   profile, so no IAM change.
+
+### Changed
+
+- `STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED` is on by default outside a local environment,
+  and the CDK app writes `true` unless `-c stsScopeProbeRequired=false` is given. After
+  upgrading, a sign-in with temporary AWS credentials needs CLI 0.2.2 or later and a
+  role that allows `sts:GetScopedCredentials` (`ReadOnlyAccess` does not); a long-term
+  IAM user key is unaffected. Outside CDK, an unset variable now means on, and the task
+  role also needs `sts:GetScopedCredentials` on its own session for the canary. To
+  upgrade without refusing anyone, set `"stsScopeProbeRequired": false` in
+  `iac/cdk.json`'s `context` (a `-c` flag lasts one deploy), watch `scope_probe` on
+  `sso_sts_exchange_verified`, then remove it.
 
 ### Fixed
 

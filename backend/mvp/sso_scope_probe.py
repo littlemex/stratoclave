@@ -119,10 +119,12 @@ def refuse(reason: Refusal, message: str, status_code: int = 401,
 
 
 def scope_probe_required() -> bool:
-    """Strict, like `STRATOCLAVE_STS_AUDIENCE_REQUIRED`: a typo fails startup."""
-    from core.deployment import strict_flag
+    """On unless set to a falsy value, except in a local environment, where it is off
+    unless set: a developer machine has no task role for the canary to check STS with.
+    Strict, like `STRATOCLAVE_STS_AUDIENCE_REQUIRED`: a typo fails startup."""
+    from core.deployment import is_local_environment, strict_flag
 
-    return strict_flag("STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED")
+    return strict_flag("STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED", default=not is_local_environment())
 
 
 # --------------------------------------------------------------- the request

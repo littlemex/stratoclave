@@ -1,6 +1,15 @@
 {
  "_": "Standing set ratchet over claim identities (CONTRACT-claim-coverage, C2/C3/B8). A claim id may leave `claims` only by moving to `retired` with a typed disposition; append-mostly, checked by backend/tests/test_claim_obligations_ratchet.py.",
  "claims": {
+  "cl-478c9d3651df": {
+   "first_seen": "added by the scope-probe change: the sign-in refusal of credentials scoped down for a tool (C6.14) and its runbook in docs/DEPLOYMENT.md"
+  },
+  "cl-06ec2c59da4b": {
+   "first_seen": "added by the scope-probe change: the sign-in refusal of credentials scoped down for a tool (C6.14) and its runbook in docs/DEPLOYMENT.md"
+  },
+  "cl-8b3508227d62": {
+   "first_seen": "added by the scope-probe change: the sign-in refusal of credentials scoped down for a tool (C6.14) and its runbook in docs/DEPLOYMENT.md"
+  },
   "cl-7a354907e7d0": {
    "first_seen": "added by the scope-probe change: the sign-in refusal of credentials scoped down for a tool (C6.14) and its runbook in docs/DEPLOYMENT.md"
   },
@@ -23,9 +32,6 @@
    "first_seen": "added by the scope-probe change: the sign-in refusal of credentials scoped down for a tool (C6.14) and its runbook in docs/DEPLOYMENT.md"
   },
   "cl-416a1517c59a": {
-   "first_seen": "added by the scope-probe change: the sign-in refusal of credentials scoped down for a tool (C6.14) and its runbook in docs/DEPLOYMENT.md"
-  },
-  "cl-54f07fea36b9": {
    "first_seen": "added by the scope-probe change: the sign-in refusal of credentials scoped down for a tool (C6.14) and its runbook in docs/DEPLOYMENT.md"
   },
   "cl-9954a9da56dd": {
