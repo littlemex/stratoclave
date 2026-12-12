@@ -273,8 +273,7 @@ fn refused_from(status: reqwest::StatusCode, body: &serde_json::Value) -> Refuse
 fn refusal_message(refused: &Refused) -> String {
     let advice = match (refused.kind.as_deref(), refused.hint.as_deref()) {
         (Some(REFUSAL_PROBE_REFUSED), Some("scoped_credential")) => {
-            " (these credentials were scoped down with GetScopedCredentials; a tool that \
-             needs the gateway should use a Stratoclave API key instead)"
+            " (a tool that needs the gateway should use a Stratoclave API key instead)"
         }
         (Some(REFUSAL_PROBE_REFUSED), Some("region_not_enabled")) => {
             " (STS in the gateway's region does not recognise these credentials; enable \
