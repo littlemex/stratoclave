@@ -550,6 +550,13 @@ def test_an_unreadable_shared_record_does_not_vouch():
     assert not CANARY_VOUCHES(clock=clock)
 
 
+def test_an_unreadable_shared_record_is_logged(logs):
+    def unreadable():
+        raise RuntimeError("table unavailable")
+    probe.check_once(runner=_run(FAIL), clock=_Clock(), shared=unreadable)
+    assert "sso_sts_scope_canary_shared_unreadable" in repr(logs)
+
+
 def test_a_failure_seen_while_the_shared_record_is_unreadable_is_still_held(_no_shared_writes):
     def unreadable():
         raise RuntimeError("table unavailable")

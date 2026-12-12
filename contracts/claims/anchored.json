@@ -2745,8 +2745,8 @@
    "anchor": "contract:C6.14@ab14dc89"
   },
   {
-   "id": "cl-ef75170dc21a",
-   "claim": "A wrong answer (`sso_sts_scope_canary_failed`, ERROR), including a probe from any user answered 200, stops every task trusting probe answers for at least an hour (the failure is recorded in the nonces table, so a restart or another task does not clear it; other tasks pick it up at their next check, within about a minute and a half; a failure seen while the table cannot be read is still recorded), and until a check passes after that hour (`sso_sts_scope_canary_cleared`).",
+   "id": "cl-7a354907e7d0",
+   "claim": "A wrong answer (`sso_sts_scope_canary_failed`, ERROR), including a probe from any user answered 200, stops every task trusting probe answers for at least an hour (the failure is recorded in the nonces table, so a restart or another task does not clear it; other tasks pick it up at their next check, within about a minute and a half; a failure seen while the table cannot be read is still recorded, and the unreadable table is logged as `sso_sts_scope_canary_shared_unreadable`), and until a check passes after that hour (`sso_sts_scope_canary_cleared`).",
    "anchor": "contract:C6.14@ab14dc89"
   }
  ]

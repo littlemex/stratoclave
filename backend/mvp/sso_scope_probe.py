@@ -569,6 +569,7 @@ def check_once(*, runner: Callable[[str], tuple[CanaryResult, str]] = run_canary
         # Unknown counts as failed: the hold must not lapse because the table did. A
         # failure the runner saw is still recorded and shared.
         shared_failure = True
+        _log.warning("sso_sts_scope_canary_shared_unreadable", error=type(e).__name__)
         if result is CanaryResult.PASS:
             result, reason = CanaryResult.INDETERMINATE, (
                 f"could not read the shared failure record ({type(e).__name__})")
