@@ -165,6 +165,13 @@
       "cache_write_per_mtok_microusd": 2750000,
       "notes": "GPT-6.2 Sol — $2.20/$11.00 per MTok in-region (standard tier), cache read $0.11, cache write (30m) $2.75. Measured 2026-11-26 via bedrock:ListFoundationModelAgreementOffers for openai.gpt-6.2-sol in us-east-1 (the in-region, non-`_global_`-suffixed, non-`_priority_`/`_flex_`-suffixed rows). Input and output match gpt-6-sol's rate exactly; cache read is half of gpt-6-sol's ($0.11 against $0.22) -- a real difference between the two tiers, not a copy error. The rate card also lists `_priority_` (2x) and `_flex_` (0.5x) legs and long-context legs that this registry's dimension selector does not price separately today."
     },
+    "gpt-6.3-astra": {
+      "input_per_mtok_microusd": 8800000,
+      "output_per_mtok_microusd": 44000000,
+      "cache_read_per_mtok_microusd": 440000,
+      "cache_write_per_mtok_microusd": 11000000,
+      "notes": "GPT-6.3 Astra — $8.80/$44.00 per MTok in-region and US geo (standard tier, 272K input tokens or fewer), cache read $0.44, cache write (30m) $11.00. Measured 2026-12-13 via bedrock:ListFoundationModelAgreementOffers for openai.gpt-6.3-astra in us-east-1 (the non-`_global_`, non-`_priority_`/`_flex_`, non-`_long_ctx_` rows), and matching the published model card's pricing table the same day. Each leg is 0.8x gpt-6-astra's. The card also lists long-context legs (2x input, 1.5x output above 272K input tokens) that this registry's dimension selector does not price separately today."
+    },
     "gpt-6-astra": {
       "input_per_mtok_microusd": 11000000,
       "output_per_mtok_microusd": 55000000,

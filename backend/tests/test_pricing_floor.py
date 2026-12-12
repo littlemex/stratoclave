@@ -72,6 +72,10 @@ MEASURED = {
     # 2.20/11.00/0.11/2.75 USD per MTok), cross-checked against the published
     # model card's own pricing table the same day.
     "gpt-6.2-sol": (2_200_000, 11_000_000, 110_000, 2_750_000),
+    # GPT-6.3 Astra, from bedrock:ListFoundationModelAgreementOffers on 2026-12-13
+    # (in-region standard tier, short context: 8.80/44.00/0.44/11.00 USD per
+    # MTok), matching the published model card's pricing table the same day.
+    "gpt-6.3-astra": (8_800_000, 44_000_000, 440_000, 11_000_000),
     "grok": (2_200_000, 6_600_000, 550_000, 2_750_000),
     "gemma": (140_000, 400_000, 140_000, 175_000),
     "nemotron": (150_000, 650_000, 150_000, 187_500),

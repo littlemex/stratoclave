@@ -390,6 +390,25 @@
     },
     {
       "provider": "openai",
+      "bedrock_model_id": "us.openai.gpt-6.3-astra",
+      "bedrock_region": "us-east-1",
+      "inference_regions": ["us-east-1", "us-east-2", "us-west-2"],
+      "aliases": [
+        "gpt-6.3-astra",
+        "openai.gpt-6.3-astra",
+        "us.openai.gpt-6.3-astra"
+      ],
+      "wire_protocol": "responses",
+      "profile_scope": "us",
+      "model_family": "gpt-6.3-astra",
+      "access": "general",
+      "jurisdiction_bounded": true,
+      "jurisdiction": "us",
+      "pricing_key": "gpt-6.3-astra",
+      "notes": "GPT-6.3 Astra (launched 2026-12-11) on the bedrock-runtime OpenAI-compatible endpoint; its own pricing_key, same reasoning as gpt-5.6-sol. On bedrock-runtime this model has no in-Region invocation, only the `us.` and `global.` cross-Region profiles, so `bedrock_model_id` carries the `us.` prefix; `inference_regions` is that profile's destination set from us-east-1 (GetInferenceProfile, 2026-12-13). Region is pinned to us-east-1, where its rate card was read and where gpt-6.2-sol is already pinned. Unlike gpt-6.2-astra, this model's rate card carries no `_ultrafast` rows, so `mvp.pricing_feeds.dimensions` parses it as-is."
+    },
+    {
+      "provider": "openai",
       "bedrock_model_id": "us.openai.gpt-5.6-terra",
       "bedrock_region": "us-east-2",
       "inference_regions": ["us-east-1", "us-east-2", "us-west-2"],

@@ -702,6 +702,9 @@ pub(crate) fn codex_context_window_for(model: &str) -> u64 {
         // AWS's own model card states 1,050,000 (max output 128,000), not the 400k the GPT-5.x
         // family uses: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html
         "openai.gpt-6.2-sol" | "gpt-6.2-sol" => 1_050_000,
+        // Same 1,050,000 on its own card (max output 130,000):
+        // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html
+        "openai.gpt-6.3-astra" | "gpt-6.3-astra" => 1_050_000,
         _ => 200_000,
     }
 }
@@ -935,6 +938,8 @@ mod tests {
         assert_eq!(codex_context_window_for("gpt-5.5"), 400_000);
         assert_eq!(codex_context_window_for("openai.gpt-6.2-sol"), 1_050_000);
         assert_eq!(codex_context_window_for("gpt-6.2-sol"), 1_050_000);
+        assert_eq!(codex_context_window_for("openai.gpt-6.3-astra"), 1_050_000);
+        assert_eq!(codex_context_window_for("gpt-6.3-astra"), 1_050_000);
         // Unknown model falls back to a non-zero default so codex
         // still has a finite budget to plan against.
         assert_eq!(codex_context_window_for("future-model"), 200_000);
