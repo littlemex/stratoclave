@@ -75,22 +75,12 @@ ADDITIONAL_MODEL_REQUEST_FIELD_KEYS: tuple[str, ...] = (
     "thinking", "top_k", "anthropic_beta",
 )
 
-#: Keys whose EFFECT is output the caller must be able to read back. Forwarding one
-#: to a wire that cannot render the result bills the caller for tokens it never
-#: receives, which is worse than not honouring the parameter at all -- the same
-#: reasoning as C13.1, one step further on: a parameter this gateway cannot honour
-#: END TO END is not honoured half way.
-#:
-#: `thinking` is here because reasoning is rendered on the OpenAI-shaped route
-#: (`reasoning_content`) and NOT on the Anthropic Messages route, whose response
-#: builder emits `text` and `tool_use` blocks only. Honouring it there would mean a
-#: caller pays for thinking tokens and, when the output budget goes entirely to
-#: thinking, receives an empty reply with a full bill. `top_k` and `anthropic_beta`
-#: are not listed: neither produces output blocks, so neither can go unrendered.
-#:
-#: Removing a key from this set is how the Anthropic wire earns `thinking`, once it
-#: renders reasoning back as that API's own `thinking` block type.
-RENDERED_ONLY_FIELD_KEYS: frozenset[str] = frozenset({"thinking"})
+#: `thinking` produces output the caller must be able to read back, so it is
+#: forwarded only because both routes render reasoning: `/v1/chat/completions` as
+#: `reasoning_content` / `reasoning_details`, and `/v1/messages` as the Messages
+#: API's own `thinking` / `redacted_thinking` blocks. A wire added later that
+#: cannot render reasoning must not forward it (C13.1): billing a caller for
+#: thinking tokens it never receives is worse than declining the parameter.
 
 #: Every top-level Anthropic Messages request field this gateway has an opinion about, and
 #: WHAT it does with it. A total classification rather than a list to remember appending
@@ -112,8 +102,8 @@ RENDERED_ONLY_FIELD_KEYS: frozenset[str] = frozenset({"thinking"})
 #: exists so a new one does not 422. It enumerates the ones this gateway claims to handle,
 #: which is the set a claim can be false about.
 FIELD_DISPOSITION: dict[str, str] = {
-    # forwarded verbatim inside additionalModelRequestFields, on a transport that can
-    # render what they produce
+    # forwarded verbatim inside additionalModelRequestFields (both routes render
+    # what `thinking` produces)
     "thinking": "forwarded",
     "top_k": "forwarded",
     "anthropic_beta": "forwarded",
@@ -142,9 +132,7 @@ ACCEPTED_AND_UNUSED_FIELDS: frozenset[str] = frozenset(
 )
 
 
-def additional_model_request_fields(
-    body: Any, *, renders_reasoning: bool = True
-) -> Optional[dict[str, Any]]:
+def additional_model_request_fields(body: Any) -> Optional[dict[str, Any]]:
     """The `additionalModelRequestFields` dict for a Converse `kwargs` build, or
     `None`.
 
@@ -160,14 +148,9 @@ def additional_model_request_fields(
     Returns `None`, never `{}`, when no allowlisted key is present, so a
     request that sends none of them produces `kwargs` byte-identical to one
     built before this function existed.
-
-    `renders_reasoning=False` drops the keys in `RENDERED_ONLY_FIELD_KEYS`, for a
-    transport whose response builder cannot return what they produce.
     """
     out: dict[str, Any] = {}
     for key in ADDITIONAL_MODEL_REQUEST_FIELD_KEYS:
-        if key in RENDERED_ONLY_FIELD_KEYS and not renders_reasoning:
-            continue
         value = getattr(body, key, None)
         if value is not None:
             out[key] = value

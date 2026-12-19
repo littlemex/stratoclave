@@ -755,7 +755,10 @@ def survey_and_hash_converse_kwargs(kwargs: dict) -> tuple["ContentSurvey", int,
         own input, which is exactly the unsoundness this module exists to
         avoid.
       - `reasoningContent` blocks: the `reasoningText.text` (and `signature`,
-        if present) bytes — same multi-turn-history reasoning as `toolUse`.
+        if present) bytes, and the raw `redactedContent` bytes of a redacted
+        block — same multi-turn-history reasoning as `toolUse`. The redacted
+        bytes are also added to the returned envelope byte count at their
+        base64 length, because `envelope_bytes` serialises bytes as "".
       - `cachePoint` blocks: no real content (a zero-byte cache marker) —
         correctly contributes nothing.
       - `toolConfig` (top-level, not per-message): a client's declared tool
@@ -774,6 +777,9 @@ def survey_and_hash_converse_kwargs(kwargs: dict) -> tuple["ContentSurvey", int,
     hash_parts: list[bytes] = []  # text_parts' bytes, interleaved with image bytes
     image_dims: list[tuple[int, int]] = []
     unmeasurable_images = 0
+    # Base64 length of every `redactedContent` blob: what the client sent for it,
+    # and what `envelope_bytes` cannot see (it serialises bytes as "").
+    redacted_envelope_bytes = 0
 
     def _add_text(s: str) -> None:
         b = s.encode("utf-8", errors="surrogatepass")
@@ -781,7 +787,7 @@ def survey_and_hash_converse_kwargs(kwargs: dict) -> tuple["ContentSurvey", int,
         hash_parts.append(b)
 
     def _walk(blocks) -> None:
-        nonlocal unmeasurable_images
+        nonlocal unmeasurable_images, redacted_envelope_bytes
         for block in blocks:
             if not isinstance(block, dict):
                 continue
@@ -811,13 +817,24 @@ def survey_and_hash_converse_kwargs(kwargs: dict) -> tuple["ContentSurvey", int,
                     sort_keys=True,
                 ))
             elif "reasoningContent" in block:
-                rt = (block.get("reasoningContent") or {}).get("reasoningText") or {}
+                rc = block.get("reasoningContent") or {}
+                rt = rc.get("reasoningText") or {}
                 text = rt.get("text")
                 if isinstance(text, str):
                     _add_text(text)
                 sig = rt.get("signature")
                 if isinstance(sig, str):
                     _add_text(sig)
+                redacted = rc.get("redactedContent")
+                if isinstance(redacted, (bytes, bytearray)):
+                    # Opaque bytes the provider decrypts and reads as input:
+                    # counted at their raw length, like text. `envelope_bytes`
+                    # stubs every bytes value to "" (that rule exists for image
+                    # bytes, which are priced by dimension), so these are added
+                    # to the envelope count separately below.
+                    text_parts.append(bytes(redacted))
+                    hash_parts.append(bytes(redacted))
+                    redacted_envelope_bytes += 4 * ((len(redacted) + 2) // 3)
             # cachePoint: a zero-content marker, contributes nothing.
 
     for sys_block in kwargs.get("system") or []:
@@ -858,8 +875,9 @@ def survey_and_hash_converse_kwargs(kwargs: dict) -> tuple["ContentSurvey", int,
         # The SERIALISED envelope, not `len(canonical_text)`. See
         # `envelope_bytes`: the content-only count omitted the chat template the
         # provider bills for, and a measured request settled above its own bound
-        # because of it.
-        envelope_bytes(kwargs),
+        # because of it. Redacted reasoning is opaque bytes, which the envelope
+        # serialises as "", so its base64 length is added here.
+        envelope_bytes(kwargs) + redacted_envelope_bytes,
         hashlib.sha256(canonical_for_hash).hexdigest(),
     )
 

@@ -37,21 +37,14 @@ _MODEL_ID = "anthropic.claude-3-5-sonnet-20241022-v2:0"
 # /v1/messages (mvp.anthropic._build_bedrock_kwargs)
 # ---------------------------------------------------------------------------
 
-def test_anthropic_thinking_is_not_forwarded_because_this_wire_discards_reasoning():
-    """`thinking` must NOT reach Bedrock on the Anthropic Messages route.
+def test_anthropic_thinking_forwarded_as_additional_model_request_fields():
+    """`thinking` reaches Bedrock on the Anthropic Messages route.
 
-    This route's response builder emits `text` and `tool_use` blocks only, so a
-    reasoning block Bedrock returned here would be dropped. Honouring `thinking`
-    anyway bills the caller for thinking tokens it can never read, and when the
-    output budget goes entirely to thinking it hands back an empty reply with a
-    full bill. Not honouring the parameter leaves the request behaving as it did
-    before, which is the better of the two failures.
-
-    This assertion replaced one that required the opposite. That earlier test was
-    written from the contract amendment that wired the passthrough, before anyone
-    had checked whether this route renders what the parameter produces — it does
-    not. Deleting the assertion silently would have hidden a behaviour decision,
-    so it is inverted here on purpose.
+    This replaces a test that required the opposite while this route's response
+    builder emitted `text` and `tool_use` blocks only: forwarding `thinking` then
+    would have billed the caller for reasoning it could not read. The route now
+    renders reasoning as `thinking` / `redacted_thinking` blocks
+    (`test_messages_extended_thinking.py`), so the parameter is honoured.
     """
     body = AnthropicMessagesRequest(
         model="claude-3-5-sonnet",
@@ -60,28 +53,27 @@ def test_anthropic_thinking_is_not_forwarded_because_this_wire_discards_reasonin
         thinking={"type": "enabled", "budget_tokens": 2048},
     )
     kwargs = _build_bedrock_kwargs(body, _MODEL_ID)
-    assert "additionalModelRequestFields" not in kwargs, (
-        "thinking reached Bedrock on a route that cannot render reasoning back, so "
-        "the caller would be billed for output it never receives"
-    )
+    assert kwargs.get("additionalModelRequestFields") == {
+        "thinking": {"type": "enabled", "budget_tokens": 2048}
+    }
 
 
-def test_anthropic_response_builder_really_cannot_render_reasoning():
-    """The premise of the test above, pinned rather than trusted.
-
-    If this route ever learns to render reasoning, this test fails and that is the
-    signal to flip `renders_reasoning` at the call site — the two are meant to move
-    together, and a comment alone would not have enforced that.
-    """
+def test_anthropic_response_builder_renders_reasoning():
+    """The premise of the test above, pinned rather than trusted: forwarding
+    `thinking` is only right while both transports of this route render what it
+    produces."""
     import inspect
 
     from mvp import anthropic as _anthropic
+    from mvp._wire import anthropic_wire as _wire
 
-    src = inspect.getsource(_anthropic.messages)
-    assert "reasoningContent" not in src, (
-        "the Anthropic route now handles reasoningContent in its response builder; "
-        "forward `thinking` here by dropping renders_reasoning=False, and invert "
-        "test_anthropic_thinking_is_not_forwarded_because_this_wire_discards_reasoning"
+    assert "reasoningContent" in inspect.getsource(_anthropic.messages), (
+        "the non-streaming builder no longer renders reasoningContent; a forwarded "
+        "`thinking` would be billed and discarded"
+    )
+    assert "ContentReasoningDelta" in inspect.getsource(_wire.render_stream_event), (
+        "the streaming renderer no longer renders reasoning deltas; a forwarded "
+        "`thinking` would be billed and discarded"
     )
 
 

@@ -55,6 +55,7 @@ from dynamo import UserTenantsRepository
 from dynamo.user_tenants import CreditExhaustedError
 
 from ._bedrock_clients import bedrock_runtime_client
+from . import _converse_core
 from ._converse_core import usage_from_bedrock
 from ._converse_types import additional_model_request_fields as _additional_model_request_fields
 from . import _money
@@ -344,11 +345,8 @@ class AnthropicMessagesRequest(BaseModel):
     # checks each classification in both directions, so a field claimed as
     # forwarded and then dropped fails a test rather than a caller's request.
     #
-    # On THIS route ``thinking`` is withheld even though it is classified as
-    # forwarded, because the response builder below emits `text` and `tool_use`
-    # blocks and would discard the reasoning it produced; billing a caller for
-    # output it cannot read is worse than declining the parameter. See
-    # `RENDERED_ONLY_FIELD_KEYS`.
+    # ``thinking`` is forwarded, and the reasoning it produces comes back as
+    # `thinking` / `redacted_thinking` content blocks.
     # Everything else outside those two groups (``metadata``,
     # ``service_tier``, and any field neither Anthropic nor this gateway has
     # invented yet) is accepted and genuinely unused: `extra="allow"` exists
@@ -433,6 +431,45 @@ def _decode_image_source(source: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _decode_redacted_thinking(data: Any) -> bytes:
+    """The raw bytes of an Anthropic `redacted_thinking` block's base64 `data`,
+    as Converse `reasoningContent.redactedContent` takes them. Raises ValueError
+    (a 400) for data that is not base64, as `_decode_image_source` does."""
+    import base64 as _b64
+    import binascii
+
+    if not isinstance(data, str) or not data:
+        raise ValueError("redacted_thinking block carries no base64 data")
+    try:
+        return _b64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError) as e:
+        raise ValueError(f"invalid base64 redacted_thinking data: {e}") from e
+
+
+def _render_reasoning_block(legs: dict[str, Any]) -> dict[str, Any]:
+    """One Anthropic Messages content block for a flat Converse reasoning-leg dict
+    (`_converse_core.reasoning_legs_from_output_block`).
+
+    A block whose leg is `redactedContent` is a `redacted_thinking` block with that
+    content base64-encoded in `data`; otherwise it is a `thinking` block. Both are
+    the Messages API's own types, so a client echoes the block back unchanged on the
+    next turn, which multi-turn thinking with tools requires (`_convert_content_blocks`
+    maps both back to `reasoningContent`). `signature` is always present on a
+    `thinking` block, as in that API, empty when the provider sent none.
+    """
+    import base64 as _b64
+
+    redacted = legs.get("redactedContent")
+    if redacted:
+        data = _b64.b64encode(redacted).decode("ascii") if isinstance(redacted, bytes) else redacted
+        return {"type": "redacted_thinking", "data": data}
+    return {
+        "type": "thinking",
+        "thinking": legs.get("text") or "",
+        "signature": legs.get("signature") or "",
+    }
+
+
 def _convert_content_blocks(content: Any) -> list[dict[str, Any]]:
     """Convert Anthropic-shaped content (str or list[dict]) into Bedrock Converse content."""
     if isinstance(content, str):
@@ -483,6 +520,12 @@ def _convert_content_blocks(content: Any) -> list[dict[str, Any]]:
                 if sig:
                     entry["signature"] = sig
                 out.append({"reasoningContent": {"reasoningText": entry}})
+            elif btype == "redacted_thinking":
+                # The block this route renders a Converse `redactedContent` leg
+                # as, echoed back in history. Converse takes the raw bytes.
+                out.append({"reasoningContent": {
+                    "redactedContent": _decode_redacted_thinking(block.get("data", "")),
+                }})
             else:
                 out.append({"text": json.dumps(block)})
             if block.get("cache_control"):
@@ -629,16 +672,11 @@ def _build_bedrock_kwargs(
     # one actually sent. See `_converse_types.additional_model_request_fields`
     # for the allowlist and why it is one, not "every extra field".
     #
-    # `renders_reasoning=False`: this route's response builder below emits `text`
-    # and `tool_use` blocks only, so a reasoning block Bedrock returns here is
-    # dropped. Forwarding `thinking` anyway would bill the caller for thinking
-    # tokens it can never read, and — when the output budget goes entirely to
-    # thinking — hand back an empty reply with a full bill. Not honouring the
-    # parameter is the better failure: the caller's request behaves as it did
-    # before, rather than costing more and returning less. The flag is what this
-    # wire flips once it renders reasoning back as the Messages API's own
-    # `thinking` block type.
-    amrf = _additional_model_request_fields(body, renders_reasoning=False)
+    # `thinking` is forwarded because this route renders what it produces: the
+    # non-streaming builder in `messages` and `_wire.anthropic_wire` turn a
+    # Converse `reasoningContent` block into the Messages API's own `thinking` /
+    # `redacted_thinking` block.
+    amrf = _additional_model_request_fields(body)
     if amrf:
         kwargs["additionalModelRequestFields"] = amrf
 
@@ -1115,6 +1153,9 @@ def messages(
     )))
 
     content_blocks: list[dict[str, Any]] = []
+    # Across every reasoning block of this ONE response, so the warning below
+    # fires once per response (the per-block helper sees one block only).
+    unknown_reasoning_legs: set[str] = set()
     for block in resp.get("output", {}).get("message", {}).get("content", []):
         if "text" in block:
             content_blocks.append({"type": "text", "text": block["text"]})
@@ -1126,6 +1167,18 @@ def messages(
                 "name": tu.get("name", ""),
                 "input": tu.get("input", {}),
             })
+        elif "reasoningContent" in block:
+            raw_reasoning = block["reasoningContent"] or {}
+            # Before the flatten, which cannot see a leg outside the known three.
+            unknown_reasoning_legs |= _converse_core.unknown_reasoning_legs_in_output_block(
+                raw_reasoning
+            )
+            content_blocks.append(_render_reasoning_block(
+                _converse_core.reasoning_legs_from_output_block(raw_reasoning)
+            ))
+    if unknown_reasoning_legs:
+        # Same event name as the streaming path and the OpenAI-shaped route (C13.4).
+        logger.warning("unknown_reasoning_leg", legs=sorted(unknown_reasoning_legs))
 
     stop_reason_bedrock = resp.get("stopReason", "end_turn")
     stop_reason = _map_stop_reason(stop_reason_bedrock)
