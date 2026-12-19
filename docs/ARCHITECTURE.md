@@ -856,7 +856,12 @@ model's thinking to its end users unless it decides otherwise. The signature and
 redacted legs are carried too, because a leg the gateway cannot represent is
 reported rather than dropped (C13.4) — but the request direction is not
 implemented, so a prior turn's signature cannot be sent back and **multi-turn
-thinking combined with tool use is not supported**.
+thinking combined with tool use is not supported** on that route. `/v1/messages`
+renders the same blocks as the Anthropic Messages API's own `thinking` (text and
+signature) and `redacted_thinking` (base64 `data`) content blocks, and maps both
+back to `reasoningContent` when a client echoes them in history, so on that route
+a prior turn's signature does reach the model and multi-turn thinking with tools
+works.
 
 **Registry regions and residency.** `ModelEntry.bedrock_region` is asymmetric by
 design. For `responses` entries it is authoritative — each bedrock-runtime model is

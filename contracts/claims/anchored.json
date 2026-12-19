@@ -2099,10 +2099,10 @@
    "note": "C8.1 is the absent-is-not-zero rule; this sentence states it for the response side"
   },
   {
-   "id": "cl-76817b6558dc",
-   "claim": "The signature and redacted legs are carried too, because a leg the gateway cannot represent is reported rather than dropped (C13.4) — but the request direction is not implemented, so a prior turn's signature cannot be sent back and **multi-turn thinking combined with tool use is not supported**.",
-   "anchor": "contract:C13.4@50585e29",
-   "note": "C13.4 requires an unrepresentable member to be reported; the sentence also carries its own limit, that multi-turn thinking with tools is unsupported"
+   "id": "cl-bda2936c24cc",
+   "claim": "The signature and redacted legs are carried too, because a leg the gateway cannot represent is reported rather than dropped (C13.4) — but the request direction is not implemented, so a prior turn's signature cannot be sent back and **multi-turn thinking combined with tool use is not supported** on that route.",
+   "anchor": "contract:C13.4@d6842a66",
+   "note": "C13.4 requires an unrepresentable member to be reported; the sentence also carries its own limit, that multi-turn thinking with tools is unsupported on /v1/chat/completions (the next sentences say /v1/messages supports it)"
   },
   {
    "id": "cl-f3e3ecb2874a",

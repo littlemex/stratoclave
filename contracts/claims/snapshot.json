@@ -1258,8 +1258,8 @@
   "cl-755059844720": {
    "first_seen": "added by the router-requests change: the caller-facing usage contract, the audit query, and the money-flag defaults"
   },
-  "cl-76817b6558dc": {
-   "first_seen": "added by the router-requests change: the caller-facing usage contract, the audit query, and the money-flag defaults"
+  "cl-bda2936c24cc": {
+   "first_seen": "added when /v1/messages began rendering extended thinking: the sentence now limits itself to /v1/chat/completions"
   },
   "cl-f3e3ecb2874a": {
    "first_seen": "added by the router-requests change: the caller-facing usage contract, the audit query, and the money-flag defaults"
@@ -1815,6 +1815,11 @@
    "disposition": "reworded-to",
    "target": "cl-03bdf164c848",
    "why": "the documented workaround grew from a two-deploy sequence (frontend+ecs, then deploy-all.sh) to a three-deploy sequence (frontend+ecs, then alb alone, then deploy-all.sh) once the second deadlock layer (AlbStack's own import of internalAlbSecurityGroup) was found; this sentence split into cl-03bdf164c848 (the frontend/ecs step) and cl-bd9a838d9924 (the new alb-alone step)."
+  },
+  "cl-76817b6558dc": {
+   "disposition": "reworded-to",
+   "target": "cl-bda2936c24cc",
+   "why": "/v1/messages now renders thinking and accepts it back in history, so the sentence that said multi-turn thinking with tools is unsupported was narrowed to the route where that is still true; the obligation moved rather than ended"
   }
  },
  "detector": {

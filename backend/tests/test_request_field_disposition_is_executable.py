@@ -28,7 +28,6 @@ from mvp._converse_types import (
     ADDITIONAL_MODEL_REQUEST_FIELD_KEYS,
     FIELD_DISPOSITION,
     FORWARDED_FIELDS,
-    RENDERED_ONLY_FIELD_KEYS,
 )
 from mvp.anthropic import AnthropicMessagesRequest, _build_bedrock_kwargs
 
@@ -73,14 +72,9 @@ def test_the_allowlist_and_the_forwarded_class_are_the_same_set():
     )
 
 
-@pytest.mark.parametrize("field", sorted(FORWARDED_FIELDS - RENDERED_ONLY_FIELD_KEYS))
+@pytest.mark.parametrize("field", sorted(FORWARDED_FIELDS))
 def test_a_field_classified_as_forwarded_reaches_the_provider(field):
-    """The assertion `thinking` would have failed.
-
-    Fields in `RENDERED_ONLY_FIELD_KEYS` are excluded here and covered separately, because
-    on this route they are deliberately not forwarded — the route cannot render what they
-    produce, and billing a caller for output it cannot read is the worse failure.
-    """
+    """The assertion `thinking` would have failed."""
     kwargs = _kwargs_with(field, _SAMPLE[field])
     amrf = kwargs.get("additionalModelRequestFields") or {}
     assert field in amrf, (
@@ -91,23 +85,6 @@ def test_a_field_classified_as_forwarded_reaches_the_provider(field):
     )
     assert amrf[field] == _SAMPLE[field], (
         f"{field!r} reached the provider with a value the caller did not send"
-    )
-
-
-@pytest.mark.parametrize("field", sorted(RENDERED_ONLY_FIELD_KEYS))
-def test_a_rendered_only_field_is_withheld_where_it_cannot_be_rendered(field):
-    """The other half of the same rule, on the route that cannot render the result.
-
-    This is not "the field is broken". It is that honouring a parameter whose output the
-    transport discards charges the caller for tokens it never receives, so the parameter is
-    declined instead. The route that renders it forwards it; that is checked in
-    `test_additional_model_request_fields.py`.
-    """
-    kwargs = _kwargs_with(field, _SAMPLE[field])
-    amrf = kwargs.get("additionalModelRequestFields") or {}
-    assert field not in amrf, (
-        f"{field!r} reached the provider on the Anthropic Messages route, which renders "
-        f"text and tool_use blocks only. The caller would pay for output it cannot read."
     )
 
 

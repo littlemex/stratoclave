@@ -47,6 +47,15 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   `sts:GetScopedCredentials` on its own session. Clause C6.14;
   [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#refusing-credentials-scoped-down-for-a-tool).
 
+- `/v1/messages` serves extended thinking. `thinking` is forwarded to Bedrock, and the
+  reasoning it produces comes back as the Messages API's own block types: a `thinking`
+  block (`thinking` + `signature`, streamed as `thinking_delta` / `signature_delta`) and a
+  `redacted_thinking` block (`data`, delivered whole in its `content_block_start`). Both,
+  echoed back in history, map to Converse `reasoningContent`, so multi-turn thinking with
+  tools works; a `redacted_thinking` block whose `data` is not base64 is a 400. Its bytes
+  count toward the reservation bound. Previously the route accepted `thinking` with a 200
+  and did not forward it.
+
 - Claude Sonnet 5.5 as `claude-sonnet-5-5`, served from `us.anthropic.claude-sonnet-5-5`
   in a US deployment and from the Japan profile `jp.anthropic.claude-sonnet-5-5` (Tokyo
   and Osaka) in a deployment whose inference boundary is Japan. It carries its own

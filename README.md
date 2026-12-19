@@ -224,12 +224,9 @@ for where a broker is the better choice.
   by `test_anthropic_wire_bytes.py`, so an SDK validating its own contract sees a
   conforming response rather than one that merely parses
   ([CONTRACTS.md](./docs/design/CONTRACTS.md) C13.2). Supports streaming, tool
-  calling, vision (base64 images), and prompt caching (`cache_control`).
-  **Extended thinking is not served on this route**: Bedrock would return
-  reasoning blocks and this route's response builder does not render them, so
-  `thinking` is not forwarded rather than billed for and discarded. Use
-  `/v1/chat/completions`, which returns the thinking text as the string `reasoning_content` and its signature in
-  `reasoning_details`.
+  calling, vision (base64 images), prompt caching (`cache_control`), and
+  extended thinking (`thinking`), returned as `thinking` and `redacted_thinking`
+  content blocks with their signatures, so multi-turn thinking with tools works.
 - **OpenAI Chat Completions endpoint.** `POST /v1/chat/completions` accepts
   the same payloads as the OpenAI Chat Completions API — point
   `OPENAI_BASE_URL` at your deployment and use the OpenAI SDKs directly.
@@ -871,7 +868,7 @@ from a human form is a typo risk.
 
 | Endpoint                               | Behavior                                                            |
 |----------------------------------------|---------------------------------------------------------------------|
-| `POST /v1/messages`                    | Anthropic `Messages API` payload; translated to Bedrock `converse` / `converseStream`. Tools, vision (base64), prompt caching. **Not** extended thinking — this route does not render reasoning back, so `thinking` is not forwarded; use `/v1/chat/completions` for that. Requires the `messages:send` scope. |
+| `POST /v1/messages`                    | Anthropic `Messages API` payload; translated to Bedrock `converse` / `converseStream`. Tools, vision (base64), prompt caching, extended thinking (`thinking` / `redacted_thinking` blocks). Requires the `messages:send` scope. |
 | `POST /v1/chat/completions`            | OpenAI `Chat Completions` payload on the **same** Bedrock converse backend. Streaming + tool calls. Unsupported params (`n>1`, `logprobs`, `response_format`, `image_url`) rejected with `400`, never silently dropped. Requires the `messages:send` scope. |
 | `GET  /v1/models`                      | Returns the Claude-family inference profiles mapped by the backend. |
 | `POST /openai/v1/responses`            | OpenAI Responses API payload; forwarded to `bedrock-runtime.{region}.amazonaws.com/openai/v1`. Requires the `responses:send` scope. Gated by the `STRATOCLAVE_CODEX_ENABLED` ECS env flag. |
