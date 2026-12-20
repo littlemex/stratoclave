@@ -510,7 +510,7 @@ alternative to `Authorization: Bearer` for clients that cannot set the
 A client holding only the key (no `apikeys:read-self` scope) can still learn
 when its own key expires: `GET /api/mvp/me/permissions` returns
 `key_expires_at` alongside `key_scopes` for `auth_kind == "api_key"`. This is
-narrower than `GET /me/api-keys`, which lists every key the owner holds and
+narrower than `GET /me/api-keys`, which lists the owner's other keys too and
 needs `apikeys:read-self` — a scope a key minted only for sending messages
 does not carry.
 
