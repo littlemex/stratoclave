@@ -119,6 +119,9 @@ export interface MePermissionsResponse {
   auth_kind: string
   roles: Role[]
   key_scopes: string[] | null
+  // ISO 8601, or null for a key with no expiry. Populated only when
+  // auth_kind is 'api_key' (same rule as key_scopes).
+  key_expires_at: string | null
   permissions: string[]
 }
 

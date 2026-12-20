@@ -12,10 +12,13 @@ Changes (v1 → v2.1):
   if still missing, fetched via `cognito-idp:AdminGetUser` and written to Users (idempotent).
 
 Changes (v2.1 → Phase C):
-- Added `auth_kind` and `key_scopes` to `AuthenticatedUser`.
+- Added `auth_kind`, `key_scopes` and `key_expires_at` to `AuthenticatedUser`.
 - Tokens with the `sk-stratoclave-*` prefix are SHA-256-hashed and looked up in the
   ApiKeys table. expires_at / revoked_at are validated; on success, AuthenticatedUser
-  is built from the key owner's roles combined with the key's scopes.
+  is built from the key owner's roles combined with the key's scopes, and carries the
+  key's own `expires_at` so a holder of the key can be told when it expires (surfaced
+  read-only via `GET /api/mvp/me/permissions`; nothing new is exposed about keys other
+  than the one presented on the request).
 """
 from __future__ import annotations
 
@@ -81,6 +84,13 @@ class AuthenticatedUser:
     auth_kind: AuthKind = "jwt"
     key_scopes: Optional[list[str]] = None
     api_key_hash: Optional[str] = None
+    # The key's own `expires_at` (ISO 8601), carried the same way `key_scopes`
+    # is: loaded once in `_authenticate_api_key` and never re-read from
+    # DynamoDB for the rest of the request. `None` means the key has no
+    # expiry, not that the field is unknown — the API-key path above has
+    # already resolved the item before this object is built. Unset (`None`)
+    # on the JWT path, where there is no key to expire.
+    key_expires_at: Optional[str] = None
 
     @property
     def is_admin(self) -> bool:
@@ -329,6 +339,7 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         auth_kind="api_key",
         key_scopes=scopes,
         api_key_hash=key_hash,
+        key_expires_at=expires_at,
     )
 
 
