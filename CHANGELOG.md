@@ -56,6 +56,16 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   count toward the reservation bound. Previously the route accepted `thinking` with a 200
   and did not forward it.
 
+- `GET /api/mvp/me/permissions` now returns `key_expires_at` (ISO 8601, or
+  `null` for a key with no expiry) alongside `key_scopes`, populated only
+  when `auth_kind` is `api_key`. A client holding a narrow API key (one
+  without `apikeys:read-self`) previously had no way to read its own key's
+  expiry short of waiting for the first `401`; `GET /me/api-keys`, which does
+  carry `expires_at`, lists every key the owner holds and needs a scope a key
+  minted only for `messages:send` does not have. `AuthenticatedUser` already
+  loaded the value to enforce the expiry at authentication time, so this
+  carries it the same way `key_scopes` already is.
+
 - Claude Sonnet 5.5 as `claude-sonnet-5-5`, served from `us.anthropic.claude-sonnet-5-5`
   in a US deployment and from the Japan profile `jp.anthropic.claude-sonnet-5-5` (Tokyo
   and Osaka) in a deployment whose inference boundary is Japan. It carries its own

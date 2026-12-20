@@ -130,7 +130,14 @@ class MePermissionsResponse(BaseModel):
     permissions are the key's scopes intersected with the owner's roles (so a
     key never shows more than it can actually use), for a JWT they are the
     role-derived set. `key_scopes` is populated only for API-key auth so a
-    client can see the raw grant vs the effective intersection.
+    client can see the raw grant vs the effective intersection. `key_expires_at`
+    (ISO 8601, or `null` for a key with no expiry) is populated the same way:
+    only for API-key auth, straight from the record the gateway already
+    validated this request against. This is the ONLY place a key's own expiry
+    is readable with the key itself — `GET /me/api-keys` (which lists every key
+    the owner holds, including this one) needs `apikeys:read-self`, a scope a
+    key minted for sending messages does not carry, and granting it just to
+    read one expiry would also let the key list the owner's other keys.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -138,6 +145,7 @@ class MePermissionsResponse(BaseModel):
     auth_kind: str
     roles: list[str]
     key_scopes: Optional[list[str]] = None
+    key_expires_at: Optional[str] = None
     permissions: list[str]
 
 
@@ -159,6 +167,7 @@ def me_permissions(
         auth_kind=user.auth_kind,
         roles=list(user.roles),
         key_scopes=(list(user.key_scopes) if user.auth_kind == "api_key" else None),
+        key_expires_at=(user.key_expires_at if user.auth_kind == "api_key" else None),
         permissions=effective_permissions(user),
     )
 

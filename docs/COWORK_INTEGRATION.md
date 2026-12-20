@@ -207,7 +207,7 @@ The backend caps `max_tokens` at 65536 per request. Cowork lets you configure a 
 - `sk-stratoclave-...` -> API-key path: SHA-256 hash, DynamoDB `ApiKeys` lookup, revocation and expiration checks, owner load from `Users`.
 - Anything else -> Cognito `access_token` path: JWKS key fetch, `RS256` verification, `token_use == "access"` assertion, `client_id` claim check, then `Users` lookup.
 
-In both cases the handler produces the same `AuthenticatedUser` dataclass. For API-key callers, `AuthenticatedUser.auth_kind = "api_key"` and `AuthenticatedUser.key_scopes` is populated from the key's scopes. The authorization helper `user_has_permission(user, permission)` then enforces the AND of the owner's roles and the key's scopes.
+In both cases the handler produces the same `AuthenticatedUser` dataclass. For API-key callers, `AuthenticatedUser.auth_kind = "api_key"` and `AuthenticatedUser.key_scopes` is populated from the key's scopes. The authorization helper `user_has_permission(user, permission)` then enforces the AND of the owner's roles and the key's scopes. `AuthenticatedUser.key_expires_at` is populated from the key's own `expires_at` the same way, and is surfaced read-only via `GET /api/mvp/me/permissions` so a client holding only the key can find out when it expires without the `apikeys:read-self` scope that `GET /me/api-keys` requires.
 
 ### The `/v1/models` endpoint
 

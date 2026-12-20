@@ -493,7 +493,8 @@ bearer token with a lifetime longer than an `access_token`'s 1 hour.
     │                              │   → Load owner from Users
     │                              │   → AuthenticatedUser(
     │                              │       auth_kind="api_key",
-    │                              │       key_scopes=[...])
+    │                              │       key_scopes=[...],
+    │                              │       key_expires_at=...)
     │                              │
     │                              │  On require_permission(X):
     │                              │   allow iff owner.roles.covers(X)
@@ -505,6 +506,13 @@ The plaintext of an API key is returned **once**, in the response to
 SHA-256 hash is persisted. The `x-api-key` header is accepted as an
 alternative to `Authorization: Bearer` for clients that cannot set the
 `Authorization` header.
+
+A client holding only the key (no `apikeys:read-self` scope) can still learn
+when its own key expires: `GET /api/mvp/me/permissions` returns
+`key_expires_at` alongside `key_scopes` for `auth_kind == "api_key"`. This is
+narrower than `GET /me/api-keys`, which lists every key the owner holds and
+needs `apikeys:read-self` — a scope a key minted only for sending messages
+does not carry.
 
 Revoking a key is a conditional update that takes effect on the next request
 (no in-process caching). When a user is deleted or switched to a new tenant,
