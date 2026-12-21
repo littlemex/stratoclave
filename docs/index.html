@@ -400,6 +400,7 @@ footer a{color:var(--ink2)}
       <a href="#console" data-t="nav.console">Console</a>
       <a href="#newmodels" data-t="nav.newmodels">Models</a>
       <a href="#why" data-t="nav.why">Guarantee</a>
+      <a href="#agents" data-t="nav.agents">Agents</a>
       <a href="#start" data-t="nav.start">Start</a>
     </nav>
     <div class="lang" role="group" aria-label="Language">
@@ -1031,6 +1032,43 @@ STRATOCLAVE_PRIVATE_ALLOWED_PRINCIPALS=arn:aws:iam::123456789012:root</pre></div
   </div>
 </section>
 
+<section id="agents" class="band">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <div class="eyebrow" data-t="ag.eyebrow">For agents too</div>
+      <h2 data-t="ag.h">Claude Code and codex each run through their own key, not yours.</h2>
+      <p class="lede" data-t="ag.lede"><code>stratoclave claude</code> and <code>stratoclave codex</code> launch the tool as a subprocess with a key minted for that one process: limited to one scope, timed out automatically, and revoked on exit. The key has no budget of its own: it spends against the same tenant pool, user quota and model quota as any other call from the person who launched it.</p>
+    </div>
+
+    <div class="tagflow logflow rv">
+      <div class="tf-step">
+        <div class="tf-n">1</div>
+        <h3 data-t="ag.s1">A key for one subprocess</h3>
+        <div class="codewrap"><pre class="term wrap">stratoclave claude --model claude-opus-5-5 -- "Refactor this module"
+stratoclave codex --model openai.gpt-5.6-sol -- "Add tests for this module"</pre></div>
+        <p class="muted" data-t="ag.s1p">The wrapper mints an ephemeral <code>sk-stratoclave-*</code> key limited to <code>messages:send</code> (or <code>responses:send</code> for codex) with a 30-minute expiry (the ephemeral-key ceiling is 60 minutes), hands it to the subprocess as <code>ANTHROPIC_API_KEY</code> or <code>STRATOCLAVE_OPENAI_KEY</code>, and revokes it on exit.</p>
+      </div>
+      <div class="tf-step">
+        <div class="tf-n">2</div>
+        <h3 data-t="ag.s2">The same three budgets</h3>
+        <p data-t="ag.s2p">Every call from that key still reserves against the tenant's dollar pool, the launching user's token quota and the model's dollar quota in the one atomic transaction every other call goes through. A key scoped to one agent process cannot spend past what the person who launched it could already spend.</p>
+      </div>
+      <div class="tf-step">
+        <div class="tf-n">3</div>
+        <h3 data-t="ag.s3">Named in the log, not anonymous</h3>
+        <p data-t="ag.s3p">Bedrock's invocation log and a self-hosted endpoint's access log both receive <code>sc_user</code>, so an agent's spend is filed under the person who launched it, the same way a human's own call is.</p>
+      </div>
+    </div>
+
+    <div class="chips rv" style="margin-top:28px">
+      <div class="chip"><b data-t="ag.c1">Two of the three compatible APIs</b><span data-t="ag.c1p">Claude Code speaks the Anthropic Messages API; codex speaks the OpenAI Responses API. Both reach the same gateway, budgets and ledger.</span></div>
+      <div class="chip"><b data-t="ag.c2">Bounded to the same regions</b><span data-t="ag.c2p">A deployment closed to one country with <a href="#residency"><code>STRATOCLAVE_INFERENCE_REGIONS</code></a> closes an agent's calls the same way; a model that can run outside is refused before any budget is touched.</span></div>
+      <div class="chip"><b data-t="ag.c3">Revocable mid-task</b><span data-t="ag.c3p"><code>stratoclave api-key revoke &lt;key_id&gt;</code> revokes a key, whether a person or an agent wrapper is holding it; revocation takes effect on its next request.</span></div>
+      <div class="chip"><b data-t="ag.c4">No separate control plane</b><span data-t="ag.c4p">An agent's key is a row in the same <code>ApiKeys</code> table as a person's key, and it writes to the same audit log; there is nothing separate to run.</span></div>
+    </div>
+  </div>
+</section>
+
 <section id="start">
   <div class="wrap">
     <div class="sec-head rv">
@@ -1626,6 +1664,26 @@ Object.assign(window.__JA, {
   'ui.s7': '料金', 'ui.s7.cap': 'モデルとトークンの種類ごとの実効単価です。レビュー済みの既定値に、運用者の上書きを重ねて表示します。',
   'ui.s8': '信頼する AWS アカウント', 'ui.s8.cap': 'SSO と STS でのサインインを受け入れる AWS アカウントの一覧です。アカウントごとに、ユーザーの作り方と許可するロールのパターンを決めます。',
 });
+Object.assign(window.__JA, {
+  'nav.agents': 'エージェント',
+  'ag.eyebrow': 'エージェントにも',
+  'ag.h': 'Claude Code も codex も、あなたの鍵ではなく自分の鍵で動く。',
+  'ag.lede': '<code>stratoclave claude</code> と <code>stratoclave codex</code> は、起動するサブプロセス 1 つのために鍵を発行してからツールを起動します。できることは 1 つの権限だけに絞られ、時間が来れば自動で切れ、終了すれば失効します。この鍵自体には予算はありません。支出は、起動した本人の他の呼び出しと同じ、テナントのプール、利用者の枠、モデルの枠から引かれます。',
+  'ag.s1': 'サブプロセス 1 つに鍵 1 つ',
+  'ag.s1p': 'ラッパーは起動前に、<code>messages:send</code> (codex なら <code>responses:send</code>) だけに絞った使い捨ての <code>sk-stratoclave-*</code> 鍵を、有効期限 30 分で発行します (使い捨て鍵の上限は 60 分)。これを <code>ANTHROPIC_API_KEY</code> または <code>STRATOCLAVE_OPENAI_KEY</code> としてサブプロセスに渡し、終了時に失効させます。',
+  'ag.s2': '同じ 3 つの予算',
+  'ag.s2p': 'その鍵からの呼び出しも、テナントのドルのプール、起動した人のトークンの枠、モデルのドルの枠という 3 つを、他のすべての呼び出しと同じ 1 回の原子的な取引で確保します。1 つのエージェントの工程に絞った鍵でも、起動した本人がもともと使える額を超えて使うことはできません。',
+  'ag.s3': 'ログに名前が残り、匿名にならない',
+  'ag.s3p': 'Bedrock の呼び出しログと自前エンドポイントのアクセスログは、どちらも sc_user を受け取ります。エージェントの支出も、人が自分で呼んだときと同じように、起動した人の名目の下に記録されます。',
+  'ag.c1': '3 つのうち 2 つの互換 API',
+  'ag.c1p': 'Claude Code は Anthropic の Messages API を話し、codex は OpenAI の Responses API を話します。どちらも同じゲートウェイ、同じ予算、同じ台帳に届きます。',
+  'ag.c2': '人と同じ地域の範囲に収まる',
+  'ag.c2p': '<code>STRATOCLAVE_INFERENCE_REGIONS</code> である国に閉じたデプロイは、エージェントの呼び出しも同じように閉じます。範囲の外でも動けるモデルは、予算を確保する前に断られます。',
+  'ag.c3': '作業の途中でも失効できる',
+  'ag.c3p': '<code>stratoclave api-key revoke &lt;key_id&gt;</code> は、人の鍵でもエージェントのラッパーの鍵でも失効させます。失効は次の呼び出しから効きます。',
+  'ag.c4': '専用の管理画面はいらない',
+  'ag.c4p': 'エージェントの鍵も、人の鍵と同じ ApiKeys テーブルの 1 行で、同じ監査ログに書かれます。別に動かすものはありません。',
+});
 </script>
 <script>
 (() => {
@@ -1696,7 +1754,7 @@ const secIO = new IntersectionObserver((es) => {
     for (const a of navLinks) a.classList.toggle('on', a.getAttribute('href') === '#' + e.target.id);
   }
 }, { rootMargin: '-45% 0px -50% 0px' });
-['onboard', 'tenants', 'tags', 'console', 'newmodels', 'why', 'start'].forEach((id) => { const s = document.getElementById(id); if (s) secIO.observe(s); });
+['onboard', 'tenants', 'tags', 'console', 'newmodels', 'why', 'agents', 'start'].forEach((id) => { const s = document.getElementById(id); if (s) secIO.observe(s); });
 
 /* ---------- details: animate height ---------- */
 for (const d of $$('details.more')) {
