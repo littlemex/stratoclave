@@ -150,4 +150,37 @@ describe('cdk synth (real bin/iac.ts) — every context-gated stack, cdk-nag mus
     },
     120_000,
   );
+
+  test(
+    'STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw: synth succeeds with zero AwsSolutions errors (REST API + VPC Link + dedicated NLB)',
+    () => {
+      const result = synth([], {
+        STRATOCLAVE_CLOUDFRONT_ORIGIN: 'apigw',
+        STRATOCLAVE_ORIGIN_VERIFY_SECRET: 'a'.repeat(32),
+      });
+      const errorLines = result.output
+        .split('\n')
+        .filter((line) => line.includes('[Error at') && line.includes('AwsSolutions-'));
+      expect(errorLines).toEqual([]);
+      expect(result.failed).toBe(false);
+    },
+    120_000,
+  );
+
+  test(
+    'STRATOCLAVE_ECS_EGRESS=isolated (combined with the apigw ingress): synth succeeds with zero AwsSolutions errors (interface + gateway VPC endpoints)',
+    () => {
+      const result = synth([], {
+        STRATOCLAVE_CLOUDFRONT_ORIGIN: 'apigw',
+        STRATOCLAVE_ORIGIN_VERIFY_SECRET: 'a'.repeat(32),
+        STRATOCLAVE_ECS_EGRESS: 'isolated',
+      });
+      const errorLines = result.output
+        .split('\n')
+        .filter((line) => line.includes('[Error at') && line.includes('AwsSolutions-'));
+      expect(errorLines).toEqual([]);
+      expect(result.failed).toBe(false);
+    },
+    120_000,
+  );
 });

@@ -1,0 +1,54 @@
+/**
+ * Pure resolution for `STRATOCLAVE_ECS_EGRESS` — same shape as
+ * `lib/region-config.ts` / `lib/entry-config.ts`: a pure function over a
+ * plain env object, unit-testable with no `cdk synth` subprocess.
+ *
+ * This is the egress half of the VPC Block Public Access fix (the ingress
+ * half is `lib/entry-config.ts`'s `cloudfrontOrigin: 'apigw'`). The two are
+ * independent knobs on purpose: `apigw` alone already restores service under
+ * BPA's `block-ingress` mode (today's incident), but the backend's own
+ * egress — Bedrock, STS, Cognito, DynamoDB, ECR, CloudWatch Logs, SSM, and
+ * the AWS Price List API — still goes out through the account's internet
+ * gateway with no NAT Gateway in front of it (`lib/network-stack.ts`'s
+ * `natGateways: 0`, ECS tasks in `PUBLIC` subnets with `assignPublicIp:
+ * true`). That egress breaks too under BPA's `block-bidirectional` mode
+ * (which blocks NAT Gateway traffic as well — a plain public-IP ENI with no
+ * NAT in front of it fails even earlier, under `block-ingress` already; see
+ * GitHub Issue for the real-machine finding behind that sentence), and
+ * coupling its fix to `cloudfrontOrigin` would force every `apigw` adopter
+ * into an ECS network change whether or not they need it today.
+ *
+ *   - `public` (default, unset/empty): byte-identical to today. ECS tasks in
+ *     `PUBLIC` subnets, `assignPublicIp: true`, no VPC endpoints. Works
+ *     under no BPA mode at all except by accident (a direct internet-facing
+ *     ENI's traffic is not on BPA's narrow "NAT Gateway / egress-only
+ *     gateway" exemption list under `block-ingress`, and is blocked outright
+ *     under `block-bidirectional`).
+ *   - `isolated`: ECS tasks move into the VPC's existing `PRIVATE_ISOLATED`
+ *     subnets (the same ones the internal ALB already uses — no new subnet
+ *     type), lose their public IPs, and the VPC gains interface endpoints
+ *     for every AWS service the backend calls at runtime plus gateway
+ *     endpoints for DynamoDB and S3. None of this depends on an internet
+ *     gateway or a NAT Gateway, so it is unaffected by BPA in either mode.
+ */
+
+export type EcsEgressMode = 'public' | 'isolated';
+
+const ECS_EGRESS_MODES: readonly EcsEgressMode[] = ['public', 'isolated'];
+
+export type Env = Record<string, string | undefined>;
+
+/**
+ * Resolve `STRATOCLAVE_ECS_EGRESS`. Trim, lowercase, empty-or-unset defaults
+ * to `'public'` (today's behaviour, unchanged) — same convention as every
+ * other env-driven mode this app resolves.
+ */
+export function resolveEcsEgressMode(env: Env): EcsEgressMode {
+  const raw = (env.STRATOCLAVE_ECS_EGRESS || 'public').trim().toLowerCase();
+  if (!ECS_EGRESS_MODES.includes(raw as EcsEgressMode)) {
+    throw new Error(
+      `STRATOCLAVE_ECS_EGRESS must be one of ${ECS_EGRESS_MODES.join(', ')} (got "${env.STRATOCLAVE_ECS_EGRESS}").`,
+    );
+  }
+  return raw as EcsEgressMode;
+}

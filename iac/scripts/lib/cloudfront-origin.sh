@@ -67,7 +67,7 @@ cfo_default_origin() {
 # 0 if `$1` (already normalized) is a valid STRATOCLAVE_CLOUDFRONT_ORIGIN value.
 cfo_validate_origin() {
   case "$1" in
-    public|vpc-expand|vpc-switch|vpc-contract|vpc) return 0 ;;
+    public|vpc-expand|vpc-switch|vpc-contract|vpc|apigw) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -154,6 +154,23 @@ cfo_migration_decision() {
       fi
       if [ "$live_public_origin_declared" = "true" ]; then
         echo "A live internet-facing ALB exists and this distribution still declares the public ALBOrigin (vpc-contract has not deployed successfully yet, or was skipped). STRATOCLAVE_CLOUDFRONT_ORIGIN=vpc (also the default when unset) would make AlbStack delete the public ALB's exports in the SAME deploy where FrontendStack/EcsStack still import them — CloudFormation refuses that outright ('Export ... cannot be deleted as it is in use by ...'). Run the four steps in order, each as its own deploy: STRATOCLAVE_CLOUDFRONT_ORIGIN=vpc-expand, then =vpc-switch, then =vpc-contract, then =vpc. A FRESH deployment with no existing public ALB is unaffected by this guard and may set vpc directly. See docs/DEPLOYMENT.md, 'Migrating an existing public deployment to a VPC origin'."
+        return 1
+      fi
+      return 0
+      ;;
+    apigw)
+      # `apigw` never touches the ALB at all (see lib/entry-config.ts's
+      # `apigw` doc) — it is a direct, one-deploy replacement for `vpc`,
+      # reached safely from `vpc` (today's default) with no expand/switch/
+      # contract dance of its own. It is NOT safe to jump straight to it
+      # from `public` (or from a `vpc-expand`/`vpc-switch`/`vpc-contract`
+      # step that still has a LIVE public ALB): AlbStack would try to
+      # delete the public ALB's exports in the SAME deploy where
+      # FrontendStack/EcsStack stop importing them, the exact deadlock
+      # `vpc-contract` exists to avoid for the `vpc` migration — `apigw`
+      # does not get its own copy of that dance, it relies on `vpc`'s.
+      if [ "$migrating" = true ]; then
+        echo "STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw cannot be deployed directly while a live internet-facing public ALB still exists for this prefix: AlbStack would try to delete its exports in the SAME deploy where FrontendStack/EcsStack stop importing them, which CloudFormation refuses. Finish the existing public-to-VPC-origin migration first (vpc-expand, then vpc-switch, then vpc-contract, then vpc — see docs/DEPLOYMENT.md, 'Migrating an existing public deployment to a VPC origin'), then deploy STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw from that 'vpc' state, which has no public ALB left to conflict with."
         return 1
       fi
       return 0

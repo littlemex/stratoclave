@@ -331,6 +331,31 @@ export function resolveEntryConfig(env: Env, bodyRegion: string): EntryConfig {
  *     public bypass for an existing deployment — see docs/DEPLOYMENT.md's
  *     migration section, which names it plainly rather than leaving it
  *     implied by the state name.
+ *   - `apigw` (2026-12, VPC BPA incident): the CloudFront-to-ALB hop stops
+ *     being either a public ALB OR a CloudFront VPC origin, and becomes
+ *     CloudFront -> a Regional REST API (response streaming, `STREAM`
+ *     transfer mode) -> an API Gateway VPC Link -> a dedicated internal NLB
+ *     (`lib/api-gateway-ingress-stack.ts`) -> the SAME internal ALB `vpc`
+ *     mode already builds, on the SAME plain-HTTP :80 listener. Nothing
+ *     about the internal ALB changes shape between `vpc` and `apigw` — only
+ *     what reaches it changes — which is why this is a direct, one-deploy
+ *     replacement for `vpc`, not a fifth migration state needing its own
+ *     expand/switch/contract dance: `vpc`'s whole dance exists to avoid
+ *     replacing a LIVE public ALB in place, and `apigw` never touches the
+ *     ALB at all.
+ *
+ *     This exists because AWS VPC Block Public Access (BPA), in either
+ *     `block-ingress` or `block-bidirectional` mode, explicitly and
+ *     unconditionally blocks ALL traffic — inbound and outbound — through a
+ *     CloudFront VPC origin (and through a public ALB, in case anyone
+ *     reads `public` as the fallback for this: it is equally blocked). See
+ *     https://docs.aws.amazon.com/vpc/latest/userguide/security-vpc-bpa-basics.html,
+ *     "AWS service impact and support". API Gateway's VPC Link ENIs are not
+ *     on that blocked list (they are a PrivateLink-style attachment, not an
+ *     internet/egress-only-gateway path) — see
+ *     docs/DEPLOYMENT.md's "VPC Block Public Access" section for the full
+ *     comparison this mode was chosen from, and GitHub Issue #352 for the
+ *     incident this fixes.
  *
  * Rollback is the same five states read backwards, with the same ordering
  * constraint reversed: going back (`vpc` -> `vpc-contract` -> `vpc-switch` ->
@@ -357,7 +382,8 @@ export type CloudfrontOriginMode =
   | 'vpc-expand'
   | 'vpc-switch'
   | 'vpc-contract'
-  | 'vpc';
+  | 'vpc'
+  | 'apigw';
 
 const CLOUDFRONT_ORIGIN_MODES: readonly CloudfrontOriginMode[] = [
   'public',
@@ -365,7 +391,21 @@ const CLOUDFRONT_ORIGIN_MODES: readonly CloudfrontOriginMode[] = [
   'vpc-switch',
   'vpc-contract',
   'vpc',
+  'apigw',
 ];
+
+/**
+ * `true` for every mode that needs the internal ALB's plain :80 listener to
+ * be reached by something OTHER than a CloudFront VPC origin ENI placed
+ * directly in its subnets. Today that is only `apigw` (API Gateway's VPC
+ * Link, via `lib/api-gateway-ingress-stack.ts`'s NLB) — split out as its own
+ * predicate, rather than six call sites each spelling `=== 'apigw'`, for the
+ * same reason `hasCloudFrontLeg`/`hasPrivateLinkLeg` exist: one place to
+ * update if a second non-VPC-origin ingress is ever added.
+ */
+export function usesApiGatewayIngress(mode: CloudfrontOriginMode): boolean {
+  return mode === 'apigw';
+}
 
 /**
  * The SILENT default (unset/empty `STRATOCLAVE_CLOUDFRONT_ORIGIN`) for a

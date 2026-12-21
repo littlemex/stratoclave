@@ -160,9 +160,22 @@ if [ -z "$CLOUDFRONT_ORIGIN" ]; then
   CLOUDFRONT_ORIGIN="$(cfo_default_origin "$ENTRY")"
 fi
 cfo_validate_origin "$CLOUDFRONT_ORIGIN" || {
-  echo "[ERROR] STRATOCLAVE_CLOUDFRONT_ORIGIN must be public, vpc-expand, vpc-switch, or vpc (got '${STRATOCLAVE_CLOUDFRONT_ORIGIN}')" >&2
+  echo "[ERROR] STRATOCLAVE_CLOUDFRONT_ORIGIN must be public, vpc-expand, vpc-switch, vpc-contract, vpc, or apigw (got '${STRATOCLAVE_CLOUDFRONT_ORIGIN}')" >&2
   exit 1
 }
+
+# `STRATOCLAVE_ECS_EGRESS` (lib/egress-config.ts). Only read here for the
+# VPC BPA pre-flight below; `cdk deploy` itself re-validates it independently
+# (same two-places-agree convention as every other env knob this script
+# reads).
+ECS_EGRESS="${STRATOCLAVE_ECS_EGRESS:-public}"
+case "$ECS_EGRESS" in
+  public|isolated) ;;
+  *)
+    echo "[ERROR] STRATOCLAVE_ECS_EGRESS must be public or isolated (got '${STRATOCLAVE_ECS_EGRESS}')" >&2
+    exit 1
+    ;;
+esac
 COMBO_ERROR="$(cfo_check_combo "$ENTRY" "$CLOUDFRONT_ORIGIN")" || {
   echo "[ERROR] $COMBO_ERROR" >&2
   exit 1
@@ -590,7 +603,11 @@ check_cloudfront_origin_migration_guard
 # OPEN) on a lookup error or on finding zero subnets — fixed to fail CLOSED
 # (refuse the deploy) on either, below.
 check_vpc_origin_az_support() {
-  if [ "$CLOUDFRONT_ORIGIN" = "public" ]; then
+  # `apigw` never builds a `AWS::CloudFront::VpcOrigin` at all (see
+  # lib/entry-config.ts's `apigw` doc) — CloudFront's origin is API
+  # Gateway's own regional domain, reached through a VPC Link, which carries
+  # no such AZ restriction. Skip, same as `public`.
+  if [ "$CLOUDFRONT_ORIGIN" = "public" ] || [ "$CLOUDFRONT_ORIGIN" = "apigw" ]; then
     return 0
   fi
   local vpc_id
@@ -661,6 +678,48 @@ check_vpc_origin_az_support() {
   log_info "VPC-origin AZ pre-flight: all of this deployment's AZs support CloudFront VPC origins."
 }
 check_vpc_origin_az_support
+
+# VPC Block Public Access (BPA) pre-flight (2026-12 incident — see
+# lib/entry-config.ts's `apigw` doc and GitHub Issue for the full writeup).
+# AWS VPC BPA, in EITHER mode, unconditionally blocks a CloudFront VPC
+# origin AND a public ALB — `STRATOCLAVE_CLOUDFRONT_ORIGIN` values
+# `public`/`vpc-expand`/`vpc-switch`/`vpc-contract`/`vpc` all depend on one
+# of those two, so every one of them is broken the moment BPA is on in this
+# account/region, regardless of which mode. Fail loudly, before `cdk
+# deploy` ever runs, rather than letting an operator discover this only
+# once CloudFront starts returning errors in production.
+#
+# A real-machine EC2 test (not merely the AWS doc's general wording) found
+# that `block-ingress` ALSO breaks a plain public-IP ENI with no NAT
+# Gateway in front of it — AWS's own "outbound-initiated connections still
+# work" carve-out under `block-ingress` applies only to NAT Gateway and
+# egress-only internet gateway traffic, not to an EC2/ECS task with its own
+# public IP. So `STRATOCLAVE_ECS_EGRESS=public` (today's default — ECS
+# tasks with public IPs, no NAT Gateway) is refused here too whenever BPA
+# is on in either mode, not only under `block-bidirectional`.
+check_vpc_bpa_compatibility() {
+  local bpa_mode
+  bpa_mode=$(aws ec2 describe-vpc-block-public-access-options --region "$REGION" \
+    --query 'VpcBlockPublicAccessOptions.InternetGatewayBlockMode' --output text 2>/dev/null) || {
+    log_info "VPC BPA pre-flight: could not read this account/region's VPC Block Public Access setting (insufficient permissions, or an older AWS CLI). Skipping — if BPA is on, the deploy will fail later at CloudFront/ECS runtime instead of here."
+    return 0
+  }
+  if [ -z "$bpa_mode" ] || [ "$bpa_mode" = "None" ] || [ "$bpa_mode" = "off" ]; then
+    log_info "VPC BPA pre-flight: VPC Block Public Access is off in $REGION for this account."
+    return 0
+  fi
+  log_info "VPC BPA pre-flight: VPC Block Public Access is '$bpa_mode' in $REGION for this account."
+  if [ "$ENTRY" != "private" ] && [ "$CLOUDFRONT_ORIGIN" != "apigw" ]; then
+    log_error "VPC Block Public Access is '$bpa_mode' in $REGION, but STRATOCLAVE_CLOUDFRONT_ORIGIN='$CLOUDFRONT_ORIGIN' depends on a CloudFront VPC origin or a public ALB — AWS documents BOTH as fully blocked under VPC BPA, in either mode (https://docs.aws.amazon.com/vpc/latest/userguide/security-vpc-bpa-basics.html). Deploy STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw instead (see docs/DEPLOYMENT.md, 'API Gateway origin (BPA-safe)'), or have an administrator turn VPC BPA off / add an account exclusion for this VPC if that is acceptable for this account."
+    exit 1
+  fi
+  if [ "${ECS_EGRESS:-public}" != "isolated" ]; then
+    log_error "VPC Block Public Access is '$bpa_mode' in $REGION, but STRATOCLAVE_ECS_EGRESS='${ECS_EGRESS:-public}' leaves ECS tasks with a public IP and no NAT Gateway — confirmed by a real-machine test (not just the AWS doc's general wording) to fail under BOTH BPA modes, not just block-bidirectional: the doc's 'outbound-initiated connections still work' carve-out under block-ingress names NAT Gateway and egress-only internet gateways specifically, not a plain public-IP ENI. Deploy with STRATOCLAVE_ECS_EGRESS=isolated (see docs/DEPLOYMENT.md, 'Isolated ECS egress')."
+    exit 1
+  fi
+  log_info "VPC BPA pre-flight: STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw and STRATOCLAVE_ECS_EGRESS=isolated — neither depends on this account's internet gateway, so VPC BPA does not block this deployment."
+}
+check_vpc_bpa_compatibility
 
 if [ ! -d "$IAC_DIR/node_modules" ]; then
   log_info "Installing CDK dependencies..."

@@ -4,8 +4,9 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as cr from 'aws-cdk-lib/custom-resources';
 import { Construct } from 'constructs';
 import { applyCommonTags, paramPath, putStringParameter } from './_common';
-import { hasCloudFrontLeg, hasPrivateLinkLeg } from './entry-config';
+import { hasCloudFrontLeg, hasPrivateLinkLeg, usesApiGatewayIngress } from './entry-config';
 import type { CloudfrontOriginMode } from './entry-config';
+import type { EcsEgressMode } from './egress-config';
 
 export interface NetworkStackProps extends cdk.StackProps {
   /** Prefix applied to all resource names */
@@ -66,6 +67,23 @@ export interface NetworkStackProps extends cdk.StackProps {
    * of that invariant anyway (defence in depth, not the primary guard).
    */
   cloudfrontOrigin?: CloudfrontOriginMode;
+
+  /**
+   * `STRATOCLAVE_ECS_EGRESS` (see `lib/egress-config.ts`). @default 'public'
+   *
+   * `'public'`: exactly today — ECS tasks in the `Public` subnet group,
+   * `assignPublicIp: true`, `ecsSecurityGroup` egressing to `0.0.0.0/0` on
+   * :443/:53 directly. `'isolated'` moves ECS into the `PrivateIsolated`
+   * subnet group (built regardless of `cloudfrontOrigin` whenever either
+   * knob needs it — see `needsIsolatedSubnets` below) and adds interface
+   * endpoints for every AWS service the backend calls at runtime, plus
+   * gateway endpoints for DynamoDB and S3. `ecsSecurityGroup`'s own egress
+   * narrows from "anywhere on :443/:53" to "this VPC's CIDR only" in that
+   * mode — the endpoints' own security group is what actually gates which
+   * AWS APIs are reachable, so this is strictly tighter than today's rule,
+   * not merely differently-shaped.
+   */
+  ecsEgressMode?: EcsEgressMode;
 }
 
 /**
@@ -135,12 +153,42 @@ export class NetworkStack extends cdk.Stack {
   public readonly internalAlbSecurityGroup?: ec2.SecurityGroup;
   /** Only created when `entryMode === 'private'` or `'both'`. */
   public readonly nlbSecurityGroup?: ec2.SecurityGroup;
+  /**
+   * The security group of the internal NLB that `lib/api-gateway-ingress-stack.ts`
+   * puts behind an API Gateway VPC Link — only created when `cloudfrontOrigin
+   * === 'apigw'` (`usesApiGatewayIngress`). Same shape as `nlbSecurityGroup`
+   * above (egress to the internal ALB only, on :80 — this NLB forwards to
+   * the internal ALB's plain HTTP listener, the same one `vpc` mode's
+   * CloudFront VPC origin already talks to, not the HTTPS one `'both'`
+   * mode's PrivateLink NLB uses), kept as its own field rather than reusing
+   * `nlbSecurityGroup` because the two NLBs serve different entry modes
+   * (`apigw` is a `cloudfrontOrigin` value under `entryMode: 'cloudfront'`;
+   * `nlbSecurityGroup` only exists under `entryMode: 'private'`/`'both'`)
+   * and are never both present in the same deployment today, but keeping
+   * them separate means adding the `both`-equivalent combination later (API
+   * Gateway ingress alongside a PrivateLink publication) does not require
+   * re-deciding which NLB a security group belongs to.
+   */
+  public readonly apiGatewayNlbSecurityGroup?: ec2.SecurityGroup;
+  /**
+   * Where `lib/ecs-stack.ts`'s `FargateService` runs and whether it gets a
+   * public IP — resolved here (not re-derived in `bin/iac.ts` or
+   * `ecs-stack.ts`) so the ONE place that decides whether the isolated
+   * subnets and the VPC endpoints below exist is also the place that hands
+   * out the matching subnet selection, with no way for the two to disagree.
+   * `{ subnetType: PUBLIC }` under `ecsEgressMode: 'public'` (today,
+   * unchanged); `{ subnetType: PRIVATE_ISOLATED }` under `'isolated'`.
+   */
+  public readonly ecsVpcSubnets: ec2.SubnetSelection;
+  /** `true` under `ecsEgressMode: 'isolated'` — `lib/ecs-stack.ts` reads this to decide `assignPublicIp`. */
+  public readonly ecsAssignPublicIp: boolean;
 
   constructor(scope: Construct, id: string, props: NetworkStackProps) {
     super(scope, id, props);
 
     const entryMode = props.entryMode ?? 'cloudfront';
     const cloudfrontOrigin = props.cloudfrontOrigin ?? 'public';
+    const ecsEgressMode = props.ecsEgressMode ?? 'public';
     if (cloudfrontOrigin !== 'public' && entryMode === 'private') {
       // Primary guard is `resolveCloudfrontOriginConfig` in lib/entry-config.ts,
       // which runs before any stack is constructed. This throw only fires if a
@@ -160,7 +208,17 @@ export class NetworkStack extends cdk.Stack {
     // them (vpc-expand/vpc-switch build the internal ALB alongside the public
     // one; vpc builds only the internal one) — see entry-config.ts's doc for
     // why there is no fourth, "no isolated subnets but still vpc" state.
-    const needsIsolatedSubnets = cloudfrontOrigin !== 'public';
+    const needsIsolatedSubnets = cloudfrontOrigin !== 'public' || ecsEgressMode === 'isolated';
+    // `apigw` (API Gateway VPC Link ingress, see lib/entry-config.ts) never
+    // puts CloudFront in front of the internal ALB directly — CloudFront's
+    // origin is the REST API's own regional domain, which reaches the ALB
+    // through `lib/api-gateway-ingress-stack.ts`'s NLB instead. So, unlike
+    // every other non-`public` value, `apigw` must NOT get the CloudFront
+    // origin-facing-prefix-list rule on `internalAlbSecurityGroup` below
+    // (that rule would describe a network path that does not exist on this
+    // mode, which is exactly the kind of stale rule `needsPublicAlbSg` was
+    // introduced to stop having — see its own doc a few lines down).
+    const apiGatewayIngress = usesApiGatewayIngress(cloudfrontOrigin);
     // Whether `albSecurityGroup` has a live, public ALB actually attached
     // to it at all — hoisted here (not just computed inline where the
     // CloudFront-prefix-list rule is added below) because
@@ -176,7 +234,7 @@ export class NetworkStack extends cdk.Stack {
     // entirely on whatever CDK's `attachToApplicationTargetGroup` adds on
     // its own via the service's `connections` object instead of being
     // stated here alongside every other rule in this stack).
-    const needsPublicAlbSg = cloudfrontOrigin !== 'vpc';
+    const needsPublicAlbSg = cloudfrontOrigin !== 'vpc' && !apiGatewayIngress;
 
     this.vpc = new ec2.Vpc(this, 'Vpc', {
       vpcName: `${props.prefix}-vpc`,
@@ -326,7 +384,13 @@ export class NetworkStack extends cdk.Stack {
       // `internalAlbSecurityGroup`'s field doc for why the origin-facing
       // prefix list is accepted here even though this ALB has no public
       // address of its own.
-      if (this.internalAlbSecurityGroup) {
+      // `!apiGatewayIngress`: under `apigw`, CloudFront never reaches the
+      // internal ALB directly at all (its origin is the REST API's regional
+      // domain — see `usesApiGatewayIngress`'s doc and the NLB security
+      // group block below) — admitting the origin-facing prefix list here
+      // too would be a rule describing a network path that does not exist
+      // on this mode.
+      if (this.internalAlbSecurityGroup && !apiGatewayIngress) {
         this.internalAlbSecurityGroup.addIngressRule(
           ec2.Peer.prefixList(cloudFrontPrefixListId),
           ec2.Port.tcp(80),
@@ -386,6 +450,43 @@ export class NetworkStack extends cdk.Stack {
       );
     }
 
+    // `apigw` (see `usesApiGatewayIngress`'s doc above): the internal ALB's
+    // ONLY admission rule is this NLB, on the plain HTTP :80 listener — the
+    // same listener `vpc` mode's CloudFront VPC origin would otherwise have
+    // talked to. API Gateway's VPC Link ENIs reach this NLB through
+    // PrivateLink; nothing in this VPC (and nothing on the public internet)
+    // has any other route to it.
+    if (apiGatewayIngress) {
+      if (!this.internalAlbSecurityGroup) {
+        // Unreachable: `apiGatewayIngress` implies `cloudfrontOrigin ===
+        // 'apigw'`, which implies `needsIsolatedSubnets` above, which is
+        // exactly what gates `internalAlbSecurityGroup`'s construction.
+        // Asserted anyway so a future refactor that decouples the two
+        // conditions fails loudly here instead of constructing this block
+        // against `undefined`.
+        throw new Error(
+          'NetworkStack: cloudfrontOrigin "apigw" requires internalAlbSecurityGroup to exist ' +
+            '(it should have been built above, alongside the internal ALB\'s own isolated subnets).',
+        );
+      }
+      this.apiGatewayNlbSecurityGroup = new ec2.SecurityGroup(this, 'ApiGatewayNlbSecurityGroup', {
+        vpc: this.vpc,
+        securityGroupName: `${props.prefix}-apigw-nlb-sg`,
+        description: `Security group for ${props.prefix} internal NLB (API Gateway VPC Link ingress)`,
+        allowAllOutbound: false,
+      });
+      this.apiGatewayNlbSecurityGroup.addEgressRule(
+        this.internalAlbSecurityGroup,
+        ec2.Port.tcp(80),
+        'Allow HTTP to the internal ALB only (forwarding and health checks)',
+      );
+      this.internalAlbSecurityGroup.addIngressRule(
+        this.apiGatewayNlbSecurityGroup,
+        ec2.Port.tcp(80),
+        'Allow HTTP from the internal NLB (API Gateway VPC Link ingress) only',
+      );
+    }
+
     // P0-9 (2026-04 security review): the ECS task SG used to allow all
     // outbound traffic. Combined with `assignPublicIp: ENABLED` that
     // meant a backend RCE could establish arbitrary egress connections
@@ -397,25 +498,118 @@ export class NetworkStack extends cdk.Stack {
     //                DynamoDB / ECR / CloudWatch Logs / SSM) is HTTPS.
     //   * UDP/53   — Route 53 Resolver for AWS endpoint DNS.
     //
-    // A VPC-endpoint + private-subnet migration is the right long-term
-    // answer (tracked as P1); this change is the defence that can ship
-    // atomically with no data-plane rearrangement.
+    // Under `ecsEgressMode: 'public'` (default, unchanged) this is still as
+    // far as it goes: `Peer.anyIpv4()`, because the task has a public IP and
+    // no NAT Gateway in front of it (`natGateways: 0` above) — the ONLY way
+    // its own egress reaches Bedrock etc. at all is a direct route to the
+    // account's internet gateway, which is also exactly why this mode does
+    // not survive VPC Block Public Access (see `lib/egress-config.ts`).
     this.ecsSecurityGroup = new ec2.SecurityGroup(this, 'EcsSecurityGroup', {
       vpc: this.vpc,
       securityGroupName: `${props.prefix}-ecs-sg`,
       description: `Security group for ${props.prefix} ECS Fargate tasks`,
       allowAllOutbound: false,
     });
-    this.ecsSecurityGroup.addEgressRule(
-      ec2.Peer.anyIpv4(),
-      ec2.Port.tcp(443),
-      'HTTPS to AWS service endpoints (Bedrock, STS, Cognito, DynamoDB, ECR, CloudWatch)'
-    );
-    this.ecsSecurityGroup.addEgressRule(
-      ec2.Peer.anyIpv4(),
-      ec2.Port.udp(53),
-      'DNS resolution (Route 53 Resolver for AWS endpoint hostnames)'
-    );
+    if (ecsEgressMode === 'isolated') {
+      // `'isolated'` (`lib/egress-config.ts`): ECS's own egress never
+      // reaches the internet gateway at all — every AWS API call this
+      // backend makes at runtime goes to an interface VPC endpoint (or, for
+      // DynamoDB/S3, a gateway endpoint) inside this same VPC, over ordinary
+      // intra-VPC routing. Narrower than the `'public'` rule above (THIS
+      // VPC's CIDR only, not the whole internet) — a strict tightening, not
+      // just a different shape, which is why this branch does not also need
+      // its own P0-9-style security writeup: the endpoints' own security
+      // group (`vpcEndpointSecurityGroup` below) is the thing that actually
+      // decides which AWS APIs are reachable, and it admits only this SG.
+      this.ecsSecurityGroup.addEgressRule(
+        ec2.Peer.ipv4(this.vpc.vpcCidrBlock),
+        ec2.Port.tcp(443),
+        'HTTPS to in-VPC interface endpoints only (Bedrock, STS, Cognito, ECR, CloudWatch, SSM, Secrets Manager, Price List)',
+      );
+      this.ecsSecurityGroup.addEgressRule(
+        ec2.Peer.ipv4(this.vpc.vpcCidrBlock),
+        ec2.Port.udp(53),
+        'DNS resolution (Route 53 Resolver, in-VPC only)',
+      );
+
+      const vpcEndpointSecurityGroup = new ec2.SecurityGroup(this, 'VpcEndpointSecurityGroup', {
+        vpc: this.vpc,
+        securityGroupName: `${props.prefix}-vpce-sg`,
+        description: `Security group for ${props.prefix} interface VPC endpoints (ecsEgressMode: isolated)`,
+        allowAllOutbound: false,
+      });
+      vpcEndpointSecurityGroup.addIngressRule(
+        this.ecsSecurityGroup,
+        ec2.Port.tcp(443),
+        'Allow HTTPS from ECS tasks only',
+      );
+
+      // Interface endpoints for every AWS service the backend's boto3
+      // clients call at runtime (read off the actual `boto3.client(...)`
+      // call sites, not guessed from the service's name) — `ssmmessages`/
+      // `ec2messages` are included alongside `ssm` for parity with
+      // `enableExecuteCommand: true` (lib/ecs-stack.ts), which needs all
+      // three to open an `ecs execute-command` session without the
+      // internet gateway either; harmless (and unused) when that flag is
+      // off. `pricing.api`'s regional availability is not guaranteed — this
+      // loop still creates it and lets `cdk deploy` surface the service's
+      // own "not supported in this region" error loudly rather than
+      // silently degrading a cost-calculation feature that is not on the
+      // request hot path.
+      const interfaceServices: Record<string, ec2.InterfaceVpcEndpointAwsService> = {
+        BedrockRuntime: ec2.InterfaceVpcEndpointAwsService.BEDROCK_RUNTIME,
+        Bedrock: ec2.InterfaceVpcEndpointAwsService.BEDROCK,
+        Sts: ec2.InterfaceVpcEndpointAwsService.STS,
+        CognitoIdp: ec2.InterfaceVpcEndpointAwsService.COGNITO_IDP,
+        EcrApi: ec2.InterfaceVpcEndpointAwsService.ECR,
+        EcrDkr: ec2.InterfaceVpcEndpointAwsService.ECR_DOCKER,
+        Logs: ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS,
+        Ssm: ec2.InterfaceVpcEndpointAwsService.SSM,
+        SsmMessages: ec2.InterfaceVpcEndpointAwsService.SSM_MESSAGES,
+        Ec2Messages: ec2.InterfaceVpcEndpointAwsService.EC2_MESSAGES,
+        SecretsManager: ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER,
+        PricingApi: new ec2.InterfaceVpcEndpointAwsService('pricing.api'),
+      };
+      for (const [id, service] of Object.entries(interfaceServices)) {
+        this.vpc.addInterfaceEndpoint(`${id}Endpoint`, {
+          service,
+          subnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+          securityGroups: [vpcEndpointSecurityGroup],
+          privateDnsEnabled: true,
+        });
+      }
+      // Gateway endpoints (no ENI, no security group, never affected by
+      // VPC Block Public Access by the same "does not pass through an
+      // internet gateway" reasoning as the interface endpoints above). S3
+      // is needed alongside the ECR interface endpoints above: ECR's
+      // `dkr`/`api` endpoints redirect image-layer pulls to S3-hosted
+      // objects, which is documented AWS behaviour, not an extra feature
+      // this stack is choosing to add.
+      this.vpc.addGatewayEndpoint('DynamoDbEndpoint', {
+        service: ec2.GatewayVpcEndpointAwsService.DYNAMODB,
+        subnets: [{ subnetType: ec2.SubnetType.PRIVATE_ISOLATED }],
+      });
+      this.vpc.addGatewayEndpoint('S3Endpoint', {
+        service: ec2.GatewayVpcEndpointAwsService.S3,
+        subnets: [{ subnetType: ec2.SubnetType.PRIVATE_ISOLATED }],
+      });
+    } else {
+      this.ecsSecurityGroup.addEgressRule(
+        ec2.Peer.anyIpv4(),
+        ec2.Port.tcp(443),
+        'HTTPS to AWS service endpoints (Bedrock, STS, Cognito, DynamoDB, ECR, CloudWatch)'
+      );
+      this.ecsSecurityGroup.addEgressRule(
+        ec2.Peer.anyIpv4(),
+        ec2.Port.udp(53),
+        'DNS resolution (Route 53 Resolver for AWS endpoint hostnames)'
+      );
+    }
+    this.ecsVpcSubnets =
+      ecsEgressMode === 'isolated'
+        ? { subnetType: ec2.SubnetType.PRIVATE_ISOLATED }
+        : { subnetType: ec2.SubnetType.PUBLIC };
+    this.ecsAssignPublicIp = ecsEgressMode !== 'isolated';
     // Only when a public ALB actually exists for this to admit traffic to
     // — round-1 implementation review's EC2 test run surfaced this: under
     // the default `vpc` mode (and under `both`), `albSecurityGroup` has NO

@@ -1,6 +1,7 @@
 import {
   resolveEntryConfig,
   resolveCloudfrontOriginConfig,
+  usesApiGatewayIngress,
   type Env,
 } from '../lib/entry-config';
 
@@ -145,6 +146,57 @@ describe('resolveEntryConfig', () => {
       expect(resolveCloudfrontOriginConfig({ STRATOCLAVE_CLOUDFRONT_ORIGIN: 'vpc' }, 'both')).toBe(
         'vpc',
       );
+    });
+
+    // `apigw` (2026-12, VPC BPA incident): CloudFront -> API Gateway (STREAM)
+    // -> VPC Link -> dedicated NLB -> the same internal ALB `vpc` mode
+    // already builds. Same combo rules as every other value here — refused
+    // under `private` (no CloudFront distribution to attach any origin to)
+    // and under `both` (which forces `vpc` and refuses every other literal,
+    // `apigw` included, for the same "no public ALB, ever" reason as
+    // `public`/`vpc-expand`/`vpc-switch`).
+    test('explicit "apigw" is honoured under cloudfront', () => {
+      expect(
+        resolveCloudfrontOriginConfig({ STRATOCLAVE_CLOUDFRONT_ORIGIN: 'apigw' }, 'cloudfront'),
+      ).toBe('apigw');
+    });
+
+    test('is case-insensitive and tolerates surrounding whitespace for "apigw" too', () => {
+      expect(
+        resolveCloudfrontOriginConfig({ STRATOCLAVE_CLOUDFRONT_ORIGIN: '  ApiGW ' }, 'cloudfront'),
+      ).toBe('apigw');
+    });
+
+    test('the unrecognised-value error message lists "apigw" in the closed set', () => {
+      expect(() =>
+        resolveCloudfrontOriginConfig({ STRATOCLAVE_CLOUDFRONT_ORIGIN: 'nonsense' }, 'cloudfront'),
+      ).toThrow(/public, vpc-expand, vpc-switch, vpc-contract, vpc, apigw/);
+    });
+
+    test('explicit "apigw" under "private" is refused (no CloudFront distribution to attach to)', () => {
+      expect(() =>
+        resolveCloudfrontOriginConfig({ STRATOCLAVE_CLOUDFRONT_ORIGIN: 'apigw' }, 'private'),
+      ).toThrow(/has no effect under STRATOCLAVE_ENTRY=private/);
+    });
+
+    test('explicit "apigw" under "both" is refused (forced "vpc", no other literal allowed)', () => {
+      expect(() =>
+        resolveCloudfrontOriginConfig({ STRATOCLAVE_CLOUDFRONT_ORIGIN: 'apigw' }, 'both'),
+      ).toThrow(/is refused under STRATOCLAVE_ENTRY=both/);
+    });
+  });
+
+  describe('usesApiGatewayIngress', () => {
+    test('true only for "apigw"', () => {
+      expect(usesApiGatewayIngress('apigw')).toBe(true);
+    });
+
+    test('false for every other mode', () => {
+      expect(usesApiGatewayIngress('public')).toBe(false);
+      expect(usesApiGatewayIngress('vpc-expand')).toBe(false);
+      expect(usesApiGatewayIngress('vpc-switch')).toBe(false);
+      expect(usesApiGatewayIngress('vpc-contract')).toBe(false);
+      expect(usesApiGatewayIngress('vpc')).toBe(false);
     });
   });
 

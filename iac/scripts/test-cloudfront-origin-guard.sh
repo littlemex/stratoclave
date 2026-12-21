@@ -85,6 +85,7 @@ assert_true  "vpc-expand is valid"   cfo_validate_origin "vpc-expand"
 assert_true  "vpc-switch is valid"   cfo_validate_origin "vpc-switch"
 assert_true  "vpc-contract is valid" cfo_validate_origin "vpc-contract"
 assert_true  "vpc is valid"          cfo_validate_origin "vpc"
+assert_true  "apigw is valid"        cfo_validate_origin "apigw"
 assert_false "typo is invalid"       cfo_validate_origin "vpc-expnad"
 assert_false "'both' value name, not a real origin value" cfo_validate_origin "both"
 
@@ -151,6 +152,34 @@ assert_false "live public ALB + default vpc + public origin STILL declared (vpc-
 assert_true "live public ALB + vpc + public origin NO LONGER declared (vpc-contract already deployed) -> ALLOWED" \
   cfo_migration_decision "vpc" "internet-facing" "true" "true" "false"
 
+echo "=== cfo_migration_decision: apigw never touches the ALB, but refuses a direct jump off a live public ALB ==="
+assert_true "no ALB at all + apigw (fresh deployment)" \
+  cfo_migration_decision "apigw" "" "false" "false" "false"
+# The 'vpc' terminal state has no public ALB left at all (vpc-contract's own
+# deploy already deleted it, per lib/entry-config.ts's 'vpc' doc) --
+# `describe-load-balancers` for this prefix's public ALB name then returns
+# nothing, so `live_public_scheme` is empty, not "internet-facing". That is
+# what "already migrated to vpc" looks like as input to this function, not
+# a live internet-facing ALB with live_public_origin_declared=false (an
+# inconsistent combination: the ALB cannot still be internet-facing AND
+# have had its own CloudFront origin removed without deploying vpc-contract
+# first, which does not delete the ALB itself).
+assert_true "no public ALB left at all (already at the 'vpc' terminal state) + apigw -> ALLOWED" \
+  cfo_migration_decision "apigw" "" "true" "true" "false"
+assert_false "live public ALB, origin=public (fresh/unmigrated) + apigw -> REFUSED" \
+  cfo_migration_decision "apigw" "internet-facing" "false" "false" "true"
+assert_false "live public ALB mid vpc-expand/vpc-switch (public origin still declared) + apigw -> REFUSED" \
+  cfo_migration_decision "apigw" "internet-facing" "true" "false" "true"
+assert_false "live public ALB, vpc-contract not yet deployed (public origin still declared) + apigw -> REFUSED" \
+  cfo_migration_decision "apigw" "internet-facing" "true" "true" "true"
+
+echo "=== cfo_migration_decision: apigw refusal message names the required migration path ==="
+MSG="$(cfo_migration_decision "apigw" "internet-facing" "false" "false" "true")"
+case "$MSG" in
+  *"vpc-expand"*"vpc-switch"*"vpc-contract"*"vpc"*) PASS=$((PASS + 1)) ;;
+  *) FAIL=$((FAIL + 1)); echo "[FAIL] apigw refusal message should name the full public-to-vpc migration path: got '$MSG'" ;;
+esac
+
 echo "=== cfo_migration_decision messages name the fix ==="
 MSG="$(cfo_migration_decision "vpc" "internet-facing" "true" "true" "true")"
 case "$MSG" in
@@ -178,7 +207,7 @@ if bash -n "$SCRIPT_DIR/deploy-all.sh"; then
 else
   FAIL=$((FAIL + 1)); echo "[FAIL] deploy-all.sh has a syntax error"
 fi
-for fn in check_alb_scheme_guard check_cloudfront_origin_migration_guard check_vpc_origin_az_support; do
+for fn in check_alb_scheme_guard check_cloudfront_origin_migration_guard check_vpc_origin_az_support check_vpc_bpa_compatibility; do
   if grep -q "^${fn}()" "$SCRIPT_DIR/deploy-all.sh"; then
     PASS=$((PASS + 1))
   else

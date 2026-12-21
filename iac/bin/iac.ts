@@ -22,6 +22,7 @@ import {
   hasCloudFrontLeg,
   hasPrivateLinkLeg,
 } from '../lib/entry-config';
+import { resolveEcsEgressMode } from '../lib/egress-config';
 import { NetworkStack } from '../lib/network-stack';
 import { EcrStack } from '../lib/ecr-stack';
 import { AlbStack } from '../lib/alb-stack';
@@ -29,6 +30,7 @@ import { EcsStack } from '../lib/ecs-stack';
 import { FrontendStack } from '../lib/frontend-stack';
 import { CognitoStack } from '../lib/cognito-stack';
 import { PrivateLinkStack } from '../lib/private-link-stack';
+import { ApiGatewayIngressStack } from '../lib/api-gateway-ingress-stack';
 import { DynamoDBStack } from '../lib/dynamodb-stack';
 import { LedgerProjectorStack } from '../lib/ledger-projector-stack';
 import { CertificateSchedulerStack } from '../lib/certificate-scheduler-stack';
@@ -117,9 +119,28 @@ cdk.Annotations.of(app).addInfo(`[entry] STRATOCLAVE_ENTRY=${entryConfig.mode}`)
 // value for that mode) and always 'public' under STRATOCLAVE_ENTRY=private
 // (same function refuses any other value there too).
 const cloudfrontOriginMode = resolveCloudfrontOriginConfig(process.env, entryConfig.mode);
+const ecsEgressMode = resolveEcsEgressMode(process.env);
 cdk.Annotations.of(app).addInfo(
   `[cloudfront-origin] STRATOCLAVE_CLOUDFRONT_ORIGIN=${cloudfrontOriginMode}`,
 );
+
+// `STRATOCLAVE_ORIGIN_VERIFY_SECRET` — required only under
+// `cloudfrontOrigin: 'apigw'` (lib/api-gateway-ingress-stack.ts /
+// lib/frontend-stack.ts). Resolved once, here, same convention as every
+// other operator-supplied value this file validates before constructing any
+// stack that needs it, so ApiGatewayIngressStack and FrontendStack cannot
+// disagree about what the shared secret is.
+const originVerifySecret: string | undefined =
+  cloudfrontOriginMode === 'apigw' ? process.env.STRATOCLAVE_ORIGIN_VERIFY_SECRET : undefined;
+if (cloudfrontOriginMode === 'apigw' && (!originVerifySecret || originVerifySecret.length < 32)) {
+  throw new Error(
+    'STRATOCLAVE_ORIGIN_VERIFY_SECRET must be set to a random string of at least 32 characters ' +
+      'when STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw (e.g. `openssl rand -hex 32`). CloudFront sends ' +
+      "it as a header on every origin request; the REST API's WAF Web ACL blocks anything that " +
+      "doesn't carry it, which is what keeps a direct hit on the execute-api URL from reaching " +
+      'the backend.',
+  );
+}
 
 // Deprecated bare env-var names (e.g. CODEX_ENABLED -> STRATOCLAVE_CODEX_ENABLED)
 // used as a fallback this synth. Surfaced immediately as CDK Annotations on the
@@ -291,6 +312,7 @@ const networkStack = new NetworkStack(app, stackName(prefix, 'network'), {
   prefix,
   entryMode: entryConfig.mode,
   cloudfrontOrigin: cloudfrontOriginMode,
+  ecsEgressMode,
   description: `[${prefix}] VPC + Public Subnets + SGs`,
 });
 
@@ -382,6 +404,44 @@ const albStack = new AlbStack(app, stackName(prefix, 'alb'), {
 });
 albStack.addDependency(networkStack);
 
+// --- 4a. API Gateway ingress (`cloudfrontOrigin: 'apigw'` only — see
+// lib/entry-config.ts and lib/api-gateway-ingress-stack.ts). Replaces the
+// CloudFront VPC origin / public ALB as the CloudFront-to-ALB hop with a
+// Regional REST API (response streaming) + VPC Link + a dedicated internal
+// NLB, none of which VPC Block Public Access blocks.
+let apiGatewayIngressStack: ApiGatewayIngressStack | undefined;
+if (cloudfrontOriginMode === 'apigw') {
+  if (!networkStack.apiGatewayNlbSecurityGroup) {
+    // Unreachable: `cloudfrontOriginMode === 'apigw'` always sets
+    // NetworkStack's own `apiGatewayIngress` (same source value), which is
+    // exactly what gates this field's construction there. Asserted anyway,
+    // same posture as the `nlbSecurityGroup`/`internalAlbSecurityGroup`
+    // checks elsewhere in this file.
+    throw new Error(
+      'networkStack.apiGatewayNlbSecurityGroup is undefined under ' +
+        'STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw; NetworkStack should have built it.',
+    );
+  }
+  if (!albStack.httpListener) {
+    throw new Error(
+      'albStack.httpListener is undefined under STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw; ' +
+        "AlbStack's internal ALB always carries a plain :80 listener in this mode.",
+    );
+  }
+  apiGatewayIngressStack = new ApiGatewayIngressStack(app, stackName(prefix, 'apigw-ingress'), {
+    env,
+    prefix,
+    vpc: networkStack.vpc,
+    nlbSecurityGroup: networkStack.apiGatewayNlbSecurityGroup,
+    albHttpListener: albStack.httpListener,
+    // Validated non-empty/length above before this branch is even reached.
+    originVerifySecret: originVerifySecret!,
+    deletionProtection: isProd,
+    description: `[${prefix}] API Gateway ingress (REST API + VPC Link, replaces CloudFront VPC origin under VPC BPA)`,
+  });
+  apiGatewayIngressStack.addDependency(albStack);
+}
+
 // --- 5a. WAF (CLOUDFRONT scope, pinned to us-east-1 via `wafEnv`). Never
 // created in 'private' mode: there is no CloudFront distribution for a
 // CLOUDFRONT-scope WebACL to attach to, and the private path's own posture
@@ -451,11 +511,17 @@ if (hasCloudFrontLeg(entryConfig.mode)) {
         ? albStack.publicAlb?.loadBalancerDnsName
         : undefined,
     internalAlb: albStack.internalAlb,
+    apiGatewayOriginDomainName: apiGatewayIngressStack?.originDomainName,
+    apiGatewayOriginPath: apiGatewayIngressStack?.originPath,
+    originVerifySecret,
     cloudfrontOrigin: cloudfrontOriginMode,
     webAclArn: wafStack?.webAclArn,
     description: `[${prefix}] Frontend S3 + CloudFront`,
   });
   frontendStack.addDependency(albStack);
+  if (apiGatewayIngressStack) {
+    frontendStack.addDependency(apiGatewayIngressStack);
+  }
   if (wafStack) {
     frontendStack.addDependency(wafStack);
   }
@@ -656,6 +722,8 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
   prefix,
   vpc: networkStack.vpc,
   securityGroup: networkStack.ecsSecurityGroup,
+  vpcSubnets: networkStack.ecsVpcSubnets,
+  assignPublicIp: networkStack.ecsAssignPublicIp,
   repository: ecrStack.repository,
   targetGroup: albStack.targetGroup,
   // Only ever defined during a `vpc-expand`/`vpc-switch` migration step,
@@ -1472,6 +1540,64 @@ if ((process.env.CDK_NAG || 'on').toLowerCase() !== 'off') {
           'NLB access logs are not enabled. This load balancer is internal (no internet-facing traffic to log separately); VPC Flow Logs (network-stack.ts, same VPC) give connection-level forensics for it (source/destination/port/bytes, not per-request detail), and the ALB immediately behind it carries the real per-request access log in this entry mode (lib/alb-stack.ts\'s `enableAccessLogs`).',
       },
     ]);
+  }
+  // apiGatewayIngressStack: no blanket NagSuppressions.addStackSuppressions
+  // call, for the same reason as privateLinkStack above. Verified against a
+  // real `cdk synth` with cdk-nag ON (STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw,
+  // on the EC2 test runner, never on a Mac) that exactly these findings
+  // fire and no others: AwsSolutions-ELB2 on the NLB (same rationale as
+  // privateLinkStack's own NLB, below); AwsSolutions-APIG1/APIG2/APIG6 on
+  // the REST API/stage; and AwsSolutions-APIG4/COG4 on each of its two
+  // `ANY` methods (root and `{proxy+}`). `test/nag-synth.test.ts` pins
+  // this — a future change here that trips a DIFFERENT finding fails that
+  // test, and the new suppression belongs here with its own rationale.
+  if (apiGatewayIngressStack) {
+    NagSuppressions.addResourceSuppressions(apiGatewayIngressStack.nlb, [
+      {
+        id: 'AwsSolutions-ELB2',
+        reason:
+          'NLB access logs are not enabled. This load balancer is internal (no internet-facing traffic to log separately); VPC Flow Logs (network-stack.ts, same VPC) give connection-level forensics for it, and the REST API in front of it carries its own access patterns in CloudWatch metrics plus the origin-verify WAF Web ACL\'s sampled requests.',
+      },
+    ]);
+    NagSuppressions.addResourceSuppressions(
+      apiGatewayIngressStack.restApi,
+      [
+        {
+          id: 'AwsSolutions-APIG2',
+          reason:
+            'This REST API is a pure BPA-safe transport hop (CloudFront -> REST API -> VPC Link -> internal NLB -> the same internal ALB `STRATOCLAVE_CLOUDFRONT_ORIGIN=vpc` already forwards to). It validates nothing today because neither the CloudFront VPC origin nor the ALB target group it replaces validated anything either — every request body is validated exactly once, in the FastAPI backend\'s own pydantic models, same as always.',
+        },
+        {
+          id: 'AwsSolutions-APIG1',
+          reason:
+            'API Gateway access logging is account-level: enabling it requires a `cloudWatchRole` on the account\'s API Gateway settings, shared by every REST/HTTP API in the account/region, not scoped to this stack. This stack deliberately leaves `cloudWatchRole: false` rather than mutate that account-wide setting as a side effect of a single ingress stack. Forensics for this hop come from the origin-verify WAF Web ACL\'s sampled requests + CloudWatch metrics (both enabled above) and VPC Flow Logs for the NLB/ALB legs behind it.',
+        },
+        {
+          id: 'AwsSolutions-APIG6',
+          reason:
+            'Same reasoning and the same account-level `cloudWatchRole` constraint as AwsSolutions-APIG1 above — CloudWatch execution/access logging at the stage level needs that same account-wide role.',
+        },
+      ],
+      true,
+    );
+    for (const methodPath of ['Default/ANY', 'Default/{proxy+}/ANY']) {
+      NagSuppressions.addResourceSuppressionsByPath(
+        apiGatewayIngressStack,
+        `${apiGatewayIngressStack.stackName}/RestApi/${methodPath}/Resource`,
+        [
+          {
+            id: 'AwsSolutions-APIG4',
+            reason:
+              'Authorization happens exactly where it already does for every other entry mode in this repo (`cloudfront`\'s CloudFront VPC origin -> ALB, `private`\'s PrivateLink -> ALB): in the FastAPI backend itself, via Cognito JWTs or `sk-stratoclave-...` API keys, unchanged by this stack. No entry mode in this repo puts an authorizer in front of the ALB/NLB hop; adding an IAM or Lambda authorizer here would double-authenticate every request without removing the backend\'s own check.',
+          },
+          {
+            id: 'AwsSolutions-COG4',
+            reason:
+              'The Cognito User Pool remains this deployment\'s identity provider; its JWTs are validated in the FastAPI app layer, not by an API-Gateway-level Cognito authorizer, matching every other entry mode in this repo (none of which attach a Cognito authorizer at this hop either — see the matching AwsSolutions-APIG4 suppression on this same method).',
+          },
+        ],
+      );
+    }
   }
   if (ledgerProjectorStack) {
     NagSuppressions.addStackSuppressions(ledgerProjectorStack, appLevelSuppressions);

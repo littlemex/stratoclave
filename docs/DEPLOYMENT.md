@@ -19,17 +19,19 @@ If you only want to use an existing Stratoclave deployment, you do not need this
 6. [Post-deploy: quota gated stacks](#post-deploy-quota-gated-stacks)
 7. [Regional constraints](#regional-constraints)
 8. [VPC origin](#vpc-origin)
-9. [Private entry (PrivateLink), headless](#private-entry-privatelink-headless)
-10. [Both: CloudFront and PrivateLink together](#both-cloudfront-and-privatelink-together)
-11. [Cost estimate](#cost-estimate)
-12. [Updates and re-deploys](#updates-and-re-deploys)
-13. [Local development](#local-development)
-14. [Binding AWS sign-in to this gateway](#binding-aws-sign-in-to-this-gateway)
-15. [Refusing credentials scoped down for a tool](#refusing-credentials-scoped-down-for-a-tool)
-16. [Rate limits on sign-in routes](#rate-limits-on-sign-in-routes)
-17. [Backend environment variables](#backend-environment-variables)
-18. [Teardown](#teardown)
-19. [Troubleshooting](#troubleshooting)
+9. [API Gateway origin (BPA-safe)](#api-gateway-origin-bpa-safe)
+10. [Isolated ECS egress](#isolated-ecs-egress)
+11. [Private entry (PrivateLink), headless](#private-entry-privatelink-headless)
+12. [Both: CloudFront and PrivateLink together](#both-cloudfront-and-privatelink-together)
+13. [Cost estimate](#cost-estimate)
+14. [Updates and re-deploys](#updates-and-re-deploys)
+15. [Local development](#local-development)
+16. [Binding AWS sign-in to this gateway](#binding-aws-sign-in-to-this-gateway)
+17. [Refusing credentials scoped down for a tool](#refusing-credentials-scoped-down-for-a-tool)
+18. [Rate limits on sign-in routes](#rate-limits-on-sign-in-routes)
+19. [Backend environment variables](#backend-environment-variables)
+20. [Teardown](#teardown)
+21. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -830,6 +832,202 @@ longer exists.
 
 ---
 
+## API Gateway origin (BPA-safe)
+
+AWS [VPC Block Public Access](https://docs.aws.amazon.com/vpc/latest/userguide/security-vpc-bpa-basics.html)
+(BPA), in either of its two modes (`block-ingress` or
+`block-bidirectional`), unconditionally blocks **both** a CloudFront VPC
+origin and a public ALB — see that page's "AWS service impact and support"
+table. Every value of `STRATOCLAVE_CLOUDFRONT_ORIGIN` covered above
+(`public`, `vpc-expand`, `vpc-switch`, `vpc-contract`, `vpc`) depends on one
+of the two, so a deployment on either of them stops serving traffic the
+moment BPA is turned on in its account and region — regardless of which
+`STRATOCLAVE_CLOUDFRONT_ORIGIN` value was in use. `STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw`
+replaces that hop with one BPA does not block at all:
+
+```
+CloudFront -> Regional REST API (response streaming) -> API Gateway VPC Link -> a dedicated internal NLB -> the same internal ALB
+```
+
+The internal ALB itself is unchanged — this is a different way of reaching
+it, not a different ALB. API Gateway's VPC Link ENIs are a PrivateLink-style
+attachment, not an internet gateway or NAT Gateway path, so they are outside
+everything BPA's blocked-service table names.
+
+### Why a REST API, not an HTTP API
+
+API Gateway HTTP APIs (v2) cap their integration timeout at a flat,
+non-adjustable 30 seconds, with no way to carry a longer-lived response.
+REST APIs (v1) gained **response payload streaming**
+(`responseTransferMode: STREAM` on a proxy integration), which raises that
+ceiling to 15 minutes specifically because the response is streamed rather
+than buffered. That is the only shape found, as of this writing, that is
+simultaneously outside VPC BPA's blocked list and able to carry a
+multi-minute SSE stream through to the backend unmodified.
+
+### What this gives
+
+- Every value of `STRATOCLAVE_CLOUDFRONT_ORIGIN` other than `apigw` stops
+  serving traffic under either VPC BPA mode. `apigw` keeps serving traffic
+  under both.
+- No change to the backend itself, its authentication, or its API surface.
+  Authorization still happens exactly where it always has — the FastAPI
+  backend's own Cognito JWT / `sk-stratoclave-...` API key checks, running
+  unmodified behind this hop.
+- A shared-secret header (`STRATOCLAVE_ORIGIN_VERIFY_SECRET`, sent by
+  CloudFront's custom origin config as `X-Stratoclave-Origin-Verify`, and
+  checked by a regional WAF Web ACL in front of the REST API) keeps a direct
+  hit on the REST API's own public `execute-api` URL — which bypasses
+  CloudFront, and therefore its own WAF and any edge-side rate limiting —
+  from reaching the VPC Link at all. This is not a replacement for the
+  backend's own authentication; it is the same pattern [AWS documents for
+  restricting access to a CloudFront custom
+  origin](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/forward-custom-headers.html),
+  applied one hop earlier than usual because this origin has no ALB
+  security group of its own that CloudFront's managed prefix list can be
+  admitted to.
+
+### What this does not give
+
+- **A smaller change than `vpc`.** This mode is a direct, one-deploy
+  replacement for `vpc` (see "Migrating to `apigw`" below) — it is not a
+  variant of `public`/`vpc-expand`/`vpc-switch`/`vpc-contract`, and those
+  four states' own migration dance does not apply to it.
+- **ECS egress under VPC BPA.** This section only closes the ingress half
+  (CloudFront to the backend). The backend's own outbound calls (Bedrock,
+  STS, Cognito, DynamoDB, ECR, CloudWatch Logs, SSM, the AWS Price List API)
+  are a separate, independent setting — see "Isolated ECS egress" below.
+  Deploying `apigw` alone, with `STRATOCLAVE_ECS_EGRESS` left at its default
+  `public`, still leaves the backend's own egress broken under VPC BPA.
+- **A smaller surface than the REST API itself describes.** A handful of
+  REST-API-specific limits now apply to every request that did not apply on
+  `vpc`/`public`: a 10 MB request body cap (API Gateway's own limit, not
+  adjustable), a `WWW-Authenticate` response header remapped by API Gateway
+  rather than passed through verbatim, one extra `X-Forwarded-For` hop, no
+  WebSocket support (not used by this backend today, but worth stating as a
+  boundary of this mode specifically), and API-Gateway-shaped JSON error
+  bodies for 413/429/504/403 responses rather than the backend's own error
+  format. A streaming response is also capped at 15 minutes total
+  (`responseTransferMode: STREAM`'s own ceiling) — a real behaviour change
+  from `vpc`/`public`, which have no such ceiling of their own on a single
+  request.
+- **Caching, binary media types, or request/response VTL mapping templates.**
+  All three are incompatible with `responseTransferMode: STREAM` and are not
+  used anywhere in this integration (`HTTP_PROXY`, passing the request and
+  response through unmodified).
+
+### Migrating to `apigw`
+
+A fresh deployment may set `STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw` directly —
+there is no public ALB to migrate away from.
+
+An **existing** deployment must first reach the `vpc` terminal state (the
+four-step `vpc-expand` -> `vpc-switch` -> `vpc-contract` -> `vpc` dance
+above) before deploying `apigw`. `apigw` never touches the ALB at all — the
+cross-stack-export deadlock that dance exists to avoid (`AlbStack` trying to
+delete the public ALB's exports in the same deploy where `FrontendStack`/
+`EcsStack` stop importing them) applies just the same to a direct jump from
+`public` (or from a mid-migration state) straight to `apigw`, for the
+identical reason. `iac/scripts/deploy-all.sh`'s pre-flight
+(`cfo_migration_decision` in `iac/scripts/lib/cloudfront-origin.sh`) refuses
+that jump outright, with a message naming the four steps to run first.
+
+```bash
+export STRATOCLAVE_PREFIX=stratoclave
+export STRATOCLAVE_REGION=us-east-1
+export STRATOCLAVE_ORIGIN_VERIFY_SECRET=$(openssl rand -hex 32)
+export STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw
+./iac/scripts/deploy-all.sh
+```
+
+`STRATOCLAVE_ORIGIN_VERIFY_SECRET` must be at least 32 characters; `cdk
+synth` refuses to build the stack without it. Store it the same way any
+other deploy-time secret for this app is stored — it is not written to the
+repository or to CloudFormation parameters in plaintext beyond the
+WAF rule and the CloudFront origin config that both need it.
+
+### Verifying a deployment
+
+Confirm the REST API, not a VPC origin, is what CloudFront's distribution
+targets, and that a streaming response survives the full round trip:
+
+```bash
+export STRATOCLAVE_PREFIX=stratoclave
+export STRATOCLAVE_REGION=us-east-1
+aws ssm get-parameter --region "$STRATOCLAVE_REGION" \
+  --name "/${STRATOCLAVE_PREFIX}/apigw-ingress/origin-domain-name" --query 'Parameter.Value' --output text
+
+curl -N -H "Authorization: Bearer $API_KEY" \
+  https://<cloudfront-domain>/v1/messages \
+  -d '{"model":"...","stream":true,"max_tokens":4096,"messages":[{"role":"user","content":"count slowly to 50"}]}' \
+  -H "content-type: application/json"
+```
+
+A direct hit on the REST API's own `execute-api` URL (skipping CloudFront
+entirely) must be refused by the WAF Web ACL, not reach the backend:
+
+```bash
+ORIGIN_DOMAIN=$(aws ssm get-parameter --region "$STRATOCLAVE_REGION" \
+  --name "/${STRATOCLAVE_PREFIX}/apigw-ingress/origin-domain-name" --query 'Parameter.Value' --output text)
+ORIGIN_PATH=$(aws ssm get-parameter --region "$STRATOCLAVE_REGION" \
+  --name "/${STRATOCLAVE_PREFIX}/apigw-ingress/origin-path" --query 'Parameter.Value' --output text)
+curl -i "https://${ORIGIN_DOMAIN}${ORIGIN_PATH}/health"
+```
+
+A `403` here (no `X-Stratoclave-Origin-Verify` header) is the expected and
+correct result.
+
+## Isolated ECS egress
+
+`STRATOCLAVE_ECS_EGRESS` controls where the backend's own ECS tasks run and
+how they reach the AWS services they call at runtime (Bedrock, STS,
+Cognito, DynamoDB, ECR, CloudWatch Logs, SSM, the AWS Price List API). This
+is independent of `STRATOCLAVE_CLOUDFRONT_ORIGIN` on purpose: `apigw` alone
+already restores inbound service under VPC BPA, but the backend's own
+egress is a separate network path (today, ECS tasks with public IPs and no
+NAT Gateway in front of them, routing directly to this account's internet
+gateway) that VPC BPA blocks regardless of which ingress mode is in use.
+
+- `public` (default, unchanged): exactly today — tasks in the `Public`
+  subnet group, `assignPublicIp: true`, no VPC endpoints.
+- `isolated`: tasks move into the `PrivateIsolated` subnet group (the same
+  one the internal ALB already uses), lose their public IPs, and the VPC
+  gains interface endpoints for every AWS service this backend calls at
+  runtime, plus gateway endpoints for DynamoDB and S3. None of this depends
+  on an internet gateway or a NAT Gateway, so none of it is affected by VPC
+  BPA in either mode.
+
+```bash
+export STRATOCLAVE_ECS_EGRESS=isolated
+```
+
+A real-machine EC2 test during this feature's own development found that a
+plain public-IP ENI with no NAT Gateway in front of it fails under VPC
+BPA's `block-ingress` mode too, not only `block-bidirectional`: AWS's own
+"outbound-initiated connections still work" carve-out under `block-ingress`
+names NAT Gateway and egress-only internet gateway traffic specifically,
+not a directly-attached public IP. `STRATOCLAVE_ECS_EGRESS=isolated` is
+therefore required under `block-ingress` as well, not only under
+`block-bidirectional` — `iac/scripts/deploy-all.sh`'s VPC BPA pre-flight
+refuses a deploy that leaves it at `public` under either mode.
+
+### Verifying a deployment
+
+```bash
+export STRATOCLAVE_PREFIX=stratoclave
+export STRATOCLAVE_REGION=us-east-1
+aws ecs list-tasks --region "$STRATOCLAVE_REGION" --cluster "${STRATOCLAVE_PREFIX}-cluster" \
+  --query 'taskArns[0]' --output text | xargs -I{} \
+  aws ecs describe-tasks --region "$STRATOCLAVE_REGION" --cluster "${STRATOCLAVE_PREFIX}-cluster" --tasks {} \
+  --query 'tasks[0].attachments[0].details[?name==`networkInterfaceId`]'
+```
+
+Resolve the network interface id this prints with `aws ec2
+describe-network-interfaces` and confirm it has no
+`Association.PublicIp` field at all.
+
+---
+
 ## Private entry (PrivateLink), headless
 
 By default Stratoclave's only entry point is CloudFront, which cannot be made
@@ -1610,7 +1808,9 @@ Injected automatically by `iac/bin/iac.ts` when you deploy; listed here so you c
 | `CORS_ORIGINS`                           | yes (no `localhost`)    | yes         | Must match the CloudFront domain in production. Dev/local backends can set `http://localhost:3003`. |
 | `DYNAMODB_SSO_NONCES_TABLE`              | optional                | yes (default `stratoclave-sso-nonces`) | Vouch-by-STS replay defence (`backend/dynamo/sso_nonces.py`). If the table is missing, the backend logs a warning and falls back to the ±5 minute skew check only. |
 | `STRATOCLAVE_ENTRY`                      | IaC-only                | n/a         | `cloudfront` (default), `private`, or `both` (see [Private entry](#private-entry-privatelink-headless) and [Both](#both-cloudfront-and-privatelink-together)). |
-| `STRATOCLAVE_CLOUDFRONT_ORIGIN`          | IaC-only                | n/a         | `vpc` (default), `public`, `vpc-expand`, or `vpc-switch`. Only meaningful under `STRATOCLAVE_ENTRY=cloudfront` (refused under `private`; forced to `vpc` under `both`). See [VPC origin](#vpc-origin). |
+| `STRATOCLAVE_CLOUDFRONT_ORIGIN`          | IaC-only                | n/a         | `vpc` (default), `public`, `vpc-expand`, `vpc-switch`, `vpc-contract`, or `apigw`. Only meaningful under `STRATOCLAVE_ENTRY=cloudfront` (refused under `private`; forced to `vpc` under `both`). See [VPC origin](#vpc-origin) and [API Gateway origin (BPA-safe)](#api-gateway-origin-bpa-safe). |
+| `STRATOCLAVE_ORIGIN_VERIFY_SECRET`       | required for `apigw`    | n/a         | A random string of at least 32 characters. Sent by CloudFront as the `X-Stratoclave-Origin-Verify` header and checked by a WAF Web ACL in front of the REST API; `cdk synth` refuses to build the stack without it. See [API Gateway origin (BPA-safe)](#api-gateway-origin-bpa-safe). |
+| `STRATOCLAVE_ECS_EGRESS`                 | IaC-only                | n/a         | `public` (default) or `isolated`. Independent of `STRATOCLAVE_CLOUDFRONT_ORIGIN` — see [Isolated ECS egress](#isolated-ecs-egress). |
 | `STRATOCLAVE_PRIVATE_CERTIFICATE_ARN`    | required for `private`/`both` | n/a   | ACM certificate for the internal ALB's HTTPS :443 listener. |
 | `STRATOCLAVE_PRIVATE_DOMAIN`             | required for `private`/`both` | no    | The operator's domain name for the PrivateLink publication. Not itself set on the container; CDK composes `https://<this>` into `STRATOCLAVE_API_ENDPOINT` (`private`) or `STRATOCLAVE_API_ENDPOINT_PRIVATE` (`both`) instead. |
 | `STRATOCLAVE_PRIVATE_ALLOWED_PRINCIPALS` | required for `private`/`both` | n/a   | Comma-separated IAM principal ARNs allowed to request a connection to the endpoint service. Must be non-empty; a wildcard is refused at synth. |
@@ -1726,6 +1926,17 @@ Usually harmless on first start. The backend tries to seed `default-org` and the
 ### ALB returns 503 `Service Unavailable`
 
 No healthy targets. Either the ECS task has not come up yet (give it 2 to 3 minutes after `build-and-push.sh`) or its health check is failing; see the previous item.
+
+### Every request through CloudFront times out or errors after VPC Block Public Access was turned on
+
+VPC Block Public Access (BPA), in either mode, unconditionally blocks a CloudFront VPC origin and a public ALB — so this stops every `STRATOCLAVE_CLOUDFRONT_ORIGIN` value except `apigw`. Confirm the account/region's BPA setting:
+
+```bash
+aws ec2 describe-vpc-block-public-access-options --region "$STRATOCLAVE_REGION" \
+  --query 'VpcBlockPublicAccessOptions.InternetGatewayBlockMode'
+```
+
+If this returns `block-ingress` or `block-bidirectional`, deploy `STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw` and `STRATOCLAVE_ECS_EGRESS=isolated` together — see [API Gateway origin (BPA-safe)](#api-gateway-origin-bpa-safe) and [Isolated ECS egress](#isolated-ecs-egress). `iac/scripts/deploy-all.sh` also checks this automatically before every deploy and refuses with the same guidance if the selected configuration would not survive it.
 
 ### Frontend shows a red "Configuration Error: config.json missing" screen
 
