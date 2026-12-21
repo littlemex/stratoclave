@@ -47,8 +47,6 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi import HTTPException
 
-from dynamo import ApiKeysRepository
-
 
 def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat()
