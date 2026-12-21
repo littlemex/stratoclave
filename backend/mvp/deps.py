@@ -269,6 +269,68 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
     if not item:
         raise _reject("not_found")
     if item.get("revoked_at"):
+        # Reuse of an already-revoked secret (2026-12-22 security review,
+        # #345 item 1 hardening, round-2 redesign): presenting a revoked
+        # key could mean a legitimate holder's own retry raced an earlier
+        # rotation of theirs, or that someone else now holds a copy of a
+        # secret that has moved on -- the two look identical at this point
+        # (see `ApiKeysRepository.rotate()`'s docstring on this
+        # ambiguity). Either way, killing the live tip of this lineage is
+        # the right response: a legitimate retrier needed the new secret
+        # anyway, and a leak gets contained. `revoke_lineage_head()` is an
+        # O(1) lookup against the lineage pointer `rotate()` maintains, and
+        # replaces round 1's bounded (10-hop) `rotated_to` chase, which an
+        # attacker rotating a stolen key more than 10 times could outrun.
+        #
+        # This whole block is best-effort: it runs on the hot auth path,
+        # and an unexpected DynamoDB error here (throttling, a transient
+        # fault) must not turn an otherwise-correct 401 into an uncaught
+        # 500 -- the presented key is ALREADY known-revoked regardless of
+        # whether this side effect succeeds, so auth still correctly
+        # refuses either way.
+        try:
+            from .authz import log_audit_event  # local: authz imports deps
+
+            lineage_id = item.get("lineage_id")
+            head_revoked = repo.revoke_lineage_head(
+                lineage_id, actor_user_id=str(item.get("user_id") or "")
+            )
+            if head_revoked:
+                head_item = repo.get_by_hash(head_revoked)
+                # Round-3 Fable finding ("audit: raw hashes"): `target_id`
+                # must be the masked `key_id`, matching every other audit
+                # event in this file -- the raw `key_hash` is exactly the
+                # long-lived enumeration material `find_any_by_key_id`'s
+                # own docstring (C-D sweep) already treats as something
+                # that must not accumulate in logs. `or head_revoked` is
+                # defensive only, for the practically-unreachable case
+                # where the row vanished between the revoke and this read.
+                revoked_key_id = (head_item or {}).get("key_id") or head_revoked
+                log_audit_event(
+                    event="api_key_reuse_detected",
+                    # Round-2 fix: this is a system-triggered containment
+                    # action, not something the victim did -- logging it
+                    # under the victim's own actor_id made an
+                    # attacker-triggered chain-kill look like a self-revoke
+                    # in the audit trail.
+                    actor_id="system:reuse-detection",
+                    actor_email="",
+                    target_id=revoked_key_id,
+                    target_type="api_key",
+                    details={
+                        "victim_user_id": str(item.get("user_id") or ""),
+                        "lineage_id": lineage_id,
+                        "presented_key_id": item.get("key_id"),
+                        # Lets an investigator tell "revoked 200ms ago by
+                        # the legitimate holder's own rotation (a race)"
+                        # from "revoked three weeks ago (a real leak sat
+                        # unused)".
+                        "presented_key_revoked_at": item.get("revoked_at"),
+                        "revoked_key_id": revoked_key_id,
+                    },
+                )
+        except Exception:
+            _log.exception("api_key_reuse_detection_failed")
         raise _reject("revoked")
     expires_at = item.get("expires_at")
     if expires_at:

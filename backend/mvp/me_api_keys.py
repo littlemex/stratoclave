@@ -1,18 +1,27 @@
 """Self-service API Key management (Phase C).
 
-GET    /api/mvp/me/api-keys             list own keys (plaintext not included)
-POST   /api/mvp/me/api-keys             create a key (plaintext returned once at creation time)
-DELETE /api/mvp/me/api-keys/{key_hash}  revoke own key
+GET    /api/mvp/me/api-keys                       list own keys (plaintext not included)
+POST   /api/mvp/me/api-keys                        create a key (plaintext returned once)
+GET    /api/mvp/me/api-keys/by-key-id/{key_id}     read one of own keys by its masked id
+DELETE /api/mvp/me/api-keys/by-key-id/{key_id}     revoke own key (preferred)
+POST   /api/mvp/me/api-keys/refresh                rotate the CALLING key (new plaintext once)
+DELETE /api/mvp/me/api-keys/{key_hash}             removed (410) -- use by-key-id instead
 
 Scope constraints:
   - `scopes` in the request must be a subset of the permissions granted by the
     caller's roles (prevents privilege escalation).
-  - If `scopes` is unset (empty or null), the defaults are applied
-    ("messages:send", "usage:read-self").
+  - If `scopes` is unset (empty or null), the default is applied
+    ("messages:send" only). `apikeys:refresh-self` is never defaulted: a
+    key must ask for it explicitly to be able to rotate itself later.
 
 Expiry:
   - Specified via `expires_in_days`. Defaults to 30 days. Explicit `0` or `null` means no expiry.
   - Valid range: 1..3650 (10 years) + no expiry (null).
+
+Rotation (`/refresh`): issues a brand-new secret and revokes the old one
+atomically. Ephemeral wrapper keys can never rotate. See
+`ApiKeysRepository.rotate()` and `refresh_my_api_key()` below for why this
+replaced in-place expiry extension.
 """
 from __future__ import annotations
 
@@ -20,6 +29,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -43,17 +53,27 @@ _log = logging.getLogger(__name__)
 # usage:read-self is no longer implicit -- an automated caller whose only job
 # is to send messages does not also need to read its own usage history by
 # default, and can still ask for it explicitly via `scopes=[...]` at creation
-# (this narrows the DEFAULT, not the ceiling; see _resolve_scopes). In its
-# place, apikeys:refresh-self is now a default: item 1 (the self-refresh
-# endpoint below) is useless to a freshly minted key that would need to be
-# re-minted with a wider scope list just to reach it. A key minted before
-# this change keeps whatever scopes it was given; this only changes what a
-# NEW key gets when the caller specifies none.
-DEFAULT_SCOPES = ["messages:send", "apikeys:refresh-self"]
+# (this narrows the DEFAULT, not the ceiling; see _resolve_scopes).
+#
+# apikeys:refresh-self is deliberately NOT a default (security review,
+# 2026-12-22): a scope that lets a key extend or rotate its own lifetime is
+# opt-in at mint time, same as every other scope. Granting it to every key by
+# default means every key minted without an explicit list -- including one an
+# attacker later leaks -- gets self-extension for free. A caller that wants
+# this capability asks for it explicitly via `scopes=["messages:send",
+# "apikeys:refresh-self"]`; a key minted before this change keeps whatever
+# scopes it was given.
+DEFAULT_SCOPES = ["messages:send"]
 DEFAULT_EXPIRES_DAYS = 30
-# Same bound CreateApiKeyRequest.expires_in_days already uses; refresh
-# re-anchors to now + N days the same way creation does, so it carries the
-# same ceiling rather than a second, independently-tunable one.
+# Same bound CreateApiKeyRequest.expires_in_days already uses -- this is
+# the per-REQUEST ceiling a single rotate() call can ask for. It is a
+# different number from (and always <=) `ApiKeysRepository.
+# LINEAGE_MAX_LIFETIME_DAYS`, the per-LINEAGE absolute ceiling fixed once
+# at a lineage's first key and never moved (coordinator finding,
+# 2026-12-22): a rotation's actual stored expires_at is
+# min(now + expires_in_days, that lineage's own not_after), so a request
+# at this per-request maximum does not necessarily GRANT this many days --
+# see `rotate()`'s docstring.
 REFRESH_EXPIRES_DAYS_MAX = 3650
 
 
@@ -113,16 +133,28 @@ class CreateApiKeyResponse(BaseModel):
 class RefreshApiKeyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # Re-anchored to now + this many days, the same shape as
-    # CreateApiKeyRequest.expires_in_days, but with no 0/None "no expiry"
-    # case: refresh only ever MOVES an existing deadline, it cannot be used
-    # to remove one that exists or create one on a key that has none.
+    # The new secret's own expiry, the same shape as
+    # CreateApiKeyRequest.expires_in_days. There is no 0/None "no expiry"
+    # case: a rotated key always carries an explicit ceiling, same bound the
+    # original key had to satisfy at creation time.
     expires_in_days: int = Field(ge=1, le=REFRESH_EXPIRES_DAYS_MAX)
 
 
 class RefreshApiKeyResponse(BaseModel):
+    """Rotation response (#345 item 1, rewritten 2026-12-22): this call
+    issues a brand-new secret and revokes the old one in the same atomic
+    write, so -- unlike `CreateApiKeyResponse`, where the old key kept
+    working too -- `previous_key_id` has ALREADY stopped authenticating by
+    the time this response is sent. There is no overlap/grace window:
+    callers must swap to `plaintext_key` immediately.
+    """
+
     key_id: str
-    expires_at: str
+    plaintext_key: str
+    scopes: list[str]
+    expires_at: Optional[str] = None
+    created_at: str
+    previous_key_id: str
 
 
 # ---------------------------------------------------------------
@@ -327,31 +359,44 @@ def refresh_my_api_key(
     body: RefreshApiKeyRequest,
     user: AuthenticatedUser = Depends(require_permission("apikeys:refresh-self")),
 ) -> RefreshApiKeyResponse:
-    """Self-service extension of the CALLING key's own `expires_at` (#345,
-    item 1). Authenticated as the key itself (bearer auth) -- there is no
-    path parameter naming a different key, so this can never be used to
-    refresh a key other than the one presented on the request.
+    """Self-service ROTATION of the CALLING key (#345, item 1, rewritten
+    2026-12-22). Authenticated as the key itself (bearer auth) -- there is
+    no path parameter naming a different key, so this can never be used to
+    rotate a key other than the one presented on the request, and reaching
+    it does not imply `apikeys:create-self` (that scope is independent and
+    gates the unrelated `POST /api/mvp/me/api-keys` route).
+
+    This used to extend the SAME secret's `expires_at` in place. A security
+    review found that design let an `ephemeral` wrapper key escape its own
+    60-minute cap (the old `refresh_expiry` never checked `ephemeral`), and
+    that even with that gap closed, a leaked copy of the same secret stays
+    valid for as long as the legitimate holder keeps extending it -- an
+    unbounded exposure window that documenting as "residual risk" does not
+    close. `ApiKeysRepository.rotate()` fixes both: it refuses outright on
+    an `ephemeral` key, and it issues a brand-new secret while revoking the
+    old one in the SAME `TransactWriteItems`, so a leaked old secret stops
+    working the moment the legitimate holder rotates, not after some
+    ceiling the leaker could also ride to. See `rotate()`'s docstring for
+    the AWS IAM / OAuth 2.0 rotation guidance this mirrors.
 
     401 if the caller is not API-key authenticated at all (a Cognito human
-    session has no `api_key_hash` of its own to refresh -- that is a
-    different endpoint's job). 422 if the key has nothing to refresh:
-    `ApiKeysRepository.refresh_expiry` collapses "no expiry set",
-    "already revoked", "already past its old deadline" and "the new value
-    is not actually later" into one opaque rejection, by design (see its
-    docstring) -- a caller cannot distinguish which applied, same as any
-    other rejection on this table.
+    session has no `api_key_hash` of its own to rotate -- that is a
+    different endpoint's job). 422 if the key cannot be rotated:
+    `ApiKeysRepository.rotate()` collapses "does not exist", "already
+    revoked", "ephemeral", and "already past its own deadline" into one
+    opaque rejection, by design (see its docstring) -- a caller cannot
+    distinguish which applied, same as any other rejection on this table.
 
-    Reads `key_id` and the PREVIOUS `expires_at` from the same conditional
-    write that performs the refresh (`ReturnValues="ALL_OLD"`) rather than
-    with a separate `get_by_hash` afterward: a second read is not atomic
-    with the write it is meant to describe, and can throw after the
-    deadline has already moved, leaving no audit record of a mutation that
-    did happen.
+    The response carries the NEW plaintext secret exactly once, the same
+    one-shot contract `CreateApiKeyResponse` already has -- there is no
+    second read of it, ever. `previous_key_id` is informational only: by
+    the time this response is sent, that key_hash is already revoked and
+    no longer authenticates anything.
     """
     if user.auth_kind != "api_key" or not user.api_key_hash:
         raise HTTPException(
             status_code=401,
-            detail="this endpoint refreshes the calling API key itself; "
+            detail="this endpoint rotates the calling API key itself; "
             "the caller must be authenticated with an API key",
         )
 
@@ -359,39 +404,105 @@ def refresh_my_api_key(
     if new_expires_at is None:
         # Unreachable given expires_in_days has ge=1 (never 0/None here), but
         # this is the one call site that feeds a request-scoped value into a
-        # DynamoDB SET -- an explicit raise outlives an `assert` that
-        # disappears under `python -O`, where this would instead become a
-        # silent `SET expires_at = :null`.
+        # DynamoDB write -- an explicit raise outlives an `assert` that
+        # disappears under `python -O`.
         raise HTTPException(status_code=422, detail="expires_in_days did not resolve to a date")
 
     repo = ApiKeysRepository()
-    old_item = repo.refresh_expiry(user.api_key_hash, new_expires_at=new_expires_at)
-    if old_item is None:
+    try:
+        result = repo.rotate(user.api_key_hash, new_expires_at=new_expires_at)
+    except ClientError:
+        # Round-2 hardening (2026-12-22): `rotate()` now re-raises a
+        # `ClientError` instead of swallowing it when the transaction's
+        # `CancellationReasons` do not unambiguously say "refused" (a
+        # throttle or a `TransactionConflict`, not a failed condition
+        # check). That is correctly NOT a permanent "this key cannot be
+        # rotated" 422 -- it means "try again" -- so map it to a 503
+        # rather than let it surface as an unhandled 500.
+        _log.exception("api_key_rotate_transient_failure")
+        raise HTTPException(
+            status_code=503,
+            detail="could not rotate this key right now, please retry",
+        )
+    if result is None:
+        # Read-only, for the audit signal alone: `rotate()` deliberately
+        # collapses every refusal reason into one opaque None (same
+        # philosophy as the old `refresh_expiry`), but an ephemeral key
+        # attempting this at all is exactly the behaviour finding 1 of the
+        # 2026-12-22 security review was about, and is worth a distinct,
+        # named signal rather than disappearing into the same bucket as a
+        # routine "already revoked" or "already expired" 422.
+        attempted = repo.get_by_hash(user.api_key_hash)
+        if attempted and attempted.get("ephemeral"):
+            log_audit_event(
+                event="api_key_ephemeral_rotation_refused",
+                actor_id=user.user_id,
+                actor_email=user.email,
+                target_id=attempted.get("key_id") or "",
+                target_type="api_key",
+                details={"requested_expires_in_days": body.expires_in_days},
+            )
         raise HTTPException(
             status_code=422,
-            detail="this key has no expiry to refresh (already revoked, "
-            "already past its deadline, minted with no absolute expiry, "
-            "or the new value is not later than the current one)",
+            detail="this key cannot be rotated (already revoked, already "
+            "past its deadline, or minted as an ephemeral wrapper key -- "
+            "ephemeral keys are never refreshable or rotatable)",
         )
+    old_item, new_item, plaintext = result
 
-    # `create()` always writes `key_id` (dynamo/api_keys.py), so every row this
-    # condition could have matched has one; `or ""` is defensive for a row from
+    # `create()` and `rotate()` both always write `key_id`, so every row
+    # either could have matched has one; `or ""` is defensive for a row from
     # outside that path rather than an expected case.
-    key_id = old_item.get("key_id") or ""
+    previous_key_id = old_item.get("key_id") or ""
 
-    log_audit_event(
-        event="api_key_refreshed",
-        actor_id=user.user_id,
-        actor_email=user.email,
-        target_id=key_id,
-        target_type="api_key",
-        details={
-            "expires_at": new_expires_at,
-            "previous_expires_at": old_item.get("expires_at"),
-            "performed_via": "api_key",
-        },
+    # Round-3 Fable finding (blocker 4): by the time we reach this line,
+    # `rotate()`'s transaction has ALREADY committed -- the old secret is
+    # dead and `plaintext` is the only copy of the new one that will ever
+    # exist. Unlike every other `log_audit_event` call in this file (where
+    # a failure here leaves a mutation unaudited but otherwise harmless),
+    # letting an exception here propagate would mean the response the
+    # caller is about to receive never gets sent, so the caller is left
+    # holding a dead key with no way to recover the new plaintext -- the
+    # exact "lost ROTATE response" failure mode this design's own residual
+    # section already treats as serious, except self-inflicted by our own
+    # logging rather than a network drop. Audit logging is valuable but
+    # must not be allowed to cost the caller their only copy of the secret
+    # it is trying to log.
+    try:
+        log_audit_event(
+            event="api_key_rotated",
+            actor_id=user.user_id,
+            actor_email=user.email,
+            target_id=new_item["key_id"],
+            target_type="api_key",
+            details={
+                "previous_key_id": previous_key_id,
+                "lineage_id": new_item.get("lineage_id"),
+                # Coordinator finding (2026-12-22): `new_item["expires_at"]`,
+                # NOT the request-local `new_expires_at` -- `rotate()` caps
+                # the stored value to the lineage's absolute `not_after`
+                # ceiling, so if a caller requests more than the ceiling
+                # allows, `new_expires_at` is the value they ASKED for, not
+                # the value they actually GOT. Logging/returning the
+                # requested value here would tell both the audit trail and
+                # the caller themselves a false expiry.
+                "expires_at": new_item.get("expires_at"),
+                "requested_expires_at": new_expires_at,
+                "not_after": new_item.get("not_after"),
+                "previous_expires_at": old_item.get("expires_at"),
+                "performed_via": "api_key",
+            },
+        )
+    except Exception:
+        _log.exception("api_key_rotated_audit_log_failed")
+    return RefreshApiKeyResponse(
+        key_id=new_item["key_id"],
+        plaintext_key=plaintext,
+        scopes=list(new_item.get("scopes") or []),
+        expires_at=new_item.get("expires_at"),
+        created_at=new_item["created_at"],
+        previous_key_id=previous_key_id,
     )
-    return RefreshApiKeyResponse(key_id=key_id, expires_at=new_expires_at)
 
 
 @router.delete("/{key_hash}", deprecated=True, include_in_schema=False)
