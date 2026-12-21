@@ -39,6 +39,7 @@ Table design (iac/lib/dynamodb-stack.ts):
                              rotation, or a containment kill all set this the
                              same way).
     last_used_at: str or None
+    idle_timeout_minutes: int or None  None = no idle timeout (opt-in, see below)
     created_by: str          normally user_id; actor.user_id for admin-issued keys
     ephemeral: bool          True for short-lived wrapper keys (see create()); never
                              refreshed or rotated, see ApiKeysRepository.rotate()
@@ -131,6 +132,28 @@ Table design (iac/lib/dynamodb-stack.ts):
 Constraints:
   - Maximum 5 active keys per user (revoked_at is None and expires_at > now)
   - Revocation is logical (sets revoked_at, does not delete the row)
+
+Idle timeout (separate from the absolute `expires_at`):
+  - When `idle_timeout_minutes` is set, the key is rejected once that many minutes
+    have passed since `last_used_at` (or `created_at` for a key never used), in
+    addition to (not instead of) its absolute expiry. `create()` itself refuses to
+    mint a key with `idle_timeout_minutes` set and no `expires_at` — idle timeout
+    is never a key's only ceiling, enforced at the one place that cannot be
+    bypassed by a request shape the Pydantic layer didn't anticipate.
+  - The check and the `last_used_at` write happen together, in one DynamoDB
+    conditional `UpdateItem` (`touch_last_used_checked`), rather than a plain
+    read-then-write. This does NOT close a race on idleness itself — `last_used_at`
+    only ever advances, so a read-time idle check that passes implies the same
+    write-time check also passes; two concurrent requests near the idle boundary
+    reach the same, correct answer either way. What it genuinely narrows (not
+    closes — the fallback path below is a read then a separate write again) is the
+    window in which a `revoked_at`/`expires_at` change can land between this
+    request's own read and its touch, for a key that opted in. A key with no
+    `idle_timeout_minutes` keeps using the old unconditional, best-effort
+    `touch_last_used` — this feature adds no new write path for keys that don't
+    opt in. This scoping (the stronger check only for opted-in keys, rather than
+    for every key under the existing revoke/expiry contract) is a deliberate,
+    reviewed choice, not an oversight: widening it is a separate, larger change.
 """
 from __future__ import annotations
 
@@ -143,7 +166,7 @@ from typing import Any, Optional
 
 from boto3.dynamodb.conditions import Attr, Key
 from boto3.dynamodb.types import TypeSerializer
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionError as BotoConnectionError, HTTPClientError
 
 from .client import get_dynamodb_resource
 
@@ -273,6 +296,44 @@ class ApiKeyNotFoundError(Exception):
     """Raised when the specified key does not exist or is out of scope."""
 
 
+class IdleTimeoutCheckUnavailable(Exception):
+    """`touch_last_used_checked` could not get an answer at all: the conditional
+    write failed with a transient DynamoDB fault, and the best-effort fallback
+    read failed too. The caller has no basis to say the key is valid or
+    invalid, so it must not answer either — see `touch_last_used_checked`."""
+
+
+#: Transport-level faults `touch_last_used_checked` treats as transient and
+#: worth a best-effort fallback: an actual connection or HTTP-client failure,
+#: never a reason to doubt whether the request even reached DynamoDB in a
+#: shape it understood. Deliberately NOT the whole `BotoCoreError` hierarchy —
+#: that also covers `ParamValidationError`, `NoCredentialsError` and
+#: `NoRegionError`, which are code or deploy bugs, not blips, and must
+#: propagate for the same reason the DynamoDB error codes below split the
+#: same way.
+_TRANSIENT_BOTOCORE_ERRORS = (BotoConnectionError, HTTPClientError)
+
+#: DynamoDB error codes `touch_last_used_checked` treats as a transient
+#: infrastructure fault worth a best-effort fallback, never as proof the key
+#: is fine. Anything else (AccessDenied, ValidationException, ...) is a
+#: deploy-time bug, not a blip, and swallowing it would be actively harmful
+#: here, not merely unhelpful: `last_used_at` would silently stop advancing,
+#: so a LATER request's own read-time idle check (in `_authenticate_api_key`,
+#: before this write ever runs) would eventually see a frozen, stale
+#: `last_used_at` and wrongly reject an actively-used key as idle. Propagate
+#: it so the break is visible instead.
+_TRANSIENT_DYNAMODB_ERROR_CODES = frozenset(
+    {
+        "ProvisionedThroughputExceededException",
+        "ThrottlingException",
+        "RequestLimitExceeded",
+        "InternalServerError",
+        "ServiceUnavailable",
+        "TransactionConflictException",
+    }
+)
+
+
 # ---------------------------------------------------------------
 # Key generation / hashing helpers
 # ---------------------------------------------------------------
@@ -310,8 +371,12 @@ class ApiKeysRepository:
         self._table = get_dynamodb_resource().Table(table_name or _table_name())
 
     # ----- read -----
-    def get_by_hash(self, key_hash: str) -> Optional[dict[str, Any]]:
-        resp = self._table.get_item(Key={"key_hash": key_hash})
+    def get_by_hash(
+        self, key_hash: str, *, consistent: bool = False
+    ) -> Optional[dict[str, Any]]:
+        resp = self._table.get_item(
+            Key={"key_hash": key_hash}, ConsistentRead=consistent
+        )
         return resp.get("Item")
 
     def list_by_user(
@@ -474,6 +539,7 @@ class ApiKeysRepository:
         created_by: str,
         ephemeral: bool = False,
         rotation_ttl_days: Optional[int] = None,
+        idle_timeout_minutes: Optional[int] = None,
     ) -> tuple[dict[str, Any], str]:
         """Create a new API key. Returns a (DB item, plaintext) tuple.
 
@@ -504,6 +570,28 @@ class ApiKeysRepository:
         """
         if not scopes:
             raise ValueError("scopes must not be empty")
+        if idle_timeout_minutes is not None:
+            if idle_timeout_minutes <= 0:
+                # Enforced here too, not only at the Pydantic request
+                # boundary (ge=1): a direct repository caller passing 0 must
+                # not silently get "idle timeout disabled". (`deps.py` itself
+                # now checks `is not None` rather than truthiness, so even a
+                # 0 that reached storage some other way would fail closed —
+                # this raise is defense in depth, not the only thing making
+                # 0 safe.)
+                raise ValueError("idle_timeout_minutes must be a positive integer")
+            if expires_at is None:
+                # The root enforcement of "idle timeout requires an absolute
+                # expiry" belongs here, on the value this method actually
+                # writes — not only on the request models' raw fields
+                # (CreateApiKeyRequest/AdminCreateApiKeyRequest), which check
+                # `expires_in_days`/`expires_in_minutes` rather than the
+                # `expires_at` a handler computes from them. A caller whose
+                # computed `expires_at` ends up `None` for any reason gets
+                # refused here regardless.
+                raise ValueError(
+                    "idle_timeout_minutes requires an absolute expires_at"
+                )
         if not ephemeral and self.count_active(user_id) >= MAX_ACTIVE_KEYS_PER_USER:
             raise ApiKeyLimitExceededError(
                 f"user {user_id} already has {MAX_ACTIVE_KEYS_PER_USER} active api keys"
@@ -538,6 +626,7 @@ class ApiKeysRepository:
             "not_after": not_after,
             "revoked_at": None,
             "last_used_at": None,
+            "idle_timeout_minutes": idle_timeout_minutes,
             "created_by": created_by,
             "ephemeral": ephemeral,
             # Round-2 hardening (2026-12-22): every key gets a `lineage_id`
@@ -776,6 +865,17 @@ class ApiKeysRepository:
             "not_after": not_after,
             "revoked_at": None,
             "last_used_at": None,
+            # Idle timeout is a policy of the LINEAGE, not of one physical
+            # secret: carried forward unchanged from `old`, same as
+            # `scopes` and `rotation_ttl_days` above, so rotating a key
+            # does not silently drop its idle-timeout protection (or add
+            # one it never had). The new row's own `last_used_at` starts
+            # `None` regardless, so its idle clock begins counting from
+            # THIS row's `created_at` (`now`) rather than inheriting the
+            # old secret's possibly-stale `last_used_at` -- a freshly
+            # promoted secret should get a full idle window, not one
+            # already partly spent by its predecessor's usage history.
+            "idle_timeout_minutes": old.get("idle_timeout_minutes"),
             "created_by": old.get("created_by") or old["user_id"],
             "ephemeral": False,
             "lineage_id": lineage_id,
@@ -1316,9 +1416,165 @@ class ApiKeysRepository:
                 UpdateExpression="SET last_used_at = :now",
                 ExpressionAttributeValues={":now": _now_iso()},
             )
-        except ClientError:
-            # A last_used_at update failure must not fail the authentication itself.
+        except (ClientError,) + _TRANSIENT_BOTOCORE_ERRORS:
+            # A last_used_at update failure must not fail the authentication
+            # itself — this touch is purely best-effort for every key,
+            # opted into idle timeout or not. Any ClientError and any real
+            # transport-level fault are both "the touch didn't happen", not
+            # grounds to raise.
             pass
+
+    def touch_last_used_checked(
+        self,
+        key_hash: str,
+        *,
+        has_expiry: bool,
+        idle_deadline: Optional[str],
+    ) -> bool:
+        """Atomically re-verify the key is still valid and record this use, in one
+        conditional write, for keys that opted into an idle timeout.
+
+        Unlike `touch_last_used`, the result of this write gates admission: a
+        caller MUST reject the request if this returns False. It re-checks
+        `revoked_at`, (if `has_expiry`) `expires_at`, and whether `last_used_at`
+        (or `created_at` if the key has never been used) is still inside
+        `idle_deadline`, all in the same write that advances `last_used_at`.
+
+        This does NOT close a race on idleness itself: `last_used_at` only
+        ever moves forward, so if the caller's own read-time idle check just
+        passed, the identical check re-evaluated here at write time cannot
+        fail (a concurrent touch can only make `last_used_at` newer, never
+        older). What this genuinely narrows — not closes; the fallback path
+        below is a read then a separate write again, so it is only ever
+        narrowed there too — is the window in which `revoked_at` or a fixed
+        `expires_at` can flip between the caller's read and this write, for a
+        key that opted into idle timeout. A plain `touch_last_used` leaves
+        that window as wide as the whole request.
+
+        `attribute_exists(key_hash)` guards against upserting a phantom row
+        for a key_hash that does not exist: without it, every other condition
+        here is also vacuously true against a non-existent item, and
+        `update_item` would silently create one.
+
+        Three different outcomes are NOT the same thing and must not be
+        collapsed into one branch:
+
+        - `ConditionalCheckFailedException` IS the answer (revoked, expired, or
+          idle) — never fall back from it, or the rejection this write exists
+          to produce gets silently swallowed into a success.
+        - A transient fault — the DynamoDB error codes in
+          `_TRANSIENT_DYNAMODB_ERROR_CODES`, or a transport-level failure
+          (`_TRANSIENT_BOTOCORE_ERRORS`: a real connection or HTTP-client
+          error, not the whole `BotoCoreError` hierarchy, which also covers
+          code/deploy bugs like `ParamValidationError`) — must not lock out an
+          otherwise-valid key over a blip. Fall back to a fresh, consistent
+          read-and-judge in `_fallback_judge_after_transient_fault`, because
+          the read this caller did earlier (before choosing `idle_deadline`)
+          may by now be stale. If even that fallback read fails the same way,
+          raise `IdleTimeoutCheckUnavailable`: there is no basis here to say
+          the key is either valid or invalid, so the caller must answer
+          something other than "accept" or "reject" (see
+          `_authenticate_api_key`, which turns this into a 503 rather than a
+          401 that would claim the key was checked and failed).
+        - Anything else (`AccessDenied`, `ValidationException`, a schema or
+          permissions mistake) is a deploy-time bug, not a blip, on EITHER the
+          write or the fallback read. Swallowing it would be actively harmful:
+          `last_used_at` would silently stop advancing, so a later request's
+          own read-time idle check would eventually see a frozen, stale
+          `last_used_at` and wrongly reject an actively-used key as idle.
+          Propagate it instead, so the break is visible.
+
+        **Residual:** a write outage longer than `idle_timeout_minutes` can
+        idle out a key that was in active use throughout the outage, because a
+        failed touch never advances `last_used_at`. Accepted for short-lived,
+        machine-rotated keys; weigh this before giving a long idle window to a
+        human-held one.
+        """
+        now = _now_iso()
+        conditions = ["attribute_exists(key_hash)", "attribute_not_exists(revoked_at)"]
+        values: dict[str, Any] = {":now": now}
+        if has_expiry:
+            conditions.append("expires_at > :now")
+        if idle_deadline is not None:
+            conditions.append(
+                "("
+                "(attribute_not_exists(last_used_at) AND created_at > :idle_deadline)"
+                " OR "
+                "(attribute_exists(last_used_at) AND last_used_at > :idle_deadline)"
+                ")"
+            )
+            values[":idle_deadline"] = idle_deadline
+        try:
+            self._table.update_item(
+                Key={"key_hash": key_hash},
+                UpdateExpression="SET last_used_at = :now",
+                ConditionExpression=" AND ".join(conditions),
+                ExpressionAttributeValues=values,
+            )
+            return True
+        except ClientError as e:
+            code = e.response.get("Error", {}).get("Code", "")
+            if code == "ConditionalCheckFailedException":
+                return False
+            if code not in _TRANSIENT_DYNAMODB_ERROR_CODES:
+                raise
+            return self._fallback_judge_after_transient_fault(
+                key_hash, has_expiry=has_expiry, idle_deadline=idle_deadline, now=now, cause=e
+            )
+        except _TRANSIENT_BOTOCORE_ERRORS as e:
+            # A real transport-level fault (connection error, HTTP-client
+            # error) never carries an Error/Code to inspect — it takes the
+            # same fallback path as the DynamoDB-reported transient codes
+            # above. NOT a bare `except BotoCoreError`: that hierarchy also
+            # covers ParamValidationError, NoCredentialsError and
+            # NoRegionError, which are code/deploy bugs and must propagate.
+            return self._fallback_judge_after_transient_fault(
+                key_hash, has_expiry=has_expiry, idle_deadline=idle_deadline, now=now, cause=e
+            )
+
+    def _fallback_judge_after_transient_fault(
+        self,
+        key_hash: str,
+        *,
+        has_expiry: bool,
+        idle_deadline: Optional[str],
+        now: str,
+        cause: Exception,
+    ) -> bool:
+        """The transient-fault branch of `touch_last_used_checked`: re-read the
+        item fresh (consistent read — the whole point is not to trust a
+        possibly-stale value) and judge on that, rather than trust the
+        caller's earlier read (which triggered this whole call and may by now
+        be stale)."""
+        try:
+            item = self.get_by_hash(key_hash, consistent=True)
+        except ClientError as e:
+            code = e.response.get("Error", {}).get("Code", "")
+            if code not in _TRANSIENT_DYNAMODB_ERROR_CODES:
+                # Same split as the write above: a deploy-time bug on the
+                # read must propagate too, not be folded into "unavailable".
+                raise
+            raise IdleTimeoutCheckUnavailable(
+                "idle timeout check could not be completed: the conditional "
+                "write and the fallback read both failed"
+            ) from cause
+        except _TRANSIENT_BOTOCORE_ERRORS:
+            raise IdleTimeoutCheckUnavailable(
+                "idle timeout check could not be completed: the conditional "
+                "write and the fallback read both failed"
+            ) from cause
+        if item is None or item.get("revoked_at"):
+            return False
+        if has_expiry:
+            expires_at = item.get("expires_at")
+            if expires_at and expires_at <= now:
+                return False
+        if idle_deadline is not None:
+            last_seen = item.get("last_used_at") or item.get("created_at")
+            if last_seen and last_seen <= idle_deadline:
+                return False
+        self.touch_last_used(key_hash)
+        return True
 
 
 # ---------------------------------------------------------------
@@ -1335,5 +1591,6 @@ def to_public_dict(item: dict[str, Any]) -> dict[str, Any]:
         "expires_at": item.get("expires_at"),
         "revoked_at": item.get("revoked_at"),
         "last_used_at": item.get("last_used_at"),
+        "idle_timeout_minutes": item.get("idle_timeout_minutes"),
         "created_by": item.get("created_by"),
     }

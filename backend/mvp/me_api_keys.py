@@ -38,6 +38,15 @@ lineage's own original TTL (`rotation_ttl_days`), never a fresh one a
 caller could ask to extend. Ephemeral wrapper keys can never rotate. See
 `ApiKeysRepository.rotate()`, `ApiKeysRepository.promote_pending()` and
 `refresh_my_api_key()` below.
+
+Idle timeout:
+  - Optional `idle_timeout_minutes` rejects the key once that many minutes pass with
+    no successful use, in addition to (not instead of) the absolute `expires_in_days`
+    ceiling above. Default is `null` (no idle timeout); existing keys are unaffected.
+  - Carried forward unchanged by `/refresh` the same way `rotation_ttl_days` and
+    `scopes` are -- idle timeout is a policy of the key's LINEAGE, not of one
+    physical secret, so rotating a key neither drops its idle protection nor adds
+    one it never had. See `ApiKeysRepository.rotate()`.
 """
 from __future__ import annotations
 
@@ -47,7 +56,7 @@ from typing import Optional
 
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from core.rate_limit import check_rotation_rate_limit
 
@@ -83,6 +92,11 @@ _log = logging.getLogger(__name__)
 # scopes it was given.
 DEFAULT_SCOPES = ["messages:send"]
 DEFAULT_EXPIRES_DAYS = 30
+# Upper bound for idle_timeout_minutes (90 days): large enough to express a
+# common "revoke an unused credential after 30/60/90 days" hygiene policy,
+# while still bounded — an unbounded idle timeout is indistinguishable from
+# not setting one. Shared with AdminCreateApiKeyRequest (admin_api_keys.py).
+IDLE_TIMEOUT_MAX_MINUTES = 90 * 24 * 60
 
 # Decision A (coordinator + Fable 5.2, 2026-12-22, BREAKING): two different
 # per-MINT ceilings now apply to `CreateApiKeyRequest.expires_in_days`,
@@ -115,6 +129,7 @@ class ApiKeySummary(BaseModel):
     expires_at: Optional[str] = None
     revoked_at: Optional[str] = None
     last_used_at: Optional[str] = None
+    idle_timeout_minutes: Optional[int] = None
     created_by: Optional[str] = None
 
 
@@ -141,6 +156,29 @@ class CreateApiKeyRequest(BaseModel):
     # `expires_in_days` is ignored. Max 60 minutes so a missed revoke
     # cannot become a long-lived leak.
     expires_in_minutes: Optional[int] = Field(default=None, ge=1, le=60)
+    # Reject the key once this many minutes pass with no successful use,
+    # separate from (and in addition to) the absolute expiry above. None
+    # (default) = no idle timeout, the pre-existing behaviour. 0 is rejected
+    # outright rather than read as "disabled" (ge=1).
+    idle_timeout_minutes: Optional[int] = Field(default=None, ge=1, le=IDLE_TIMEOUT_MAX_MINUTES)
+
+    @model_validator(mode="after")
+    def _idle_timeout_requires_an_absolute_expiry(self) -> "CreateApiKeyRequest":
+        """Idle timeout is hygiene, not an attack control (CONTRACTS.md C6.16):
+        it does nothing once whoever holds the key keeps using it. A key must
+        not rely on idle timeout as its only ceiling, so creation requires an
+        absolute expiry (`expires_in_days` or the ephemeral `expires_in_minutes`)
+        alongside it. This is the fast-fail check on the request's own fields;
+        the enforcement that actually matters is `ApiKeysRepository.create`
+        refusing a `None` computed `expires_at`, which this cannot see."""
+        if self.idle_timeout_minutes is not None:
+            has_absolute_expiry = bool(self.expires_in_days) or self.expires_in_minutes is not None
+            if not has_absolute_expiry:
+                raise ValueError(
+                    "idle_timeout_minutes requires an absolute expiry "
+                    "(expires_in_days or expires_in_minutes)"
+                )
+        return self
 
 
 class CreateApiKeyResponse(BaseModel):
@@ -334,6 +372,7 @@ def create_my_api_key(
             created_by=user.user_id,
             ephemeral=body.ephemeral,
             rotation_ttl_days=rotation_ttl_days,
+            idle_timeout_minutes=body.idle_timeout_minutes,
         )
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
@@ -353,6 +392,7 @@ def create_my_api_key(
             "name": body.name,
             "scopes": scopes,
             "expires_at": expires_at,
+            "idle_timeout_minutes": body.idle_timeout_minutes,
             "on_behalf_of": user.user_id,
         },
     )

@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from dynamo import (
     ApiKeyLimitExceededError,
@@ -37,6 +37,7 @@ from .me_api_keys import (
     CreateApiKeyResponse,
     DEFAULT_EXPIRES_DAYS,
     DEFAULT_SCOPES,
+    IDLE_TIMEOUT_MAX_MINUTES,
 )
 
 
@@ -60,6 +61,19 @@ class AdminCreateApiKeyRequest(BaseModel):
     name: str = Field(default="", max_length=64)
     scopes: Optional[list[str]] = Field(default=None, max_length=32)
     expires_in_days: Optional[int] = Field(default=DEFAULT_EXPIRES_DAYS, ge=0, le=3650)
+    # See CreateApiKeyRequest.idle_timeout_minutes (me_api_keys.py) — same meaning,
+    # same bounds, here for an admin issuing on another user's behalf.
+    idle_timeout_minutes: Optional[int] = Field(default=None, ge=1, le=IDLE_TIMEOUT_MAX_MINUTES)
+
+    @model_validator(mode="after")
+    def _idle_timeout_requires_an_absolute_expiry(self) -> "AdminCreateApiKeyRequest":
+        """See CreateApiKeyRequest's validator of the same name (me_api_keys.py) —
+        same reasoning, here for an admin issuing on another user's behalf."""
+        if self.idle_timeout_minutes is not None and not self.expires_in_days:
+            raise ValueError(
+                "idle_timeout_minutes requires an absolute expiry (expires_in_days)"
+            )
+        return self
 
 
 # ---------------------------------------------------------------
@@ -183,6 +197,7 @@ def create_api_key_on_behalf(
             scopes=scopes,
             expires_at=expires_at,
             created_by=actor.user_id,
+            idle_timeout_minutes=body.idle_timeout_minutes,
         )
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
@@ -202,6 +217,7 @@ def create_api_key_on_behalf(
             "name": body.name,
             "scopes": scopes,
             "expires_at": expires_at,
+            "idle_timeout_minutes": body.idle_timeout_minutes,
             "on_behalf_of": user_id,
         },
     )
