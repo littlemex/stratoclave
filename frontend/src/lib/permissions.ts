@@ -51,6 +51,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
     'apikeys:read-self',
     'apikeys:create-self',
     'apikeys:revoke-self',
+    'apikeys:refresh-self',
     'billing:read',
     'billing:write',
     // Filing a raise for one's own tenant, and deciding raises for a tenant one
@@ -76,6 +77,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
     'apikeys:read-self',
     'apikeys:create-self',
     'apikeys:revoke-self',
+    'apikeys:refresh-self',
   ],
 }
 

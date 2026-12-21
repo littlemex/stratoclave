@@ -542,8 +542,8 @@ The shipped permissions table:
 | Role | Permissions |
 |------|-------------|
 | `admin` | `users:*`, `tenants:*`, `usage:*`, `permissions:*`, `accounts:*`, `apikeys:*`, `messages:send`, `responses:send` |
-| `team_lead` | `tenants:create`, `tenants:read-own`, `usage:read-own-tenant`, `usage:read-self`, `apikeys:read-self`, `apikeys:create-self`, `apikeys:revoke-self`, `messages:send`, `responses:send` |
-| `user` | `messages:send`, `responses:send`, `usage:read-self`, `apikeys:read-self`, `apikeys:create-self`, `apikeys:revoke-self` |
+| `team_lead` | `tenants:create`, `tenants:read-own`, `usage:read-own-tenant`, `usage:read-self`, `apikeys:read-self`, `apikeys:create-self`, `apikeys:revoke-self`, `apikeys:refresh-self`, `messages:send`, `responses:send` |
+| `user` | `messages:send`, `responses:send`, `usage:read-self`, `apikeys:read-self`, `apikeys:create-self`, `apikeys:revoke-self`, `apikeys:refresh-self` |
 
 The `messages:send` scope gates `POST /v1/messages` (Anthropic Messages
 API). `responses:send` gates `POST /openai/v1/responses` (OpenAI Responses
