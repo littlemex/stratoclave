@@ -178,7 +178,7 @@ def user_has_permission(user: AuthenticatedUser, permission: str) -> bool:
 ALL_SCOPES: tuple[str, ...] = (
     "accounts:create", "accounts:delete", "accounts:read", "accounts:update",
     "apikeys:create", "apikeys:create-self", "apikeys:read", "apikeys:read-self",
-    "apikeys:revoke", "apikeys:revoke-self",
+    "apikeys:revoke", "apikeys:revoke-self", "apikeys:refresh-self",
     "billing:read", "billing:write",
     # C17: the entitlement store's own authority, separate from `tenants:*`.
     # `entitlements:grant` creates/revokes a tenant's per-model-family grant;

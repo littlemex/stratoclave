@@ -311,6 +311,63 @@ class ApiKeysRepository:
             raise
         return resp.get("Attributes", {})
 
+    def refresh_expiry(
+        self, key_hash: str, *, new_expires_at: str
+    ) -> Optional[dict[str, Any]]:
+        """Self-service extension of a key's own absolute `expires_at` (#345,
+        item 1): re-anchors it to `new_expires_at`, the caller's
+        `now + expires_in_days`, the same shape creation already uses.
+
+        Conditioned the same defensive way `revoke`/`touch_last_used` are:
+        the key must exist, must not already be revoked, and must already
+        HAVE an expiry (idle timeout is the only other ceiling a key can
+        carry, and this call is not how one is added after the fact). A key
+        already past its existing `expires_at` is not revived by calling
+        this after the deadline -- the condition checks the stored
+        `expires_at` is still in the future at call time, not merely that
+        one exists, so refresh can only ever happen before a key's current
+        deadline, never after. `:new > expires_at` additionally keeps this
+        call a strict extension: nothing here lets a caller use "refresh" to
+        SHORTEN its own key, which would otherwise be a second, un-audited
+        way to reach the revoke-ish end state.
+
+        Returns None (never raises) for a condition failure of any of the
+        above kinds (key does not exist, already revoked, no expiry to
+        extend, deadline already past, or the new value would shorten
+        rather than extend it), matching `touch_last_used_checked`'s
+        repository-level style: the caller (the route) decides the single
+        response shape for "no, you cannot do that" without needing to
+        distinguish which of the five reasons applied -- no API consumer
+        sees additional detail here than they would from any other opaque
+        rejection on this table.
+
+        On success, returns the item's attributes AS THEY WERE immediately
+        BEFORE this update (`ReturnValues="ALL_OLD"`): `key_id` (unchanged by
+        this call, so this is also its current value) and the PREVIOUS
+        `expires_at`, so the caller can log the old deadline alongside the
+        new one without a second, non-atomic read racing a concurrent call.
+        """
+        now = _now_iso()
+        try:
+            resp = self._table.update_item(
+                Key={"key_hash": key_hash},
+                UpdateExpression="SET expires_at = :new",
+                ConditionExpression=(
+                    "attribute_exists(key_hash) AND "
+                    "attribute_not_exists(revoked_at) AND "
+                    "attribute_exists(expires_at) AND "
+                    "expires_at > :now AND "
+                    ":new > expires_at"
+                ),
+                ExpressionAttributeValues={":new": new_expires_at, ":now": now},
+                ReturnValues="ALL_OLD",
+            )
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                return None
+            raise
+        return resp.get("Attributes", {})
+
     def revoke_all_for_user(self, user_id: str, *, actor_user_id: str) -> int:
         """Revoke every non-revoked API key owned by ``user_id``.
 

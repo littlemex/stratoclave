@@ -25,7 +25,7 @@ from mvp.authz import _HELD_IMPLIES, _grants
 CONCRETE = [
     "accounts:create", "accounts:delete", "accounts:read", "accounts:update",
     "apikeys:create", "apikeys:create-self", "apikeys:read", "apikeys:read-self",
-    "apikeys:revoke", "apikeys:revoke-self",
+    "apikeys:revoke", "apikeys:revoke-self", "apikeys:refresh-self",
     "billing:read", "billing:write",
     # C17 (model-onboarding PR2): granting/reading a tenant's model
     # entitlements. Split into two scopes for the same reason as the

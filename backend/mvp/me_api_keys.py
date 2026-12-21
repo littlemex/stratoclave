@@ -39,8 +39,22 @@ router = APIRouter(prefix="/api/mvp/me/api-keys", tags=["mvp-me-api-keys"])
 _log = logging.getLogger(__name__)
 
 
-DEFAULT_SCOPES = ["messages:send", "usage:read-self"]
+# #345 item 2: narrowed from the original ["messages:send", "usage:read-self"].
+# usage:read-self is no longer implicit -- an automated caller whose only job
+# is to send messages does not also need to read its own usage history by
+# default, and can still ask for it explicitly via `scopes=[...]` at creation
+# (this narrows the DEFAULT, not the ceiling; see _resolve_scopes). In its
+# place, apikeys:refresh-self is now a default: item 1 (the self-refresh
+# endpoint below) is useless to a freshly minted key that would need to be
+# re-minted with a wider scope list just to reach it. A key minted before
+# this change keeps whatever scopes it was given; this only changes what a
+# NEW key gets when the caller specifies none.
+DEFAULT_SCOPES = ["messages:send", "apikeys:refresh-self"]
 DEFAULT_EXPIRES_DAYS = 30
+# Same bound CreateApiKeyRequest.expires_in_days already uses; refresh
+# re-anchors to now + N days the same way creation does, so it carries the
+# same ceiling rather than a second, independently-tunable one.
+REFRESH_EXPIRES_DAYS_MAX = 3650
 
 
 # ---------------------------------------------------------------
@@ -94,6 +108,21 @@ class CreateApiKeyResponse(BaseModel):
     scopes: list[str]
     expires_at: Optional[str] = None
     created_at: str
+
+
+class RefreshApiKeyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Re-anchored to now + this many days, the same shape as
+    # CreateApiKeyRequest.expires_in_days, but with no 0/None "no expiry"
+    # case: refresh only ever MOVES an existing deadline, it cannot be used
+    # to remove one that exists or create one on a key that has none.
+    expires_in_days: int = Field(ge=1, le=REFRESH_EXPIRES_DAYS_MAX)
+
+
+class RefreshApiKeyResponse(BaseModel):
+    key_id: str
+    expires_at: str
 
 
 # ---------------------------------------------------------------
@@ -291,6 +320,78 @@ def revoke_my_api_key_by_key_id(
         details={"owner_user_id": item.get("user_id")},
     )
     return Response(status_code=204)
+
+
+@router.post("/refresh", response_model=RefreshApiKeyResponse)
+def refresh_my_api_key(
+    body: RefreshApiKeyRequest,
+    user: AuthenticatedUser = Depends(require_permission("apikeys:refresh-self")),
+) -> RefreshApiKeyResponse:
+    """Self-service extension of the CALLING key's own `expires_at` (#345,
+    item 1). Authenticated as the key itself (bearer auth) -- there is no
+    path parameter naming a different key, so this can never be used to
+    refresh a key other than the one presented on the request.
+
+    401 if the caller is not API-key authenticated at all (a Cognito human
+    session has no `api_key_hash` of its own to refresh -- that is a
+    different endpoint's job). 422 if the key has nothing to refresh:
+    `ApiKeysRepository.refresh_expiry` collapses "no expiry set",
+    "already revoked", "already past its old deadline" and "the new value
+    is not actually later" into one opaque rejection, by design (see its
+    docstring) -- a caller cannot distinguish which applied, same as any
+    other rejection on this table.
+
+    Reads `key_id` and the PREVIOUS `expires_at` from the same conditional
+    write that performs the refresh (`ReturnValues="ALL_OLD"`) rather than
+    with a separate `get_by_hash` afterward: a second read is not atomic
+    with the write it is meant to describe, and can throw after the
+    deadline has already moved, leaving no audit record of a mutation that
+    did happen.
+    """
+    if user.auth_kind != "api_key" or not user.api_key_hash:
+        raise HTTPException(
+            status_code=401,
+            detail="this endpoint refreshes the calling API key itself; "
+            "the caller must be authenticated with an API key",
+        )
+
+    new_expires_at = _resolve_expires_at(body.expires_in_days)
+    if new_expires_at is None:
+        # Unreachable given expires_in_days has ge=1 (never 0/None here), but
+        # this is the one call site that feeds a request-scoped value into a
+        # DynamoDB SET -- an explicit raise outlives an `assert` that
+        # disappears under `python -O`, where this would instead become a
+        # silent `SET expires_at = :null`.
+        raise HTTPException(status_code=422, detail="expires_in_days did not resolve to a date")
+
+    repo = ApiKeysRepository()
+    old_item = repo.refresh_expiry(user.api_key_hash, new_expires_at=new_expires_at)
+    if old_item is None:
+        raise HTTPException(
+            status_code=422,
+            detail="this key has no expiry to refresh (already revoked, "
+            "already past its deadline, minted with no absolute expiry, "
+            "or the new value is not later than the current one)",
+        )
+
+    # `create()` always writes `key_id` (dynamo/api_keys.py), so every row this
+    # condition could have matched has one; `or ""` is defensive for a row from
+    # outside that path rather than an expected case.
+    key_id = old_item.get("key_id") or ""
+
+    log_audit_event(
+        event="api_key_refreshed",
+        actor_id=user.user_id,
+        actor_email=user.email,
+        target_id=key_id,
+        target_type="api_key",
+        details={
+            "expires_at": new_expires_at,
+            "previous_expires_at": old_item.get("expires_at"),
+            "performed_via": "api_key",
+        },
+    )
+    return RefreshApiKeyResponse(key_id=key_id, expires_at=new_expires_at)
 
 
 @router.delete("/{key_hash}", deprecated=True, include_in_schema=False)
