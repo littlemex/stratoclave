@@ -734,6 +734,16 @@ def test_http_capture_and_void_are_rate_limited(dynamodb_mock, monkeypatch):
     monkeypatch.setattr(_rl, "_check",
                         lambda scope, key, limit, w: real_check(scope, key, 2, w))
 
+    # `_check` buckets by `(now // window_seconds) * window_seconds` -- a real
+    # 60-second fixed window (see core/rate_limit_ddb.py's own module
+    # docstring: "the worst-case burst at a window boundary is 2x the
+    # limit"). Freeze wall-clock time for the whole burst below so CI
+    # scheduling jitter between these synchronous calls can never land one of
+    # them in the next window, which would silently swallow the 3rd call
+    # into a fresh, empty bucket and make this test miss its 429 even though
+    # nothing is actually broken (observed once in CI: issue #370).
+    monkeypatch.setattr(_rl.time, "time", lambda: 1_700_000_000.0)
+
     # Pre-mint an authorization to capture/void (authorize itself is now capped at
     # 2, so create it as the first call, then exhaust on the target verb).
     a = c.post("/api/mvp/billing/authorize", headers={"Idempotency-Key": "rlcv"},
