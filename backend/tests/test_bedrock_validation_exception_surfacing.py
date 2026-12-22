@@ -144,6 +144,21 @@ def test_the_real_botocore_read_timeout_error_does_not_crash():
     assert bedrock_error_code(e) is None
 
 
+def test_bedrock_error_code_handles_a_code_that_is_not_a_string():
+    """Round-2 review: the caller does `error_code.lower()` on this
+    function's return value, so a non-string `Code` (an intermediary that
+    serialized a numeric or null code) must not crash from inside the same
+    except block this function exists to make safe -- the same failure shape
+    as the `.response is None` case, one level deeper."""
+
+    class Weird(Exception):
+        def __init__(self):
+            super().__init__("x")
+            self.response = {"Error": {"Code": 42}}
+
+    assert bedrock_error_code(Weird()) is None
+
+
 def test_every_other_client_error_keeps_502_unchanged():
     """Throttling, access-denied, timeout, ... are upstream/transport failures
     the request's own content cannot fix -- the existing 502 stands."""

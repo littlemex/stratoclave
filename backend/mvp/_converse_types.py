@@ -249,7 +249,16 @@ def bedrock_error_code(e: BaseException) -> Optional[str]:
     if not isinstance(response, dict):
         return None
     error = response.get("Error")
-    return error.get("Code") if isinstance(error, dict) else None
+    if not isinstance(error, dict):
+        return None
+    code = error.get("Code")
+    # The caller immediately does `.lower()` on this -- a non-string `Code`
+    # (an intermediary that serialized a numeric or null code, say) must not
+    # turn into an AttributeError from inside the same except block this
+    # function exists to make safe. Real Bedrock always sends a string; this
+    # is the same defensive-at-every-step posture as the two `isinstance`
+    # checks above, applied to the one piece of this shape not yet checked.
+    return code if isinstance(code, str) else None
 
 
 # The exact text Bedrock sends when it cannot name the offending field -- the

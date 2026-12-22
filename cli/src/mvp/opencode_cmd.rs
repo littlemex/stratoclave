@@ -1768,12 +1768,16 @@ mod tests {
         // `env_lock()` is a `std::sync::Mutex`, and holding its guard across
         // an `.await` inside an async fn is denied by
         // `clippy::await_holding_lock` (for good reason -- it can stall the
-        // whole runtime thread). Driving our own single-threaded `Runtime`
+        // whole runtime thread). Driving our own `current_thread` `Runtime`
         // from synchronous code keeps the ENTIRE body, async parts included,
         // inside one unbroken critical section with no `.await` point ever
         // visible to that lint, which is also the correctness property we
         // actually want: no other test may mutate `HOME` or
         // `STRATOCLAVE_API_ENDPOINT` while this one is using them.
+        // `current_thread` (not the multi-threaded default `Runtime::new()`
+        // would build) also keeps this test to the one OS thread that holds
+        // the lock, rather than spinning up a worker pool just to await a
+        // local mock server.
         #[test]
         fn run_bails_on_an_expired_session_before_any_network_call() {
             let _lock = crate::test_env::env_lock();
@@ -1795,7 +1799,10 @@ mod tests {
             })
             .unwrap();
 
-            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
             runtime.block_on(async {
                 let server = MockServer::start().await; // zero mocks mounted on purpose
                 std::env::set_var("STRATOCLAVE_API_ENDPOINT", server.uri());
