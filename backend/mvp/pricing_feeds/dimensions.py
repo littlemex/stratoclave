@@ -56,8 +56,10 @@ SCOPES = ("geo", "global")
 # where a future grammar change would be indistinguishable from a tier we simply
 # ignore. `ultrafast` was added 2026-12-22 after GPT-6 Astra's rate card (verified
 # live against `bedrock:ListFoundationModelAgreementOffers`) started publishing it
-# alongside the other three, priced at 6x `standard` for the same token class —
-# a new tier, not a renamed one, so the existing three keep their prices unchanged.
+# alongside the other three, priced at 6x the `global` `standard` rate for the
+# same token class (`input_tokens_global_ultrafast=60` vs
+# `input_tokens_global_standard=10`) — a new tier, parsed and excluded the same
+# way as the other three, not a rename that changes what any of them resolve to.
 MODES = ("standard", "batch", "flex", "priority", "ultrafast")
 
 _PREFIX_DOC = os.path.join(os.path.dirname(os.path.abspath(__file__)),
