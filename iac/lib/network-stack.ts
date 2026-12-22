@@ -586,13 +586,14 @@ export class NetworkStack extends cdk.Stack {
           open: false,
         });
       }
-      // Gateway endpoints (no ENI, no security group, never affected by
-      // VPC Block Public Access by the same "does not pass through an
-      // internet gateway" reasoning as the interface endpoints above). S3
-      // is needed alongside the ECR interface endpoints above: ECR's
-      // `dkr`/`api` endpoints redirect image-layer pulls to S3-hosted
-      // objects, which is documented AWS behaviour, not an extra feature
-      // this stack is choosing to add.
+      // Gateway endpoints (no ENI, no security group of their own, never
+      // affected by VPC Block Public Access by the same "does not pass
+      // through an internet gateway" reasoning as the interface endpoints
+      // above). S3 is needed alongside the ECR interface endpoints above:
+      // ECR's `dkr`/`api` endpoints only resolve the image manifest — the
+      // actual layer blobs are served from AWS-owned S3 objects, which is
+      // documented AWS behaviour, not an extra feature this stack is
+      // choosing to add.
       this.vpc.addGatewayEndpoint('DynamoDbEndpoint', {
         service: ec2.GatewayVpcEndpointAwsService.DYNAMODB,
         subnets: [{ subnetType: ec2.SubnetType.PRIVATE_ISOLATED }],
@@ -601,6 +602,66 @@ export class NetworkStack extends cdk.Stack {
         service: ec2.GatewayVpcEndpointAwsService.S3,
         subnets: [{ subnetType: ec2.SubnetType.PRIVATE_ISOLATED }],
       });
+
+      // A gateway endpoint only ADDS A ROUTE for the destination prefix
+      // list — it does not grant anything past `ecsSecurityGroup`'s own
+      // egress rules, which still evaluate the packet's real destination
+      // (an AWS-owned public IP in that prefix list, never a `10.0.0.0/16`
+      // address). The broad "HTTPS to in-VPC interface endpoints only"
+      // rule above is scoped to this VPC's own CIDR and therefore does NOT
+      // cover S3/DynamoDB traffic — confirmed on real hardware: without the
+      // two rules below, every ECS task in `isolated` mode fails to start
+      // with `CannotPullContainerError: ... dial tcp <S3 IP>:443: i/o
+      // timeout`, because the image layer pull (S3, via the gateway
+      // endpoint's route) is dropped by this security group before the
+      // route is ever consulted. Scoped to the AWS managed prefix lists for
+      // S3 and DynamoDB in this region — not `0.0.0.0/0` — to keep the same
+      // "only the specific AWS service, nothing else" boundary the
+      // interface-endpoint rule already holds. CDK has no first-class
+      // lookup for a managed prefix list by name, so the IDs are resolved
+      // at deploy time with an AwsCustomResource (EC2
+      // DescribeManagedPrefixLists), the same pattern already used above
+      // for the CloudFront origin-facing prefix list.
+      const region = cdk.Stack.of(this).region;
+      const gatewayEndpointPrefixListLookup = (
+        id: string,
+        prefixListName: string,
+      ): string => {
+        const lookup = new cr.AwsCustomResource(this, id, {
+          onUpdate: {
+            service: 'EC2',
+            action: 'describeManagedPrefixLists',
+            parameters: {
+              Filters: [{ Name: 'prefix-list-name', Values: [prefixListName] }],
+            },
+            physicalResourceId: cr.PhysicalResourceId.of(
+              `${props.prefix}-${id}-prefix-list`,
+            ),
+          },
+          policy: cr.AwsCustomResourcePolicy.fromSdkCalls({
+            resources: cr.AwsCustomResourcePolicy.ANY_RESOURCE,
+          }),
+        });
+        return lookup.getResponseField('PrefixLists.0.PrefixListId');
+      };
+      const s3PrefixListId = gatewayEndpointPrefixListLookup(
+        'S3PrefixListLookup',
+        `com.amazonaws.${region}.s3`,
+      );
+      const dynamoDbPrefixListId = gatewayEndpointPrefixListLookup(
+        'DynamoDbPrefixListLookup',
+        `com.amazonaws.${region}.dynamodb`,
+      );
+      this.ecsSecurityGroup.addEgressRule(
+        ec2.Peer.prefixList(s3PrefixListId),
+        ec2.Port.tcp(443),
+        'HTTPS to the S3 gateway endpoint (ECR image layer pulls)',
+      );
+      this.ecsSecurityGroup.addEgressRule(
+        ec2.Peer.prefixList(dynamoDbPrefixListId),
+        ec2.Port.tcp(443),
+        'HTTPS to the DynamoDB gateway endpoint',
+      );
     } else {
       this.ecsSecurityGroup.addEgressRule(
         ec2.Peer.anyIpv4(),

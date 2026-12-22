@@ -129,6 +129,41 @@ describe('NetworkStack: apigw NLB security group and ecsEgressMode', () => {
       expect(Object.keys(gatewayEndpoints)).toHaveLength(2);
     });
 
+    test('"isolated": ecsSecurityGroup also egresses to the S3 and DynamoDB gateway endpoints\' prefix lists on :443 (real-hardware regression: without this, ECR image-layer pulls — served from S3 — time out, and the ECS task never starts)', () => {
+      const { template } = synth({ ecsEgressMode: 'isolated' });
+      // Both rules' peer is `ec2.Peer.prefixList(...)`, which — like an
+      // `ISecurityGroup` peer — is never inlined (`canInlineRule` is false
+      // for `PrefixList` too; see aws-cdk-lib's `aws-ec2/lib/peer.js`), so
+      // each lands as its own `AWS::EC2::SecurityGroupEgress` resource.
+      const egress = template.findResources('AWS::EC2::SecurityGroupEgress', {
+        Properties: Match.objectLike({ FromPort: 443, ToPort: 443 }),
+      });
+      const onEcsSg = Object.values(egress).filter((r: any) =>
+        JSON.stringify(r.Properties.GroupId).includes('EcsSecurityGroup'),
+      );
+      // The pre-existing "to in-VPC interface endpoints only" rule (CIDR,
+      // inlined into the SG itself) does not show up here at all — this
+      // count is only the two by-reference, non-inlined prefix-list rules.
+      expect(onEcsSg).toHaveLength(2);
+      for (const rule of onEcsSg as any[]) {
+        expect(rule.Properties.IpProtocol).toBe('tcp');
+        expect(rule.Properties.DestinationPrefixListId).toBeDefined();
+        expect(rule.Properties.CidrIp).toBeUndefined();
+      }
+      const toS3 = onEcsSg.filter((r: any) =>
+        JSON.stringify(r.Properties.DestinationPrefixListId).includes(
+          'S3PrefixListLookup',
+        ),
+      );
+      const toDynamoDb = onEcsSg.filter((r: any) =>
+        JSON.stringify(r.Properties.DestinationPrefixListId).includes(
+          'DynamoDbPrefixListLookup',
+        ),
+      );
+      expect(toS3).toHaveLength(1);
+      expect(toDynamoDb).toHaveLength(1);
+    });
+
     test('"isolated": the VPC endpoint security group admits only the ECS security group, on :443', () => {
       const { template } = synth({ ecsEgressMode: 'isolated' });
       const sgs = template.findResources('AWS::EC2::SecurityGroup', {
