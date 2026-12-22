@@ -463,6 +463,48 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         if expires_at <= now_iso:
             raise _reject("expired")
 
+    # Issue #351 (self-derived child keys): if this key was minted via
+    # `POST /api/mvp/me/api-keys/derive`, `ancestor_hashes` names every key
+    # above it in the derivation chain, root-first. Revoking ANY ancestor
+    # must end every descendant -- the SAME lazy, "checked again on the
+    # next request" idiom C6.4 already uses for every other revocation-
+    # shaped guarantee in this codebase, never an eager fan-out write at
+    # revoke time (no new write path on `revoke()`, no risk of a crashed
+    # fan-out leaving a child alive after its parent is gone).
+    #
+    # One `batch_get_by_hashes()` round trip for the WHOLE chain (a.md Q2),
+    # not one sequential `get_by_hash()` per ancestor -- the chain is
+    # denormalised onto THIS key specifically so this check costs one extra
+    # read regardless of how deep the chain is.
+    #
+    # A hash present in `ancestor_hashes` but ABSENT from the batch result
+    # (hard-deleted, or a TTL that has already reaped it) is treated
+    # EXACTLY like a revoked ancestor -- never as "no ancestor, so no
+    # restriction" (a.md: "a missing ancestor must be a 401"). This is
+    # deliberately checked BEFORE the idle-timeout / PENDING-promotion
+    # logic below: a key whose ancestor is already dead must not be
+    # promoted to ACTIVE, or have its idle clock evaluated, on its way to
+    # being rejected anyway.
+    ancestor_hashes_raw = item.get("ancestor_hashes") or []
+    ancestor_hashes: list[str] = (
+        [str(h) for h in ancestor_hashes_raw if isinstance(h, str)]
+        if isinstance(ancestor_hashes_raw, list)
+        else []
+    )
+    ancestors_by_hash: dict[str, dict] = {}
+    if ancestor_hashes:
+        ancestors_by_hash = repo.batch_get_by_hashes(ancestor_hashes, consistent=True)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for ancestor_hash in ancestor_hashes:
+            ancestor_item = ancestors_by_hash.get(ancestor_hash)
+            if ancestor_item is None:
+                raise _reject("ancestor_missing")
+            if ancestor_item.get("revoked_at"):
+                raise _reject("ancestor_revoked")
+            ancestor_expires_at = ancestor_item.get("expires_at")
+            if ancestor_expires_at and ancestor_expires_at <= now_iso:
+                raise _reject("ancestor_expired")
+
     # Idle timeout (separate from the absolute expires_at above): rejects a key
     # that has gone unused for longer than idle_timeout_minutes, even though its
     # absolute expiry is still far off. Opt-in via idle_timeout_minutes on the
@@ -655,6 +697,45 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
     if not_after:
         _maybe_warn_expiry(repo, item, not_after)
 
+    # Issue #351: the EFFECTIVE authority a derived key actually carries is
+    # the intersection of its own `scopes` with every ancestor's own
+    # `scopes`, and the EARLIEST of its own `expires_at` and every
+    # ancestor's own `expires_at` -- computed fresh HERE, at auth time, on
+    # every request, the same way STS evaluates a session's effective
+    # policy as the intersection across its whole chain (a.md Q1: "compute
+    # effective authority as the intersection ... this is how STS session
+    # policies work, and it makes invariants 1 and 3 hold by construction").
+    # This is intentionally NOT the only enforcement -- `mvp/me_api_keys.py`'s
+    # `derive_api_key()` already refuses to MINT a child wider than its
+    # parent -- but a bug in that mint-time check, or a row mutated by some
+    # future code path that forgets it, can still only ever NARROW what a
+    # derived key can do here, never widen it: these two local variables
+    # (`scopes`/`expires_at`) are deliberately left UNCHANGED above (the
+    # idle-timeout and touch_last_used_checked calls above need the ROW's
+    # own literal `expires_at` attribute, not this computed value, or a
+    # tightened-by-ancestor expiry with no corresponding DynamoDB attribute
+    # would make every conditional write on this key fail outright) --
+    # only the values returned to the caller are narrowed.
+    effective_scopes = scopes
+    effective_expires_at = expires_at
+    if ancestor_hashes:
+        effective_scope_set = set(scopes)
+        for ancestor_hash in ancestor_hashes:
+            ancestor_item = ancestors_by_hash[ancestor_hash]
+            ancestor_scopes_raw = ancestor_item.get("scopes") or []
+            ancestor_scope_set = (
+                {str(s) for s in ancestor_scopes_raw}
+                if isinstance(ancestor_scopes_raw, list)
+                else set()
+            )
+            effective_scope_set &= ancestor_scope_set
+            ancestor_expires_at = ancestor_item.get("expires_at")
+            if ancestor_expires_at and (
+                effective_expires_at is None or ancestor_expires_at < effective_expires_at
+            ):
+                effective_expires_at = ancestor_expires_at
+        effective_scopes = sorted(effective_scope_set)
+
     return AuthenticatedUser(
         user_id=owner_id,
         email=email,
@@ -662,9 +743,9 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         roles=roles,
         raw_claims={},
         auth_kind="api_key",
-        key_scopes=scopes,
+        key_scopes=effective_scopes,
         api_key_hash=key_hash,
-        key_expires_at=expires_at,
+        key_expires_at=effective_expires_at,
         key_not_after=not_after,
     )
 
