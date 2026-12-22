@@ -82,25 +82,34 @@ export class CognitoStack extends cdk.Stack {
       // full re-onboarding. Dev still uses DESTROY so disposable
       // stacks tear down cleanly.
       removalPolicy: isProd ? cdk.RemovalPolicy.RETAIN : cdk.RemovalPolicy.DESTROY,
+      // Confirmed on real hardware (a `scbpav1` disposable deploy,
+      // 2026-12-22, `ecsEgressMode: 'isolated'`): CDK's own default for a
+      // brand-new user pool, `FeaturePlan.ESSENTIALS`, enables the
+      // "Managed Login" sign-in infrastructure at the POOL TIER itself —
+      // not the `UserPoolDomain`'s own `managedLoginVersion` (see that
+      // resource's comment below; pinning it to `CLASSIC_HOSTED_UI` alone
+      // did NOT fix this, it only controls the hosted pages' styling).
+      // Any `ESSENTIALS`/`PLUS` pool refuses Admin API calls
+      // (`AdminCreateUser`, `AdminInitiateAuth`) made over the
+      // `cognito-idp` interface VPC endpoint `isolated` egress routes them
+      // through, with `InvalidParameterException: PrivateLink access is
+      // disabled for the user pool that has ManagedLogin configured` —
+      // regardless of the domain's branding. This stack uses none of the
+      // Essentials/Plus-only features (`passwordHistorySize`, advanced /
+      // standard threat protection), so `LITE` costs it nothing.
+      featurePlan: cognito.FeaturePlan.LITE,
     });
 
     this.userPoolDomain = this.userPool.addDomain('Domain', {
       cognitoDomain: { domainPrefix: this.domainPrefix },
-      // Confirmed on real hardware (a `scbpav1` disposable deploy, 2026-12-22,
-      // ecsEgressMode: 'isolated'): a domain left to whatever branding AWS
-      // currently defaults a brand-new Cognito domain to fails every Admin
-      // API call (AdminCreateUser, and — because the backend's own login
-      // path also calls AdminInitiateAuth — every login too) the moment it
-      // goes through the `cognito-idp` interface VPC endpoint this stack's
-      // isolated-egress mode routes it through, with:
-      //   InvalidParameterException: PrivateLink access is disabled for
-      //   the user pool that has ManagedLogin configured.
-      // That is a hard Cognito-side restriction on "ManagedLogin" (the
-      // newer Hosted UI branding) domains, not something this stack or CDK
-      // can admit past via a security-group or endpoint-policy change.
-      // `CLASSIC_HOSTED_UI` is the one branding mode PrivateLink actually
-      // serves, so it is pinned here explicitly rather than left to
-      // whatever a future AWS-side default turns out to be.
+      // `featurePlan: LITE` above is the fix for the Admin-API-over-
+      // PrivateLink failure (see that property's comment) — pinning only
+      // this domain's branding to `CLASSIC_HOSTED_UI` was tried first and
+      // confirmed, on the same real hardware, NOT to be enough by itself
+      // (the pool stayed on `FeaturePlan.ESSENTIALS` and the Admin API
+      // call still failed with the identical error). Kept anyway, pinned
+      // explicitly rather than left to pick up whatever AWS defaults a
+      // brand-new domain's styling to.
       managedLoginVersion: cognito.ManagedLoginVersion.CLASSIC_HOSTED_UI,
     });
 

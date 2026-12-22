@@ -1019,16 +1019,23 @@ refuses a deploy that leaves it at `public` under either mode.
 
 The same real-machine pass also found `isolated` egress breaking every
 Cognito Admin API call the backend makes — bootstrap's own `AdminCreateUser`
-included — the moment they went through the `cognito-idp` interface VPC
-endpoint this mode adds, with `InvalidParameterException: PrivateLink
-access is disabled for the user pool that has ManagedLogin configured`.
-That is a Cognito-side restriction on the newer "Managed Login" Hosted UI
-branding, unrelated to this stack's own security-group or endpoint-policy
-choices, so `lib/cognito-stack.ts` pins the Hosted UI domain to
-`ManagedLoginVersion.CLASSIC_HOSTED_UI` explicitly rather than leaving it
-to whatever branding AWS defaults a brand-new domain to. An existing
-deployment whose domain already has Managed Login enabled needs the same
-change applied and redeployed before turning `isolated` egress on.
+included, and, because the backend's own login path also calls
+`AdminInitiateAuth`, login too — the moment they went through the
+`cognito-idp` interface VPC endpoint this mode adds, with
+`InvalidParameterException: PrivateLink access is disabled for the user
+pool that has ManagedLogin configured`. Pinning only the Hosted UI domain's
+own branding (`UserPoolDomain`'s `managedLoginVersion`) to
+`CLASSIC_HOSTED_UI` was tried first and confirmed, on the same hardware,
+NOT to fix this by itself. The actual cause is the user pool's *feature
+plan*: CDK's own default for a brand-new pool, `FeaturePlan.ESSENTIALS`,
+enables the Managed Login sign-in infrastructure at the pool-tier level,
+independent of the domain's branding choice, and any `ESSENTIALS`/`PLUS`
+pool refuses Admin API calls made over PrivateLink. `lib/cognito-stack.ts`
+now pins `featurePlan: FeaturePlan.LITE` explicitly — this stack uses none
+of the Essentials/Plus-only features (`passwordHistorySize`, threat
+protection) — and keeps the domain pinned to `CLASSIC_HOSTED_UI` on top of
+that. An existing deployment on `ESSENTIALS`/`PLUS` needs the same change
+applied and redeployed before turning `isolated` egress on.
 
 ### Verifying a deployment
 
