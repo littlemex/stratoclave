@@ -336,6 +336,14 @@ class TestGrantRightAfterActivationOnAnotherWorker:
         registry_entries()
         entry = self._seed_activation_without_invalidating_this_process(dynamodb_mock)
 
+        # The essential control: the plain, TTL-cached read really is stale --
+        # if it already saw the activation, the rest of this test would prove
+        # nothing about the `fresh=True` path.
+        assert not any(
+            e.model_family == entry.model_family and e.profile_scope == entry.profile_scope
+            for e in registry_entries()
+        ), "setup bug: the warmed cache already saw the activation"
+
         r = _grant(client, entry.model_family, entry.profile_scope)
 
         assert r.status_code in (200, 201), (
