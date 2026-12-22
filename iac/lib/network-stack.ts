@@ -527,7 +527,7 @@ export class NetworkStack extends cdk.Stack {
       this.ecsSecurityGroup.addEgressRule(
         ec2.Peer.ipv4(this.vpc.vpcCidrBlock),
         ec2.Port.tcp(443),
-        'HTTPS to in-VPC interface endpoints only (Bedrock, STS, ECR, CloudWatch, SSM, Secrets Manager, Price List) — Cognito has its own rule below, it is not reachable this way',
+        'HTTPS to in-VPC interface endpoints only (Bedrock, STS, ECR, CloudWatch, SSM, Secrets Manager, Price List). Cognito has its own rule below, it is not reachable this way',
       );
       this.ecsSecurityGroup.addEgressRule(
         ec2.Peer.ipv4(this.vpc.vpcCidrBlock),
@@ -725,8 +725,8 @@ export class NetworkStack extends cdk.Stack {
       this.ecsSecurityGroup.addEgressRule(
         ec2.Peer.anyIpv4(),
         ec2.Port.tcp(443),
-        'HTTPS to Cognito over the dedicated NAT Gateway above — the one ' +
-          'exception to this mode\'s "in-VPC endpoints only" rule, because ' +
+        'HTTPS to Cognito over the dedicated NAT Gateway above. The one ' +
+          'exception to this modes in-VPC-endpoints-only rule, because ' +
           'Cognito refuses PrivateLink for this pool (see the comment above).',
       );
     } else {
