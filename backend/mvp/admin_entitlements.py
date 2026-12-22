@@ -329,8 +329,18 @@ def _find_entry(model_family: str, profile_scope: str):
     """The one registry entry this `(model_family, profile_scope)` pair
     names, or `None`. PR1's loader already refuses a registry document where
     a pair names more than one entry (`mvp/models.py`'s own uniqueness
-    check), so at most one can ever match."""
-    for entry in registry_entries():
+    check), so at most one can ever match.
+
+    `registry_entries(fresh=True)`, not the plain TTL-cached call every
+    read path uses: this is the write-time check behind granting an
+    entitlement, and an admin who just activated `model_family` is routinely
+    the very next caller, on a different ECS worker than the one that
+    activated it. That worker's own composed-registry cache may be up to 60s
+    old and has no way to know about an activation some OTHER process just
+    committed (`invalidate_composed_registry()` only ever resets the calling
+    process's own cache) -- so without `fresh=True` this refuses a grant for
+    a model that, as far as the store is concerned, already exists."""
+    for entry in registry_entries(fresh=True):
         if entry.model_family == model_family and entry.profile_scope == profile_scope:
             return entry
     return None

@@ -817,8 +817,17 @@ class _ComposedRegistry:
                 if time.time() - self._loaded_at >= _COMPOSED_REGISTRY_TTL_SECONDS:
                     self._refresh_locked()
 
-    def entries(self) -> tuple[ModelEntry, ...]:
-        self._ensure_fresh()
+    def entries(self, *, force_refresh: bool = False) -> tuple[ModelEntry, ...]:
+        # `force_refresh` bypasses the TTL rather than shortening it: the TTL
+        # exists so the hot routing/pricing paths pay for a DynamoDB scan at
+        # most once per window, and a caller that needs this process's view
+        # to be current RIGHT NOW (not merely "no older than 60s") asks for
+        # that explicitly rather than everyone paying for it.
+        if force_refresh:
+            with self._lock:
+                self._refresh_locked()
+        else:
+            self._ensure_fresh()
         return self._entries
 
     def exclusions(self) -> tuple:
@@ -997,14 +1006,28 @@ def canonical_model_id(name: str) -> str:
     return entry.aliases[0] if entry.aliases else entry.bedrock_model_id
 
 
-def registry_entries() -> tuple[ModelEntry, ...]:
+def registry_entries(*, fresh: bool = False) -> tuple[ModelEntry, ...]:
     """Read-only view of the model registry: the code-resident allowlist
     composed with every activated promotion candidate, refreshed on a TTL
     (see `_ComposedRegistry`). Used by the shadow VSR to find the cheapest
     model in a price tier, by pricing, by the OpenAI listing surface, and by
     routing-chain construction; a plain accessor so callers never import the
-    private `_REGISTRY` directly."""
-    return _composed_registry.entries()
+    private `_REGISTRY` directly.
+
+    `fresh=True` forces a synchronous refresh against the activated-entry
+    store before returning, bypassing the up-to-60s TTL window. For a caller
+    validating against a model that may have been activated moments ago, on
+    ANOTHER process — `invalidate_composed_registry()` only resets the
+    process that ran the activation (see its own call site's comment in
+    `mvp.discovery.activation.activate_candidate`), so every other worker's
+    cache has no reason to have refreshed yet. `mvp.admin_entitlements
+    .validate_grant_target` is exactly that caller: an admin who just
+    activated a model and immediately grants it must not get a refusal that
+    depends on which of several worker processes answered the request.
+    Every other caller should leave this `False` — the TTL's whole purpose is
+    to keep the routing and pricing hot paths from paying for a DynamoDB scan
+    on every request, and `fresh=True` pays that cost on every call."""
+    return _composed_registry.entries(force_refresh=fresh)
 
 
 # ---------------------------------------------------------------------------
