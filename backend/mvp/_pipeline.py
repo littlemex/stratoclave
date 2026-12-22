@@ -207,6 +207,19 @@ _HOLD_TTL_SECONDS = max(
 # new attempt after `_CHAIN_DEADLINE_S`, and an attempt started just under that
 # deadline can still run a full (connect + read). Hence chain deadline plus one
 # attempt, rather than a multiple of attempts.
+#
+# #354: a single attempt's (connect + read) is NOT the whole worst case
+# anymore. `converse_stream()` itself can legitimately block for up to
+# (connect + read) just to return the stream object — a slow-to-respond
+# peer is bound by `read` on the socket read for the response's OWN headers,
+# the same as any other read. `_peek_first_event`'s `_FIRST_EVENT_TIMEOUT_S`
+# then waits, SEPARATELY, for the first chunk already-open stream's reader
+# thread delivers — a second, independent socket read, bound by the same
+# `read` timeout on the router's side (see its own derivation from
+# `READ_TIMEOUT_SECONDS`). A peer that is slow at both points (headers, then
+# first content chunk) makes this pipeline wait for both in sequence, so one
+# attempt's worst case is (connect + read) for the call itself, PLUS
+# `_FIRST_EVENT_TIMEOUT_S` for the peek — not just the first term.
 from ._bedrock_clients import (
     CONNECT_TIMEOUT_SECONDS as _BEDROCK_CONNECT_SECONDS,
     READ_TIMEOUT_SECONDS as _BEDROCK_READ_SECONDS,
@@ -216,10 +229,14 @@ from ._openai_transport import (
     RETRY_MAX_ATTEMPTS as _openai_RETRY_ATTEMPTS,
     STREAM_READ_TIMEOUT_SECONDS as _openai_READ_SECONDS,
 )
-from .routing.infrarouter import CHAIN_DEADLINE_SECONDS as _ROUTER_CHAIN_DEADLINE
+from .routing.infrarouter import (
+    CHAIN_DEADLINE_SECONDS as _ROUTER_CHAIN_DEADLINE,
+    _FIRST_EVENT_TIMEOUT_S as _ROUTER_FIRST_EVENT_TIMEOUT_S,  # #354: see the comment above
+)
 
 _BEDROCK_ONE_ATTEMPT_SECONDS = (
     (_BEDROCK_CONNECT_SECONDS + _BEDROCK_READ_SECONDS) * _BEDROCK_SDK_ATTEMPTS
+    + _ROUTER_FIRST_EVENT_TIMEOUT_S
 )
 _BEDROCK_WORST_CASE_SECONDS = _ROUTER_CHAIN_DEADLINE + _BEDROCK_ONE_ATTEMPT_SECONDS
 # the OpenAI-compatible endpoint's connect timeout (10s) is a module-private literal in

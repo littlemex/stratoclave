@@ -306,6 +306,87 @@ class TestFirstEventTimeoutSizing:
         )
 
 
+class TestChainDeadlineStaysAheadOfFirstEventTimeout:
+    """Pins the failover side of #354's review findings: raising
+    `_FIRST_EVENT_TIMEOUT_S` without also raising `CHAIN_DEADLINE_SECONDS`
+    would make failover-on-hang dead code — a hang revealed at the new,
+    much larger guard would always arrive after the (unrelated, unchanged)
+    chain deadline had long passed, so the very next deadline check broke
+    out of the loop before a failover attempt could ever start.
+    """
+
+    def test_chain_deadline_is_derived_from_first_event_timeout_not_a_bare_literal(self):
+        from mvp.routing.infrarouter import CHAIN_DEADLINE_SECONDS, _FIRST_EVENT_TIMEOUT_S
+
+        assert CHAIN_DEADLINE_SECONDS == _FIRST_EVENT_TIMEOUT_S + 2.0, (
+            "CHAIN_DEADLINE_SECONDS must be derived from _FIRST_EVENT_TIMEOUT_S "
+            "with a fixed per-attempt overhead margin, not an independent "
+            "literal that can silently stop covering it the way the old "
+            "12.0 (vs. the old 10.0 guard) did once the guard grew to 120.0."
+        )
+        assert CHAIN_DEADLINE_SECONDS > _FIRST_EVENT_TIMEOUT_S, (
+            "if the chain deadline does not stay AHEAD of the first-event "
+            "guard, a hang that reveals itself exactly at the guard already "
+            "has no budget left to attempt a different target."
+        )
+
+    def test_a_hung_primary_region_still_fails_over_to_a_healthy_one(self, monkeypatch):
+        """Mechanism check, not just a constant check: GIVEN the derived
+        relationship above holds, a target whose connection hangs past the
+        first-event guard must still fail over to the next target in the
+        chain and commit there — not merely time out and raise. Uses a
+        region-aware mock (no fault injection), the same style as
+        `test_failover_commits_to_a_DIFFERENT_region`, so the real
+        `_peek_first_event` guard and the real deadline check both run.
+        """
+        from unittest.mock import MagicMock, patch
+
+        from mvp.routing import chains, infrarouter
+
+        # Shrink BOTH constants, preserving the production derivation
+        # (chain deadline = first-event timeout + the same fixed margin),
+        # so the test is fast without changing what relationship it exercises.
+        shrunk_first_event_s = 0.3
+        monkeypatch.setattr(infrarouter, "_FIRST_EVENT_TIMEOUT_S", shrunk_first_event_s)
+        monkeypatch.setattr(infrarouter, "_CHAIN_DEADLINE_S", shrunk_first_event_s + 2.0)
+
+        monkeypatch.setenv("BEDROCK_REGION", "us-east-1")
+        monkeypatch.setenv("STRATOCLAVE_FAILOVER_REGIONS", "us-west-2")
+        chains.reset_catalog()
+
+        def mock_client(region):
+            c = MagicMock()
+            if region == "us-east-1":
+                # Never yields a first event -- a genuinely hung connection,
+                # not a raised exception. `_never_yields()`'s own internal
+                # hard backstop (shrunk_first_event_s + 2.0) bounds the
+                # reader thread even with no `stop` wired through.
+                c.converse_stream.return_value = {"stream": infrarouter._never_yields()}
+            else:
+                c.converse_stream.return_value = {"stream": _mock_stream()}
+            return c
+
+        with patch("mvp.routing.infrarouter.bedrock_client", side_effect=mock_client):
+            async def run():
+                routed = await route_stream(_req(rid="rhang"))
+                events = [e async for e in routed.events]
+                return routed, events
+
+            routed, events = asyncio.run(run())
+
+        chains.reset_catalog()
+
+        assert routed.target.region == "us-west-2", (
+            "the hung primary must not be where this request committed"
+        )
+        assert any(
+            a.outcome == "failover" and a.target.region == "us-east-1"
+            for a in routed.attempt_facts
+        ), "the hang must be classified as a failover attempt, not silently dropped"
+        assert routed.attempt_facts[-1].outcome == "success"
+        assert len(events) == 2
+
+
 class TestFirstEventCommit:
     def test_mid_stream_failure_no_retry(self):
         """500-mid-stream: after first event committed, error propagates,
