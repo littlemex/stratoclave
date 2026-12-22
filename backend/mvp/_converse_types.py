@@ -292,10 +292,23 @@ _GATEWAY_INVALID_MODEL_ID_MESSAGE = "The provided model identifier is invalid."
 # matching on the apostrophe in "isn\u2019t", which Bedrock renders as a
 # Unicode RIGHT SINGLE QUOTATION MARK, U+2019, not a literal `'`). Reachable
 # only if this gateway's own registry sends a bare on-demand `modelId` for a
-# model Bedrock serves through inference profiles only — confirmed
-# identical across two distinct on-demand-only model ids.
+# model Bedrock serves through inference profiles ONLY (it does not support
+# on-demand throughput at all) — confirmed identical across two distinct
+# such inference-profile-only model ids.
 _GATEWAY_NEEDS_INFERENCE_PROFILE_MARKER = (
     "Retry your request with the ID or ARN of an inference profile"
+)
+
+# What the CALLER sees for either gateway-caused shape above. Bedrock's own
+# text is informative for an operator (it is logged verbatim below) but
+# actively misleading for a caller: it literally says "retry ... with the ID
+# or ARN of an inference profile," which the caller cannot act on (it does
+# not control this gateway's internal model routing), and it would leak the
+# internal Bedrock `modelId` string this gateway sent. A caller-facing 502
+# should say only that this is not something their request can fix.
+_GATEWAY_CONFIGURATION_ERROR_MESSAGE = (
+    "This gateway sent Bedrock a request it rejected for a reason outside "
+    "anything in your request. The failure has been logged for investigation."
 )
 
 
@@ -344,7 +357,12 @@ def bedrock_client_error_status_and_message(
     shape is a genuine bad request, but these two are reachable only by this
     gateway sending Bedrock a `modelId` string its own registry got wrong, so
     they route to the same `502` every other upstream/transport failure
-    does (see `_is_gateway_caused_validation_failure`), not `400`.
+    does (see `_is_gateway_caused_validation_failure`), not `400`. Bedrock's
+    own message for these two is logged verbatim for an operator (it names
+    the internal `modelId` this gateway sent and tells the reader to retry
+    with an inference profile — actionable for whoever owns the catalog, not
+    for the caller), while the caller gets a generic, non-leaking message
+    instead (`_GATEWAY_CONFIGURATION_ERROR_MESSAGE`).
 
     Every other `ClientError` (throttling, access, timeout, ...) keeps the
     existing `502` — those are upstream/transport failures, not something the
@@ -353,7 +371,14 @@ def bedrock_client_error_status_and_message(
     if error_code is None or error_code.lower() != "validationexception":
         return 502, sanitized_message
     if _is_gateway_caused_validation_failure(sanitized_message):
-        return 502, sanitized_message
+        # Fetched fresh, not the module-level `logger` above: the exact
+        # `cache_logger_on_first_use` trap #355 fixed in `_converse_core.py`
+        # applies equally here, and this is new code that must not
+        # reintroduce it.
+        get_logger(__name__).error(
+            "gateway_caused_validation_exception", bedrock_message=sanitized_message,
+        )
+        return 502, _GATEWAY_CONFIGURATION_ERROR_MESSAGE
     if forwarded_fields and _GENERIC_VALIDATION_MESSAGE in sanitized_message:
         hint = (
             f" (request rejected by the model; this gateway forwarded "
