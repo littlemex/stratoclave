@@ -715,21 +715,24 @@ export class EcsStack extends cdk.Stack {
           'dynamodb:BatchGetItem',
           'dynamodb:BatchWriteItem',
           'dynamodb:ConditionCheckItem',
-          // Issue #351 (a.md point 7, 2026-12-23 review of PR #377):
-          // `TransactWriteItems` is a DISTINCT IAM action from the
-          // item-level actions above -- holding GetItem/PutItem/
-          // UpdateItem does not imply it. `#349`'s own `rotate()` /
-          // `promote_pending()` already call `dynamo.transact_write_items`
-          // directly (bypassing the resource-level `self._table`), and
-          // `create_derived()` (this PR) does too; without this action
-          // every one of those calls would fail closed with
-          // AccessDeniedException at runtime, a gap this review caught
-          // before any of them had been exercised against this policy.
-          'dynamodb:TransactWriteItems',
         ],
         resources: dynamoResources,
       }),
     );
+    // Issue #351 (2026-12-23 review of PR #377): a first review pass
+    // flagged `TransactWriteItems` as needing its own IAM action,
+    // separate from the item-level ones above -- `rotate()` /
+    // `promote_pending()` (#349) and `create_derived()` (this PR) all
+    // call `dynamo.transact_write_items()` directly. A second pass,
+    // checked against AWS's own IAM action reference
+    // (service-authorization/latest/reference/list_amazondynamodb.html,
+    // "API operations defined by Amazon DynamoDB" -> `TransactWriteItems`),
+    // found that premise wrong: `TransactWriteItems` authorizes through
+    // the SAME `ConditionCheckItem`/`DeleteItem`/`PutItem`/`UpdateItem`
+    // actions already granted above -- there is no separate
+    // `dynamodb:TransactWriteItems` IAM action to hold. No IaC change was
+    // needed after all; left as a comment here (not a code change) so the
+    // next reader doesn't have to re-derive this.
 
     // Ledger P2-d: append-only ALLOW for the credit-ledger table + its GSI.
     // Writes are always via TransactWriteItems (PutItem + ConditionCheckItem);

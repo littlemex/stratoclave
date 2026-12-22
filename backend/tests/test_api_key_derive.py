@@ -990,8 +990,8 @@ class TestParentRotationPromotionRevokesDerivedChildren:
     descendant pinned to that old `key_hash` via `ancestor_hashes` dies
     on its very next request as a result. This is the deliberately safe
     (fail-closed, availability-costing, never privilege-escalating)
-    choice (see `decisions/stratoclave-key-ttl.md`'s operator-facing
-    caveat on this); this test exercises and locks it in."""
+    choice documented on `promote_pending()` itself; this test exercises
+    and locks it in."""
 
     def test_parent_rotation_promotion_revokes_derived_children(
         self, api_keys_repo, users_repo

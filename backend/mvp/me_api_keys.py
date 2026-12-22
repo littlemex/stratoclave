@@ -589,6 +589,13 @@ def refresh_my_api_key(
     does not imply `apikeys:create-self` (that scope is independent and
     gates the unrelated `POST /api/mvp/me/api-keys` route).
 
+    CAVEAT (Issue #351) if the calling key has EVER derived children via
+    `POST /me/api-keys/derive`: once this rotation is PROMOTED (its new
+    secret used once, not merely minted), every one of those children
+    dies on its very next request -- see
+    `ApiKeysRepository.promote_pending()`'s own docstring for why this is
+    deliberate and safe (fail-closed), not a bug.
+
     Round 2 of this PR revoked the old secret in the SAME transaction that
     minted the new one -- no overlap window at all. A security review
     found a residual that closed: a caller whose response here was lost
@@ -737,6 +744,17 @@ def derive_api_key(
     carry that scope (AND semantics; see `authz.require_permission` /
     `authz.user_has_permission`). A JWT caller is refused immediately
     below -- there is no parent key to narrow.
+
+    CAVEAT a caller of this route should know: if the PARENT key (the one
+    presented here) later rotates via `POST /me/api-keys/refresh`, every
+    child this route ever minted from it dies the instant that rotation
+    is PROMOTED (its new secret used once) -- see
+    `ApiKeysRepository.promote_pending()`'s own docstring for why this is
+    deliberate and safe (fail-closed), not a bug. A caller that both
+    derives children AND self-rotates should plan for that: keep derived
+    children short-lived relative to how often the parent rotates, or
+    avoid holding `apikeys:refresh-self` on a key also used as a
+    derivation root.
 
     Deliberately NOT exempt from `MAX_ACTIVE_KEYS_PER_USER` the way
     ephemeral wrapper keys are (`CreateApiKeyRequest.ephemeral`): a.md's

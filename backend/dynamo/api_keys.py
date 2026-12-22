@@ -1044,10 +1044,27 @@ class ApiKeysRepository:
         # DIFFERENT exception from `ApiKeyNotFoundError` (401): a 401
         # tells a caller its credential is dead, a 503 tells it to retry
         # the same request with the same credential.
+        # A SINGLE token, generated once and reused for EVERY attempt
+        # (2026-12-23, second review round of PR #377): without this, a
+        # transaction that actually COMMITTED but returned an ambiguous
+        # error (a dropped response, a server-side timeout after the
+        # write landed) would be retried as a brand-new write on the next
+        # attempt, which fails on the child row's OWN `Put` condition
+        # (`reasons[1]`, "attribute_not_exists(key_hash)") -- reported as
+        # a 503 for a derivation that actually succeeded, with the
+        # caller's plaintext lost and a key slot silently consumed.
+        # DynamoDB's own idempotency window (10 minutes) treats a retry
+        # with the SAME token and the SAME request parameters as "did I
+        # already do this," returning the original outcome instead of
+        # re-attempting the write.
+        client_request_token = uuid.uuid4().hex
         last_exc: Optional[ClientError] = None
         for attempt in range(5):
             try:
-                dynamo.transact_write_items(TransactItems=transact_items)
+                dynamo.transact_write_items(
+                    TransactItems=transact_items,
+                    ClientRequestToken=client_request_token,
+                )
                 return item, plain
             except ClientError as e:
                 code = e.response.get("Error", {}).get("Code", "")
@@ -1066,6 +1083,14 @@ class ApiKeysRepository:
                     parent_reason = reasons[0].get("Code") if reasons else None
                     if parent_reason == "ConditionalCheckFailed":
                         raise ApiKeyNotFoundError(parent_key_hash) from e
+                elif code not in _TRANSIENT_DYNAMODB_ERROR_CODES:
+                    # Second review round, point "every ClientError is
+                    # retried": a PERMANENT fault (AccessDeniedException,
+                    # ValidationException, ResourceNotFoundException, ...)
+                    # must surface immediately, not be hidden behind a
+                    # "503, retry" that tells the caller to keep hammering
+                    # a request that can never succeed.
+                    raise
                 last_exc = e
                 if attempt < 4:
                     # Exponential backoff with jitter (a.md point 4's own
