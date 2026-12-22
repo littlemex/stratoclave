@@ -222,7 +222,7 @@ class TestDeriveRepository:
         from dynamo import ApiKeyLimitExceededError, MAX_ACTIVE_KEYS_PER_USER
 
         parent, _ = _mint(
-            api_keys_repo, users_repo, expires_at=SOON(), derivations_remaining=10
+            api_keys_repo, users_repo, expires_at=SOON(), derivations_remaining=3
         )
         # Fill up to the cap with ordinary (non-ephemeral) keys. The parent
         # itself already counts as one.
@@ -286,9 +286,13 @@ class TestCreateDerivationsRemaining:
 class TestRotateRefusesDerivedKeys:
     """#351: a derived key (non-empty `ancestor_hashes`) must never reach
     `rotate()` -- its `new_item` construction does not carry
-    `parent_key_hash`/`ancestor_hashes`/`derivations_remaining` forward, so
-    rotating one would silently produce a successor the ancestor-chain
-    cascade no longer applies to."""
+    `parent_key_hash`/`ancestor_hashes` forward, so rotating one would
+    silently produce a successor the ancestor-chain cascade no longer
+    applies to. `derivations_remaining` IS carried forward (regression
+    test below): the refusal above already guarantees every key that
+    reaches `rotate()` is a ROOT, so forwarding that one field is safe and
+    matches `scopes`/`idle_timeout_minutes`'s own carried-forward
+    treatment."""
 
     def test_rotate_refuses_a_derived_key(self, api_keys_repo, users_repo):
         parent, _ = _mint(
@@ -306,6 +310,23 @@ class TestRotateRefusesDerivedKeys:
         reread = api_keys_repo.get_by_hash(child["key_hash"])
         assert reread.get("revoked_at") is None
         assert reread["state"] == "active"
+
+    def test_rotate_carries_forward_derivations_remaining_for_a_root_key(
+        self, api_keys_repo, users_repo
+    ):
+        """Regression test: `rotate()`'s `new_item` never set
+        `derivations_remaining` at all, so a root key minted able to
+        derive silently lost that ability (reset to 0, the field-absent
+        default) on its very first self-rotation."""
+        root, plain = _mint(
+            api_keys_repo, users_repo, expires_at=SOON(),
+            scopes=["messages:send", "apikeys:refresh-self", "apikeys:derive-self"],
+            derivations_remaining=2,
+        )
+        rotated = api_keys_repo.rotate(root["key_hash"])
+        assert rotated is not None
+        _old, new_item, _new_plain = rotated
+        assert new_item["derivations_remaining"] == 2
 
 
 class TestAncestorChainAuth:
@@ -438,6 +459,38 @@ class TestAncestorChainAuth:
         with pytest.raises(HTTPException) as exc:
             _authenticate(child_plain)
         assert exc.value.status_code == 401
+
+    def test_a_throttled_ancestor_lookup_surfaces_as_503_not_the_opaque_401(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        """Regression test: `get_many_by_hash` used to silently drop
+        `UnprocessedKeys` into the returned dict's absence, which the
+        ancestor-chain check reads as "missing, therefore revoked" (#351
+        item 6) -- correct for an actually hard-deleted row, WRONG for a
+        live ancestor that DynamoDB merely failed to return this one call.
+        A throttled lookup must read as "could not verify" (503), never as
+        a definitive, falsely-permanent "revoked" (401)."""
+        from dynamo import AncestorChainCheckUnavailable
+
+        parent, _ = _mint(
+            api_keys_repo, users_repo, expires_at=SOON(), derivations_remaining=1
+        )
+        child, child_plain = api_keys_repo.derive(
+            parent_key_hash=parent["key_hash"],
+            scopes=["messages:send"],
+            expires_at=SOON(),
+            derivations_remaining=0,
+        )
+
+        def _unavailable(self, *a, **kw):
+            raise AncestorChainCheckUnavailable("simulated throttle")
+
+        monkeypatch.setattr(api_keys_repo.__class__, "get_many_by_hash", _unavailable)
+        monkeypatch.setattr("mvp.deps.ApiKeysRepository", lambda: api_keys_repo)
+
+        with pytest.raises(HTTPException) as exc:
+            _authenticate(child_plain)
+        assert exc.value.status_code == 503
 
     def test_an_expired_ancestor_kills_the_descendant_even_if_the_childs_own_expiry_has_not_passed(
         self, api_keys_repo, users_repo
@@ -639,6 +692,107 @@ class TestDeriveRoute:
         )
         assert resp.status_code == 403
 
+    def test_an_explicit_empty_scopes_list_is_rejected_not_treated_as_omitted(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        """Regression test: `requested_scopes = list(body.scopes) if
+        body.scopes else ...` (truthiness, not `is not None`) treated an
+        explicit `scopes: []` the SAME as omitting the field entirely --
+        silently handing the caller every one of the parent's own scopes,
+        the opposite of what an explicit empty list asks for."""
+        item, plain = _mint(
+            api_keys_repo, users_repo, expires_at=SOON(),
+            scopes=["messages:send", "usage:read-self", "apikeys:derive-self"],
+            derivations_remaining=1,
+        )
+        client = _derive_client(monkeypatch, item, plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={"derivations_remaining": 0, "expires_in_days": 1, "scopes": []},
+        )
+        assert resp.status_code == 422
+
+    def test_ephemeral_requires_minutes_not_days(self, api_keys_repo, users_repo, monkeypatch):
+        """Regression test: `ephemeral=true` with `expires_in_days` passed
+        every other check and minted a cap-EXEMPT child that lived as long
+        as any ordinary key -- unbounded breadth at the rate limit's own
+        ceiling rather than the minutes-level window `ephemeral` is
+        reasoned about everywhere else in this module."""
+        item, plain = _mint(
+            api_keys_repo, users_repo, expires_at=SOON(), derivations_remaining=1
+        )
+        client = _derive_client(monkeypatch, item, plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={"derivations_remaining": 0, "expires_in_days": 365, "ephemeral": True},
+        )
+        assert resp.status_code == 422
+
+    def test_ephemeral_minutes_is_capped_at_sixty(self, api_keys_repo, users_repo, monkeypatch):
+        item, plain = _mint(
+            api_keys_repo, users_repo, expires_at=SOON(), derivations_remaining=1
+        )
+        client = _derive_client(monkeypatch, item, plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={"derivations_remaining": 0, "expires_in_minutes": 61, "ephemeral": True},
+        )
+        assert resp.status_code == 422
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={"derivations_remaining": 0, "expires_in_minutes": 60, "ephemeral": True},
+        )
+        assert resp.status_code == 201
+
+    def test_derivation_disabled_fleet_wide_refuses_even_a_capable_parent(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        """Regression test: `max_derivation_depth()`'s own docstring
+        promises 0 disables derivation fleet-wide (an operator's incident-
+        response kill switch), but the route never read it -- only
+        `create()`'s Field ceiling did, which bounds a NEW key's starting
+        value, not an EXISTING parent's ability to keep deriving."""
+        import dynamo.api_keys as api_keys_mod
+
+        item, plain = _mint(
+            api_keys_repo, users_repo, expires_at=SOON(), derivations_remaining=1
+        )
+        monkeypatch.setenv(api_keys_mod.MAX_DERIVATION_DEPTH_ENV, "0")
+        monkeypatch.setattr("mvp.me_api_keys.max_derivation_depth", api_keys_mod.max_derivation_depth)
+        client = _derive_client(monkeypatch, item, plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={"derivations_remaining": 0, "expires_in_days": 1},
+        )
+        assert resp.status_code == 403
+
+    def test_requested_depth_is_bounded_by_the_current_fleet_cap_not_only_the_parent(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        """A parent minted when the cap was wider (3) still holds
+        `derivations_remaining=3`; once an operator lowers the fleet cap to
+        1, a child requesting depth 2 (still strictly less than the
+        parent's stored 3) must be refused against the CURRENT cap, not
+        just against the parent's own, possibly-stale value."""
+        import dynamo.api_keys as api_keys_mod
+
+        item, plain = _mint(
+            api_keys_repo, users_repo, expires_at=SOON(), derivations_remaining=3
+        )
+        monkeypatch.setenv(api_keys_mod.MAX_DERIVATION_DEPTH_ENV, "1")
+        monkeypatch.setattr("mvp.me_api_keys.max_derivation_depth", api_keys_mod.max_derivation_depth)
+        client = _derive_client(monkeypatch, item, plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={"derivations_remaining": 2, "expires_in_days": 1},
+        )
+        assert resp.status_code == 422
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={"derivations_remaining": 1, "expires_in_days": 1},
+        )
+        assert resp.status_code == 201
+
     def test_refuses_an_expiry_later_than_the_parents_own(
         self, api_keys_repo, users_repo, monkeypatch
     ):
@@ -728,7 +882,7 @@ class TestDeriveRoute:
         from dynamo import MAX_ACTIVE_KEYS_PER_USER
 
         item, plain = _mint(
-            api_keys_repo, users_repo, expires_at=SOON(), derivations_remaining=10
+            api_keys_repo, users_repo, expires_at=SOON(), derivations_remaining=3
         )
         for _ in range(MAX_ACTIVE_KEYS_PER_USER - 1):
             api_keys_repo.create(

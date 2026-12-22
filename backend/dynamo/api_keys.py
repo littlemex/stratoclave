@@ -204,6 +204,7 @@ from __future__ import annotations
 import hashlib
 import os
 import secrets
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -305,6 +306,15 @@ MAX_DERIVATION_DEPTH_DEFAULT = 3
 MAX_DERIVATION_DEPTH_ENV = "STRATOCLAVE_API_KEY_MAX_DERIVATION_DEPTH"
 MAX_DERIVATION_DEPTH_CEILING = 10
 
+#: `get_many_by_hash`'s own bounded retry count for `UnprocessedKeys` and
+#: the linear backoff (seconds) between attempts -- small, because the
+#: whole point is to absorb a brief capacity blip on a batch that is
+#: already at most `MAX_DERIVATION_DEPTH_CEILING` items, not to mask a
+#: sustained outage (which `AncestorChainCheckUnavailable` surfaces as a
+#: 503 for the caller to retry instead).
+_BATCH_GET_RETRIES = 3
+_BATCH_GET_RETRY_BACKOFF_SECONDS = 0.05
+
 
 def max_derivation_depth() -> int:
     """The ceiling `create()` enforces on a brand-new key's own requested
@@ -378,6 +388,18 @@ class IdleTimeoutCheckUnavailable(Exception):
     write failed with a transient DynamoDB fault, and the best-effort fallback
     read failed too. The caller has no basis to say the key is valid or
     invalid, so it must not answer either — see `touch_last_used_checked`."""
+
+
+class AncestorChainCheckUnavailable(Exception):
+    """`get_many_by_hash` could not get a definitive answer for every hash it
+    was asked for, even after retrying `UnprocessedKeys` (#351 review
+    finding): a throttled or capacity-constrained `BatchGetItem` can leave
+    some keys unresolved for a reason that has nothing to do with whether
+    the row exists, the same shape `IdleTimeoutCheckUnavailable` names for
+    a conditional write that got no answer. The caller — the ancestor-chain
+    check in `mvp/deps.py::_authenticate_api_key` — has no basis to say a
+    still-unresolved ancestor is missing (and therefore revoked) or live;
+    see `get_many_by_hash`."""
 
 
 #: Transport-level faults `touch_last_used_checked` treats as transient and
@@ -477,26 +499,55 @@ class ApiKeysRepository:
         still revoked" could let one extra request through after a revoke,
         a correctness gap no other check in this module accepts.
 
-        Not paginated: DynamoDB's own per-call limit (100 keys / 16 MB) is
-        never approached here -- `ancestor_hashes` is bounded by
+        Not paginated by SIZE: DynamoDB's own per-call limit (100 keys / 16
+        MB) is never approached here -- `ancestor_hashes` is bounded by
         `MAX_DERIVATION_DEPTH_CEILING` (10), two orders of magnitude below
-        it. A caller that somehow exceeds the limit gets whichever subset
-        `UnprocessedKeys` DynamoDB chose to return, which is a deploy-time
-        misconfiguration this method does not try to paper over.
+        it. It IS retried for `UnprocessedKeys`, up to `_BATCH_GET_RETRIES`
+        times with a short linear backoff: a review of #351 pointed out
+        that throttling -- not just exceeding the size limit -- produces
+        `UnprocessedKeys` even for a handful of keys, and this method's own
+        caller treats an absent hash as "missing, therefore revoked"
+        (#351 item 6); silently reading a THROTTLED live ancestor as
+        missing would wrongly 401 an actively-used, perfectly valid key
+        over a transient capacity blip. If any hash is still unresolved
+        after retrying, raises `AncestorChainCheckUnavailable` rather than
+        quietly returning a partial result indistinguishable from "does
+        not exist" -- the caller must answer 503 (retry), never the
+        opaque 401 that would falsely claim the chain was checked.
         """
         if not key_hashes:
             return {}
         unique = list(dict.fromkeys(key_hashes))  # de-dup, keep first-seen order
-        resp = get_dynamodb_resource().batch_get_item(
-            RequestItems={
-                self._table.name: {
-                    "Keys": [{"key_hash": h} for h in unique],
-                    "ConsistentRead": consistent,
+        table_name = self._table.name
+        resource = get_dynamodb_resource()
+        pending = [{"key_hash": h} for h in unique]
+        found: dict[str, dict[str, Any]] = {}
+        attempt = 0
+        while pending:
+            resp = resource.batch_get_item(
+                RequestItems={
+                    table_name: {"Keys": pending, "ConsistentRead": consistent}
                 }
-            }
-        )
-        items = resp.get("Responses", {}).get(self._table.name, [])
-        return {str(it["key_hash"]): it for it in items}
+            )
+            for it in resp.get("Responses", {}).get(table_name, []):
+                found[str(it["key_hash"])] = it
+            unprocessed = (
+                resp.get("UnprocessedKeys", {}).get(table_name, {}).get("Keys", [])
+            )
+            if not unprocessed:
+                break
+            attempt += 1
+            if attempt > _BATCH_GET_RETRIES:
+                still_missing = [
+                    k["key_hash"] for k in unprocessed if k["key_hash"] not in found
+                ]
+                raise AncestorChainCheckUnavailable(
+                    f"batch_get_item left {len(still_missing)} key(s) "
+                    f"unresolved after {_BATCH_GET_RETRIES} retries"
+                )
+            time.sleep(_BATCH_GET_RETRY_BACKOFF_SECONDS * attempt)
+            pending = unprocessed
+        return found
 
     def list_by_user(
         self, user_id: str, *, include_revoked: bool = False
@@ -1206,6 +1257,14 @@ class ApiKeysRepository:
             "rotated_from": old["key_hash"],
             "rotation_ttl_days": ttl_days,
             "state": "pending",
+            # #351: carried forward unchanged, same as `scopes` and
+            # `idle_timeout_minutes` above -- `old` is guaranteed to be a
+            # ROOT key here (the refusal above already rejected any `old`
+            # with a non-empty `ancestor_hashes`), so this never resurrects
+            # a derived key's own depth; it only stops an ordinary key's
+            # own ability to derive from silently resetting to 0 (the
+            # field-absent default) on every self-rotation.
+            "derivations_remaining": int(old.get("derivations_remaining") or 0),
         }
         db_new_item = {k: v for k, v in new_item.items() if v is not None}
 

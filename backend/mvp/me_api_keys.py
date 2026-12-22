@@ -99,6 +99,12 @@ DEFAULT_EXPIRES_DAYS = 30
 # while still bounded — an unbounded idle timeout is indistinguishable from
 # not setting one. Shared with AdminCreateApiKeyRequest (admin_api_keys.py).
 IDLE_TIMEOUT_MAX_MINUTES = 90 * 24 * 60
+# #351: the same 60-minute ceiling `CreateApiKeyRequest.expires_in_minutes`
+# already enforces for an ephemeral wrapper key, reused here so an ephemeral
+# DERIVED child cannot be minted with a long-lived expiry and still bypass
+# `MAX_ACTIVE_KEYS_PER_USER` -- a missed revoke on an ephemeral key must stay
+# a minutes-level leak, not a long-lived, cap-exempt one.
+EPHEMERAL_CHILD_MAX_EXPIRES_MINUTES = 60
 
 # Decision A (coordinator + Fable 5.2, 2026-12-22, BREAKING): two different
 # per-MINT ceilings now apply to `CreateApiKeyRequest.expires_in_days`,
@@ -291,6 +297,30 @@ class DeriveApiKeyRequest(BaseModel):
                 "given (derivation is deliberately non-defaulting: state a "
                 "number for how long this child should live)"
             )
+        if self.ephemeral:
+            # Review finding (#351): `ephemeral` exists to bypass
+            # `MAX_ACTIVE_KEYS_PER_USER` for a subagent's own short-lived
+            # task window -- the same meaning `CreateApiKeyRequest.ephemeral`
+            # already has, where `expires_in_minutes` is capped at 60
+            # (`EPHEMERAL_CHILD_MAX_EXPIRES_MINUTES`). Without this check, an
+            # `ephemeral=true, expires_in_days=365` request passed every
+            # OTHER check (narrower scopes, no-later-than-parent expiry) and
+            # minted a cap-EXEMPT child that lived as long as any ordinary
+            # key -- unbounded breadth at the rate-limit's own ceiling, not
+            # the one this field's own cap-exemption was reasoned about.
+            if not have_minutes:
+                raise ValueError(
+                    "ephemeral requires expires_in_minutes, not expires_in_days "
+                    "(an ephemeral child is a short-lived task window, not a "
+                    "cap-exempt long-lived key)"
+                )
+            if self.expires_in_minutes > EPHEMERAL_CHILD_MAX_EXPIRES_MINUTES:
+                raise ValueError(
+                    "ephemeral's expires_in_minutes must be at most "
+                    f"{EPHEMERAL_CHILD_MAX_EXPIRES_MINUTES} "
+                    "(the same ceiling CreateApiKeyRequest.expires_in_minutes "
+                    "already enforces for an ephemeral wrapper key)"
+                )
         return self
 
 
@@ -836,7 +866,28 @@ def derive_my_api_key(
             "(derivations_remaining is 0)",
         )
 
-    requested_scopes = list(body.scopes) if body.scopes else list(parent_scopes)
+    # Review finding (#351): `max_derivation_depth()`'s own docstring
+    # promises 0 "disables derivation fleet-wide," an operator's kill
+    # switch for an incident response -- but nothing on THIS route ever
+    # read it; only `create()`'s own Field ceiling did, which bounds a
+    # brand-new key's STARTING value, not a live parent's ability to keep
+    # deriving. Without this check, setting the env var to 0 did nothing
+    # to a parent key minted before the change, the exact moment an
+    # operator reaching for this switch needs it to actually bite.
+    current_depth_cap = max_derivation_depth()
+    if current_depth_cap <= 0:
+        raise HTTPException(
+            status_code=403,
+            detail="derivation is disabled fleet-wide "
+            "(STRATOCLAVE_API_KEY_MAX_DERIVATION_DEPTH is 0)",
+        )
+
+    # `is not None`, not truthiness: an explicit `scopes: []` must fall
+    # through to the empty-list 422 just below, the same as an explicit
+    # `[""]` already does -- treating `[]` the same as omitted (`None`)
+    # would silently hand the caller EVERY one of the parent's scopes,
+    # the opposite of what an explicit empty list asks for.
+    requested_scopes = list(body.scopes) if body.scopes is not None else list(parent_scopes)
     requested_scopes = [s.strip() for s in requested_scopes if isinstance(s, str) and s.strip()]
     if not requested_scopes:
         raise HTTPException(
@@ -860,6 +911,17 @@ def derive_my_api_key(
             status_code=422,
             detail="derivations_remaining must be strictly less than the "
             f"parent's own ({parent_derivations_remaining})",
+        )
+    if body.derivations_remaining > current_depth_cap:
+        # The REQUEST-level Field bound (`MAX_DERIVATION_DEPTH_CEILING`, a
+        # static constant) cannot see a lower, operator-tuned
+        # `max_derivation_depth()` set at runtime -- a deployment that
+        # lowered the env var after depth-3 keys already existed must not
+        # let a still-capable parent mint a child at the OLD, wider depth.
+        raise HTTPException(
+            status_code=422,
+            detail=f"derivations_remaining must be at most {current_depth_cap} "
+            "(the fleet's current STRATOCLAVE_API_KEY_MAX_DERIVATION_DEPTH)",
         )
 
     if body.ephemeral and "apikeys:refresh-self" in requested_scopes:

@@ -42,6 +42,7 @@ from jwt.exceptions import PyJWTError
 
 from dynamo import (
     ApiKeysRepository,
+    AncestorChainCheckUnavailable,
     IdleTimeoutCheckUnavailable,
     REUSE_LEEWAY_SECONDS,
     UsersRepository,
@@ -482,7 +483,20 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
     ancestor_hashes = [str(h) for h in ancestor_hashes_raw if h]
     ancestor_items: dict[str, dict] = {}
     if ancestor_hashes:
-        ancestor_items = repo.get_many_by_hash(ancestor_hashes, consistent=True)
+        try:
+            ancestor_items = repo.get_many_by_hash(ancestor_hashes, consistent=True)
+        except AncestorChainCheckUnavailable as e:
+            # Review finding (#351): a throttled `BatchGetItem` must not
+            # read as "ancestor missing, therefore revoked" -- the exact
+            # shape `IdleTimeoutCheckUnavailable` already names for a
+            # conditional write with no definitive answer. 503, never the
+            # opaque 401, which would falsely claim the chain was checked.
+            _log.warning(
+                "api_key_ancestor_chain_check_unavailable", extra={"error": str(e)}
+            )
+            raise HTTPException(
+                status_code=503, detail="Could not verify API key, retry"
+            ) from e
         now_iso = datetime.now(timezone.utc).isoformat()
         for ancestor_hash in ancestor_hashes:
             ancestor_item = ancestor_items.get(ancestor_hash)
