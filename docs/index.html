@@ -566,6 +566,9 @@ export OPENAI_API_KEY=$STRATOCLAVE_API_KEY</pre></div>
         <details class="more"><summary data-t="tn.d1">How sign-in and roles fit together</summary>
           <div class="body"><p data-t="tn.d1p">Cognito passwords, Vouch-by-STS and <code>sk-stratoclave-*</code> API keys all resolve to the same user record, so the way someone signs in never decides their role, and no role reaches beyond its tenant. API keys carry scopes of their own (for example a key that may only call the Responses API) and a per-user cap on how many are active. Every privileged change is written as an audit event.</p></div>
         </details>
+        <details class="more"><summary data-t="tn.d2">How a key renews itself with no human signing in</summary>
+          <div class="body"><p data-t="tn.d2p">A program can swap its own API key for a brand-new one with no human signing in, but only if that key's scopes include permission to renew itself. A key created with no scopes does not get this by default. The old key keeps working until the new one has been used successfully once. Issuing the new key does not switch the old one off, so a lost reply never destroys a working key. Once the new key has taken over, any further use of the old key is treated as a sign it was copied, and the whole chain of keys descended from it is shut down, including the new one. Every chain also has a final expiry date of its own, so renewing over and over cannot keep it alive forever. A short-lived key made to die with one running process can never renew itself, whatever its scopes.</p></div>
+        </details>
       </div>
     </div>
   </div>
@@ -1450,6 +1453,8 @@ Object.assign(window.__JA, {
 'tn.ask3': '承認された分だけ上限が上がり、期限が来れば自動で元に戻ります。下げ忘れはありません。',
 'tn.d1': 'サインインの方法と役割の関係',
 'tn.d1p': 'Cognito のパスワード、Vouch-by-STS、<code>sk-stratoclave-*</code> の API キーは、どれも同じユーザーに結びつきます。どの方法で入っても役割は変わらず、どの役割もテナントの外には届きません。API キーには呼べる範囲 (例えば Responses API だけ) を個別に付けられ、1 人が持てる有効なキーの数にも上限があります。権限の必要な変更は、すべて監査イベントとして記録します。',
+'tn.d2': '人がサインインしなくても、キーが自分で新しくなる仕組み',
+'tn.d2p': 'プログラムは、人がサインインしなくても、自分の API キーを新しいキーに交換できます。ただし、そのキーのスコープ (呼べる範囲) に「自分を交換してよい」という許可が含まれている場合だけです。スコープを何も指定せずに作ったキーには、既定ではこの許可は付きません。古いキーは、新しいキーが 1 回使われて成功するまで動き続けます。新しいキーを発行しただけでは古いキーは止まらないので、応答が届かなくても、動いているキーが壊れることはありません。新しいキーに切り替わった後で古いキーがもう一度使われると、キーが漏れた兆候とみなし、そこから続くキーの連鎖全体を、新しいキーも含めて無効にします。連鎖そのものにも、個々のキーの有効期限とは別に最終期限があるので、交換を繰り返しても永久に生かし続けることはできません。1 つのプロセスと一緒に消えるように作られた短命なキーは、スコープにかかわらず、交換を一切できません。',
 
 'tg.eyebrow': '支出の内訳',
 'tg.h': '作業にタグを付ければ、請求は自動で分かれる。',
