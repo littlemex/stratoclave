@@ -39,6 +39,7 @@ from core.logging import get_logger
 from . import _converse_core
 from ._converse_types import additional_model_request_fields as _additional_model_request_fields
 from ._converse_types import bedrock_client_error_status_and_message
+from ._converse_types import bedrock_error_code
 from . import _money, _openai_transport
 from . import provider_outcome as _provider_outcome
 from .task_tag import asserted as _asserted_task_tag
@@ -811,19 +812,28 @@ def chat_completions(
             resp = deployment_client().converse(**kwargs)
     except Exception as e:
         _run_ending(hold.claim_unobserved(exc=e))
-        timing.emit(route="chat_completions", transport="converse", model=body.model,
-                    outcome="upstream_error")
         from core.error_handler import sanitize_exception_message
-        # `getattr` rather than `except ClientError`: this route has always caught
-        # bare `Exception` here (a ReadTimeoutError etc. is not a ClientError), and
-        # a non-ClientError exception has no `.response`, which must still fall
-        # back to the existing 502 rather than raising a second exception here.
+        # `bedrock_error_code` rather than `except ClientError`: this route has
+        # always caught bare `Exception` here, because a `ReadTimeoutError` is
+        # not a `ClientError`. It DOES carry a `.response` attribute (`None`,
+        # not missing), so a plain `getattr(e, "response", {}).get(...)` would
+        # call `.get` on `None` and crash inside this `except` block instead of
+        # returning the intended 502 -- `bedrock_error_code` checks the shape
+        # at every step rather than assuming it.
         status, message = bedrock_client_error_status_and_message(
-            error_code=getattr(e, "response", {}).get("Error", {}).get("Code"),
+            error_code=bedrock_error_code(e),
             sanitized_message=sanitize_exception_message(str(e)),
             forwarded_fields=tuple(sorted((kwargs.get("additionalModelRequestFields") or {}).keys())),
         )
-        raise HTTPException(status_code=status, detail={"error": {"message": message, "type": "api_error"}})
+        # "invalid_request_error" when the REQUEST was the problem (400): the
+        # existing "api_error"/"upstream_error" labels both say "it broke
+        # upstream", which is false for a request Bedrock rejected outright and
+        # would mislabel exactly the class of error this status split exists to
+        # distinguish from a real upstream/transport failure.
+        error_type = "invalid_request_error" if status == 400 else "api_error"
+        timing.emit(route="chat_completions", transport="converse", model=body.model,
+                    outcome="invalid_request" if status == 400 else "upstream_error")
+        raise HTTPException(status_code=status, detail={"error": {"message": message, "type": error_type}})
 
     usage_event = _converse_core.usage_from_bedrock(resp.get("usage"))
     if usage_event is None:
@@ -1487,12 +1497,17 @@ async def _stream_chat(
             # sets `self.stop_reason` above and yields nothing.
             yield b"data: [DONE]\n\n"
 
-        def error_event(self, message):
+        def error_event(self, message, error_type="api_error"):
             # An error-terminated stream gets its error frame and NO usage
             # chunk: `epilogue` is not called on this path (see
             # `_budget_flow.run_stream`'s `except` branches), so there is
-            # nothing here that could invent one.
-            yield _sse({"error": {"message": message, "type": "api_error"}})
+            # nothing here that could invent one. `error_type` defaults to
+            # "api_error" (this frame's only value before `_budget_flow.
+            # _sse_error_type_and_message` started distinguishing a Bedrock
+            # `ValidationException` -- the request was rejected, which is
+            # "invalid_request_error" on the OpenAI wire too -- from an actual
+            # upstream/transport failure).
+            yield _sse({"error": {"message": message, "type": error_type}})
 
     def _invoke(*, body, model_id, request_metadata):
         # kwargs was built (and validated) pre-reserve by the caller. Honour the

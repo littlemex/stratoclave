@@ -301,7 +301,7 @@ def test_run_stream_hands_the_holds_marker_to_invoke_stream():
         def prologue(self):
             return []
 
-        def error_event(self, message):
+        def error_event(self, message, error_type="api_error"):
             return []
 
     async def drive():

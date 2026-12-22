@@ -314,12 +314,19 @@ def stream_epilogue(state: AnthropicStreamState) -> Iterable[bytes]:
     yield _sse_event("message_stop", {"type": "message_stop"})
 
 
-def error_event(message: str) -> Iterable[bytes]:
-    """Wire-shaped SSE error frame. Identical shape to today's inline error yield."""
+def error_event(message: str, error_type: str = "api_error") -> Iterable[bytes]:
+    """Wire-shaped SSE error frame. Identical shape to today's inline error yield.
+
+    `error_type` defaults to "api_error" (this frame's only value before
+    `_budget_flow._sse_error_type_and_message` started distinguishing a
+    Bedrock `ValidationException` -- the REQUEST was rejected, Anthropic's own
+    wire vocabulary calls that "invalid_request_error" -- from an actual
+    upstream/transport failure).
+    """
     yield _sse_event(
         "error",
         {
             "type": "error",
-            "error": {"type": "api_error", "message": message},
+            "error": {"type": error_type, "message": message},
         },
     )

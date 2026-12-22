@@ -47,25 +47,32 @@ class StreamAdapter(Protocol):
     def prologue(self) -> Iterable[bytes]: ...
     def render_event(self, event: t.StreamEvent) -> Iterable[bytes]: ...
     def epilogue(self) -> Iterable[bytes]: ...
-    def error_event(self, message: str) -> Iterable[bytes]: ...
+    # `error_type` defaults to "api_error" (both wires' prior, only value) so
+    # an adapter that has not been updated to accept it keeps working.
+    def error_event(self, message: str, error_type: str = "api_error") -> Iterable[bytes]: ...
 
 
-def _sse_error_message(e: Exception, body: Any) -> str:
-    """The sanitized message for an SSE error frame, enriched for a Bedrock
-    `ValidationException` the same way the non-streaming routes are
+def _sse_error_type_and_message(e: Exception, body: Any) -> tuple[str, str]:
+    """The (type, sanitized message) for an SSE error frame, enriched for a
+    Bedrock `ValidationException` the same way the non-streaming routes are
     (`bedrock_client_error_status_and_message`) -- an SSE frame carries no
-    HTTP status, so only the message half of that helper applies here; the
-    status it would have returned is discarded.
+    HTTP status, so the 400/502 status that helper returns is translated to
+    the `error.type` string both wires' error frames carry instead of being
+    discarded: a 400 means the REQUEST was rejected, which is
+    "invalid_request_error" on both the Anthropic and OpenAI wire vocabularies,
+    not "api_error" (which says the failure was upstream/transport, the thing
+    a 502 means).
     """
     from core.error_handler import sanitize_exception_message
 
     forwarded = t.additional_model_request_fields(body) or {}
-    _status, message = t.bedrock_client_error_status_and_message(
-        error_code=getattr(e, "response", {}).get("Error", {}).get("Code"),
+    status, message = t.bedrock_client_error_status_and_message(
+        error_code=t.bedrock_error_code(e),
         sanitized_message=sanitize_exception_message(str(e)),
         forwarded_fields=tuple(sorted(forwarded.keys())),
     )
-    return message
+    error_type = "invalid_request_error" if status == 400 else "api_error"
+    return error_type, message
 
 
 async def run_stream(
@@ -128,7 +135,8 @@ async def run_stream(
             # goes out, so a client closing on that frame cannot end the hold
             # differently.
             ending = hold.claim_unobserved(exc=e, observation=acc, status="invoke_error")
-            for frame in adapter.error_event(_sse_error_message(e, body)):
+            error_type, message = _sse_error_type_and_message(e, body)
+            for frame in adapter.error_event(message, error_type):
                 yield frame
             if ending is not None:
                 await ending.awaited()
@@ -144,7 +152,8 @@ async def run_stream(
             ending = hold.claim_stream_interrupted(
                 acc, provider_responded=provider_responded, sent=sent, exc=e
             )
-            for frame in adapter.error_event(_sse_error_message(e, body)):
+            error_type, message = _sse_error_type_and_message(e, body)
+            for frame in adapter.error_event(message, error_type):
                 yield frame
             if ending is not None:
                 await ending.awaited()

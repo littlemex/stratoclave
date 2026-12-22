@@ -60,6 +60,7 @@ from . import _converse_core
 from ._converse_core import usage_from_bedrock
 from ._converse_types import additional_model_request_fields as _additional_model_request_fields
 from ._converse_types import bedrock_client_error_status_and_message
+from ._converse_types import bedrock_error_code
 from . import _money
 from .task_tag import asserted as _asserted_task_tag
 from . import provider_outcome as _provider_outcome
@@ -1284,11 +1285,23 @@ def messages(
         from core.error_handler import sanitize_exception_message
 
         status, message = bedrock_client_error_status_and_message(
-            error_code=e.response.get("Error", {}).get("Code"),
+            error_code=bedrock_error_code(e),
             sanitized_message=sanitize_exception_message(str(e)),
             forwarded_fields=tuple(sorted((kwargs.get("additionalModelRequestFields") or {}).keys())),
         )
-        raise HTTPException(status_code=status, detail=f"Bedrock error: {message}")
+        # "invalid_request_error" (Anthropic's own wire vocabulary for a 4xx
+        # the caller can fix) rather than this route's existing bare
+        # `f"Bedrock error: {message}"` string when status is 400: every OTHER
+        # 400 in this file uses a structured `{"type": ..., "message": ...}`
+        # detail (see `invalid_model`/`invalid_request`/`unsupported_tool`
+        # above), and a free-floating string here would be the one 400 a
+        # caller parsing `detail["type"]` cannot handle the same way.
+        detail: Any = (
+            {"type": "invalid_request_error", "message": message}
+            if status == 400
+            else f"Bedrock error: {message}"
+        )
+        raise HTTPException(status_code=status, detail=detail)
     except Exception as e:
         _run_ending(hold.claim_unobserved(exc=e))
         raise
@@ -1603,8 +1616,8 @@ async def _stream_messages(
         def epilogue(self):
             return wire.stream_epilogue(self.state)
 
-        def error_event(self, message):
-            return wire.error_event(message)
+        def error_event(self, message, error_type="api_error"):
+            return wire.error_event(message, error_type)
 
     async for frame in _budget_flow.run_stream(
         body=body,
