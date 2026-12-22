@@ -77,14 +77,14 @@ describe('resolveEntryConfig', () => {
   });
 
   describe('resolveCloudfrontOriginConfig', () => {
-    test('unset defaults to "vpc" under cloudfront', () => {
-      expect(resolveCloudfrontOriginConfig({}, 'cloudfront')).toBe('vpc');
+    test('unset defaults to "apigw" under cloudfront (fix for #352)', () => {
+      expect(resolveCloudfrontOriginConfig({}, 'cloudfront')).toBe('apigw');
     });
 
-    test('explicit empty string also defaults to "vpc" under cloudfront', () => {
+    test('explicit empty string also defaults to "apigw" under cloudfront', () => {
       expect(
         resolveCloudfrontOriginConfig({ STRATOCLAVE_CLOUDFRONT_ORIGIN: '' }, 'cloudfront'),
-      ).toBe('vpc');
+      ).toBe('apigw');
     });
 
     test('is case-insensitive and tolerates surrounding whitespace', () => {

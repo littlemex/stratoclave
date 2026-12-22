@@ -69,9 +69,10 @@ export interface NetworkStackProps extends cdk.StackProps {
   cloudfrontOrigin?: CloudfrontOriginMode;
 
   /**
-   * `STRATOCLAVE_ECS_EGRESS` (see `lib/egress-config.ts`). @default 'public'
+   * `STRATOCLAVE_ECS_EGRESS` (see `lib/egress-config.ts`). @default 'isolated'
    *
-   * `'public'`: exactly today — ECS tasks in the `Public` subnet group,
+   * `'public'`: kept only for an operator who opts back into it explicitly —
+   * ECS tasks in the `Public` subnet group,
    * `assignPublicIp: true`, `ecsSecurityGroup` egressing to `0.0.0.0/0` on
    * :443/:53 directly. `'isolated'` moves ECS into the `PrivateIsolated`
    * subnet group (built regardless of `cloudfrontOrigin` whenever either

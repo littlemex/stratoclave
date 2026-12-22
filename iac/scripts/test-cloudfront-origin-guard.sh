@@ -75,9 +75,9 @@ echo "=== cfo_default_origin (the mode-aware silent default) ==="
 # STRATOCLAVE_CLOUDFRONT_ORIGIN to "vpc" unconditionally broke every
 # pre-existing STRATOCLAVE_ENTRY=private deployment, which never set that
 # variable at all (it did not exist until this feature did).
-assert_eq "private's silent default is public, not vpc" "public" "$(cfo_default_origin 'private')"
-assert_eq "both's silent default is vpc"                "vpc"    "$(cfo_default_origin 'both')"
-assert_eq "cloudfront's silent default is vpc"          "vpc"    "$(cfo_default_origin 'cloudfront')"
+assert_eq "private's silent default is public, not apigw" "public" "$(cfo_default_origin 'private')"
+assert_eq "both's silent default is vpc, not apigw"        "vpc"    "$(cfo_default_origin 'both')"
+assert_eq "cloudfront's silent default is apigw (fix for #352)" "apigw" "$(cfo_default_origin 'cloudfront')"
 
 echo "=== cfo_validate_origin ==="
 assert_true  "public is valid"       cfo_validate_origin "public"
@@ -117,7 +117,7 @@ case "$MSG" in
 esac
 
 echo "=== cfo_migration_decision: nothing live -> always allowed ==="
-assert_true "no ALB at all + vpc (the default)" cfo_migration_decision "vpc" "" "false" "false" "false"
+assert_true "no ALB at all + vpc" cfo_migration_decision "vpc" "" "false" "false" "false"
 assert_true "no ALB at all + vpc-switch"         cfo_migration_decision "vpc-switch" "" "false" "false" "false"
 assert_true "no ALB at all + vpc-contract"       cfo_migration_decision "vpc-contract" "" "false" "false" "false"
 assert_true "ALB exists but internal scheme (not this guard's concern) + vpc" \

@@ -411,13 +411,33 @@ export function usesApiGatewayIngress(mode: CloudfrontOriginMode): boolean {
  * The SILENT default (unset/empty `STRATOCLAVE_CLOUDFRONT_ORIGIN`) for a
  * given entry mode — see `resolveCloudfrontOriginConfig`'s own comment for
  * why this cannot be a single constant.
+ *
+ * `cloudfront` defaults to `apigw`, not `vpc`, as of the fix for #352: a
+ * `vpc` origin (and a public ALB) are both unconditionally blocked by AWS
+ * VPC Block Public Access, in either of its modes, so the SAFE default for
+ * every NEW deployment is the one BPA cannot block. This is also why `vpc`
+ * is a sound one-deploy migration target for an EXISTING deployment that
+ * omits the variable on its next deploy (see `cfo_migration_decision` in
+ * `iac/scripts/lib/cloudfront-origin.sh`): `vpc`→`apigw` never touches the
+ * ALB or the cross-stack exports `public`→`vpc` has to sequence around, so
+ * there is no expand/switch/contract dance to skip here, only a direct
+ * replacement.
+ *
+ * `both` keeps `vpc`: that mode's own architecture (CloudFront and
+ * PrivateLink sharing ONE internal ALB through a VPC origin) is what
+ * `resolveCloudfrontOriginConfig`'s `entryMode === 'both'` check below
+ * forces unconditionally — `apigw`'s separate NLB/VPC-Link chain has no
+ * role to play there, so defaulting `both` to it would default to a value
+ * synth immediately refuses.
  */
 function defaultCloudfrontOrigin(entryMode: EntryConfig['mode']): string {
   // `private` has no CloudFront distribution at all; "public" is the only
   // value that is a true no-op for it (every other value is refused below
   // regardless of whether it got there by default or was set explicitly —
   // this function's job is only to pick what "unset" quietly means).
-  return entryMode === 'private' ? 'public' : 'vpc';
+  if (entryMode === 'private') return 'public';
+  if (entryMode === 'both') return 'vpc';
+  return 'apigw';
 }
 
 /**

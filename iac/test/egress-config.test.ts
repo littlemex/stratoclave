@@ -7,17 +7,17 @@ import { resolveEcsEgressMode, type Env } from '../lib/egress-config';
  * subprocess, so these are fast and deterministic.
  */
 describe('resolveEcsEgressMode', () => {
-  test('unset STRATOCLAVE_ECS_EGRESS defaults to "public" (byte-identical to today)', () => {
-    expect(resolveEcsEgressMode({})).toBe('public');
+  test('unset STRATOCLAVE_ECS_EGRESS defaults to "isolated" (fix for #352)', () => {
+    expect(resolveEcsEgressMode({})).toBe('isolated');
   });
 
-  test('explicit empty string also defaults to "public"', () => {
+  test('explicit empty string also defaults to "isolated"', () => {
     // Same convention as entry-config.ts / region-config.ts: `??` alone
     // would not catch an explicit empty string, and an operator's deploy
     // tooling stripping a variable to empty rather than removing it is a
     // real shape that must behave the same as unset.
     const env: Env = { STRATOCLAVE_ECS_EGRESS: '' };
-    expect(resolveEcsEgressMode(env)).toBe('public');
+    expect(resolveEcsEgressMode(env)).toBe('isolated');
   });
 
   test('is case-insensitive and tolerates surrounding whitespace', () => {

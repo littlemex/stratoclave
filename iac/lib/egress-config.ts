@@ -18,13 +18,17 @@
  * coupling its fix to `cloudfrontOrigin` would force every `apigw` adopter
  * into an ECS network change whether or not they need it today.
  *
- *   - `public` (default, unset/empty): byte-identical to today. ECS tasks in
- *     `PUBLIC` subnets, `assignPublicIp: true`, no VPC endpoints. Works
- *     under no BPA mode at all except by accident (a direct internet-facing
- *     ENI's traffic is not on BPA's narrow "NAT Gateway / egress-only
- *     gateway" exemption list under `block-ingress`, and is blocked outright
- *     under `block-bidirectional`).
- *   - `isolated`: ECS tasks move into the VPC's existing `PRIVATE_ISOLATED`
+ *   - `public`: ECS tasks in `PUBLIC` subnets, `assignPublicIp: true`, no VPC
+ *     endpoints — today's pre-#352 behaviour, kept only for an operator who
+ *     explicitly opts back into it. Works under no BPA mode at all except
+ *     by accident (a direct internet-facing ENI's traffic is not on BPA's
+ *     narrow "NAT Gateway / egress-only gateway" exemption list under
+ *     `block-ingress`, and is blocked outright under `block-bidirectional`)
+ *     — `iac/scripts/lib/cloudfront-origin.sh`'s VPC BPA pre-flight refuses
+ *     a deploy that chooses it explicitly in an account/region where BPA is
+ *     active, in either mode.
+ *   - `isolated` (default, unset/empty, as of the fix for #352): ECS tasks
+ *     move into the VPC's existing `PRIVATE_ISOLATED`
  *     subnets (the same ones the internal ALB already uses — no new subnet
  *     type), lose their public IPs, and the VPC gains interface endpoints
  *     for every AWS service the backend calls at runtime (Bedrock, STS,
@@ -53,11 +57,12 @@ export type Env = Record<string, string | undefined>;
 
 /**
  * Resolve `STRATOCLAVE_ECS_EGRESS`. Trim, lowercase, empty-or-unset defaults
- * to `'public'` (today's behaviour, unchanged) — same convention as every
+ * to `'isolated'` (the fix for #352; `'public'` is kept for an operator who
+ * explicitly opts back into pre-#352 behaviour) — same convention as every
  * other env-driven mode this app resolves.
  */
 export function resolveEcsEgressMode(env: Env): EcsEgressMode {
-  const raw = (env.STRATOCLAVE_ECS_EGRESS || 'public').trim().toLowerCase();
+  const raw = (env.STRATOCLAVE_ECS_EGRESS || 'isolated').trim().toLowerCase();
   if (!ECS_EGRESS_MODES.includes(raw as EcsEgressMode)) {
     throw new Error(
       `STRATOCLAVE_ECS_EGRESS must be one of ${ECS_EGRESS_MODES.join(', ')} (got "${env.STRATOCLAVE_ECS_EGRESS}").`,

@@ -11,7 +11,10 @@ set -euo pipefail
 # Cognito deploy is necessary.
 #
 # Stack order, `STRATOCLAVE_ENTRY=cloudfront` (default; see iac/bin/iac.ts).
-# `STRATOCLAVE_CLOUDFRONT_ORIGIN` (default: `vpc`) decides whether
+# `STRATOCLAVE_CLOUDFRONT_ORIGIN` (default: `apigw`, since the fix for #352 —
+# `vpc` and `public` both depend on a connectivity shape VPC Block Public
+# Access blocks unconditionally; an operator who needs one of those legacy
+# modes still sets it explicitly) decides whether
 # <Prefix>AlbStack builds a public ALB, an internal one, or both at once —
 # see that variable's own entry below and docs/DEPLOYMENT.md's "VPC origin"
 # section; it does not change this stack LIST, only what AlbStack and
@@ -95,18 +98,27 @@ set -euo pipefail
 #                         deployment down. Deploy the other mode under a
 #                         fresh STRATOCLAVE_PREFIX.
 #   STRATOCLAVE_CLOUDFRONT_ORIGIN
-#                         'public' | 'vpc-expand' | 'vpc-switch' | 'vpc'
-#                         (default: 'vpc'). Only meaningful under
-#                         STRATOCLAVE_ENTRY=cloudfront (refused under
-#                         'private'; forced to 'vpc' under 'both'). A fresh
-#                         deployment may set 'vpc' directly (the default);
-#                         an EXISTING 'public' deployment must migrate
-#                         through 'vpc-expand' -> 'vpc-switch' -> 'vpc', each
+#                         'public' | 'vpc-expand' | 'vpc-switch' | 'vpc' | 'apigw'
+#                         (default: 'apigw', since the fix for #352 — 'vpc'
+#                         and 'public' both depend on a connectivity shape
+#                         VPC Block Public Access blocks unconditionally).
+#                         Only meaningful under STRATOCLAVE_ENTRY=cloudfront
+#                         (refused under 'private'; forced to 'vpc' under
+#                         'both'). A fresh deployment may rely on the default
+#                         directly; an EXISTING deployment that never set this
+#                         variable moves from 'vpc' to 'apigw' on its next
+#                         deploy with no other change (a direct, one-deploy
+#                         replacement — see lib/entry-config.ts's
+#                         `defaultCloudfrontOrigin` doc); an EXISTING 'public'
+#                         deployment must still migrate through 'vpc-expand'
+#                         -> 'vpc-switch' -> 'vpc' -> (default) 'apigw', each
 #                         as its own deploy — the pre-flight check below
-#                         refuses a run that would skip a step. 'public'
-#                         remains a supported, documented fallback (e.g. for
-#                         an account whose VPC sits in an Availability Zone
-#                         VPC origins do not support). See
+#                         refuses a run that would skip a step. 'public' and
+#                         'vpc' remain supported, documented fallbacks for an
+#                         operator who opts into them explicitly (e.g. for an
+#                         account whose VPC sits in an Availability Zone VPC
+#                         origins do not support, or one with no VPC BPA
+#                         exposure at all). See
 #                         docs/DEPLOYMENT.md, "VPC origin".
 #   STRATOCLAVE_REGION    Body-stack deploy region R (default: us-east-1). The
 #                         WAF stack is always us-east-1 (CLOUDFRONT scope); when
@@ -147,8 +159,9 @@ cfo_validate_entry "$ENTRY" || {
 
 # Normalised and validated IDENTICALLY to `resolveCloudfrontOriginConfig`
 # (iac/lib/entry-config.ts): trim whitespace, lowercase, empty-or-unset
-# default is "vpc" (the ALB CloudFront talks to has no public address), then
-# only the closed four-value set is accepted. Refused in the same two
+# default is mode-aware (see `cfo_default_origin`) — "apigw" under
+# `cloudfront`, since the fix for #352 — then only the closed value set is
+# accepted. Refused in the same two
 # combinations the app itself refuses — ENTRY=private with anything but
 # "public", ENTRY=both with anything but "vpc" — so a mistake here is a
 # synth-time error from `cdk deploy`, not a silent divergence between what
@@ -167,8 +180,9 @@ cfo_validate_origin "$CLOUDFRONT_ORIGIN" || {
 # `STRATOCLAVE_ECS_EGRESS` (lib/egress-config.ts). Only read here for the
 # VPC BPA pre-flight below; `cdk deploy` itself re-validates it independently
 # (same two-places-agree convention as every other env knob this script
-# reads).
-ECS_EGRESS="${STRATOCLAVE_ECS_EGRESS:-public}"
+# reads). Default `isolated`, mirroring `resolveEcsEgressMode`'s default —
+# an operator who needs the legacy `public` egress still sets it explicitly.
+ECS_EGRESS="${STRATOCLAVE_ECS_EGRESS:-isolated}"
 case "$ECS_EGRESS" in
   public|isolated) ;;
   *)
@@ -694,9 +708,25 @@ check_vpc_origin_az_support
 # Gateway in front of it — AWS's own "outbound-initiated connections still
 # work" carve-out under `block-ingress` applies only to NAT Gateway and
 # egress-only internet gateway traffic, not to an EC2/ECS task with its own
-# public IP. So `STRATOCLAVE_ECS_EGRESS=public` (today's default — ECS
-# tasks with public IPs, no NAT Gateway) is refused here too whenever BPA
-# is on in either mode, not only under `block-bidirectional`.
+# public IP. So `STRATOCLAVE_ECS_EGRESS=public` (kept only for an operator
+# who opts back into it explicitly; `isolated` is the default) is refused
+# here too whenever BPA is on in either mode, not only under
+# `block-bidirectional`.
+#
+# `isolated` itself is NOT a full fix under `block-bidirectional`: Cognito's
+# IDP API has no PrivateLink option for a pool with a Hosted UI domain
+# (confirmed on real hardware — see `lib/egress-config.ts`'s doc), so
+# `lib/network-stack.ts` reaches it over a NAT Gateway dedicated to that one
+# service instead. NAT Gateway traffic is itself part of what
+# `block-bidirectional` blocks (AWS's own BPA documentation lists it
+# explicitly), so under that mode specifically, bootstrap-admin and login
+# (the only two backend code paths that call Cognito's IDP API) stop
+# working even with `isolated` egress — everything else this backend does
+# is unaffected. This is warned about below, not refused: `isolated` is
+# still strictly more correct than `public` under `block-bidirectional`
+# (it is the ONLY configuration that keeps the rest of the backend's own
+# egress working), and there is currently no configuration that keeps
+# Cognito itself reachable under that mode.
 check_vpc_bpa_compatibility() {
   local bpa_mode
   bpa_mode=$(aws ec2 describe-vpc-block-public-access-options --region "$REGION" \
@@ -713,11 +743,15 @@ check_vpc_bpa_compatibility() {
     log_error "VPC Block Public Access is '$bpa_mode' in $REGION, but STRATOCLAVE_CLOUDFRONT_ORIGIN='$CLOUDFRONT_ORIGIN' depends on a CloudFront VPC origin or a public ALB — AWS documents BOTH as fully blocked under VPC BPA, in either mode (https://docs.aws.amazon.com/vpc/latest/userguide/security-vpc-bpa-basics.html). Deploy STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw instead (see docs/DEPLOYMENT.md, 'API Gateway origin (BPA-safe)'), or have an administrator turn VPC BPA off / add an account exclusion for this VPC if that is acceptable for this account."
     exit 1
   fi
-  if [ "${ECS_EGRESS:-public}" != "isolated" ]; then
-    log_error "VPC Block Public Access is '$bpa_mode' in $REGION, but STRATOCLAVE_ECS_EGRESS='${ECS_EGRESS:-public}' leaves ECS tasks with a public IP and no NAT Gateway — confirmed by a real-machine test (not just the AWS doc's general wording) to fail under BOTH BPA modes, not just block-bidirectional: the doc's 'outbound-initiated connections still work' carve-out under block-ingress names NAT Gateway and egress-only internet gateways specifically, not a plain public-IP ENI. Deploy with STRATOCLAVE_ECS_EGRESS=isolated (see docs/DEPLOYMENT.md, 'Isolated ECS egress')."
+  if [ "${ECS_EGRESS:-isolated}" != "isolated" ]; then
+    log_error "VPC Block Public Access is '$bpa_mode' in $REGION, but STRATOCLAVE_ECS_EGRESS='${ECS_EGRESS:-isolated}' leaves ECS tasks with a public IP and no NAT Gateway — confirmed by a real-machine test (not just the AWS doc's general wording) to fail under BOTH BPA modes, not just block-bidirectional: the doc's 'outbound-initiated connections still work' carve-out under block-ingress names NAT Gateway and egress-only internet gateways specifically, not a plain public-IP ENI. Deploy with STRATOCLAVE_ECS_EGRESS=isolated (see docs/DEPLOYMENT.md, 'Isolated ECS egress')."
     exit 1
   fi
-  log_info "VPC BPA pre-flight: STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw and STRATOCLAVE_ECS_EGRESS=isolated — neither depends on this account's internet gateway, so VPC BPA does not block this deployment."
+  if [ "$bpa_mode" = "block-bidirectional" ]; then
+    log_info "VPC BPA pre-flight: STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw and STRATOCLAVE_ECS_EGRESS=isolated let this deployment start under block-bidirectional, but Cognito's IDP API is reached over a dedicated NAT Gateway (see docs/DEPLOYMENT.md, 'Isolated ECS egress'), and NAT Gateway traffic is itself blocked under block-bidirectional. Bootstrap-admin and login will fail under this specific mode until Cognito's own PrivateLink limitation is lifted; everything else (Bedrock/STS/DynamoDB/ECR/Logs egress, and every /v1/messages and /openai/v1/responses call) is unaffected. Proceeding — this is still the most correct configuration available."
+  else
+    log_info "VPC BPA pre-flight: STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw and STRATOCLAVE_ECS_EGRESS=isolated — neither depends on this account's internet gateway under block-ingress, so VPC BPA does not block this deployment."
+  fi
 }
 check_vpc_bpa_compatibility
 

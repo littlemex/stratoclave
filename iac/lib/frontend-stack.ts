@@ -63,7 +63,7 @@ export interface FrontendStackProps extends cdk.StackProps {
    */
   originVerifySecret?: string;
   /**
-   * `STRATOCLAVE_CLOUDFRONT_ORIGIN` (see `lib/entry-config.ts`). @default 'vpc'
+   * `STRATOCLAVE_CLOUDFRONT_ORIGIN` (see `lib/entry-config.ts`). @default 'apigw'
    *
    *   - `'public'`: one origin (`ALBOrigin`, http-only, by DNS name — exactly
    *     today), targeted by all four ALB behaviours.
