@@ -1656,6 +1656,9 @@
   },
   "cl-a2a62b1d8e22": {
    "first_seen": "docs/DEPLOYMENT.md, ECS downtime during the public <-> isolated switch section (PR #353): restates the broad egress rule is unconditional in every ecsEgressMode so the mixed-placement window never loses egress"
+  },
+  "cl-6a2188964582": {
+   "first_seen": "docs/DEPLOYMENT.md, Upgrade step: re-run discovery after a rate-card parser fix section (PR #367): states the Caution paragraph's own limit on trusting reconcile --apply's exit code"
   }
  },
  "retired": {

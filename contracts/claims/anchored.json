@@ -2868,7 +2868,7 @@
   {
    "id": "cl-6a2188964582",
    "claim": "Check the profile you care about directly (`GET /api/mvp/admin/discovery/records/<profile_id>`) before and after `--apply`, rather than assuming a clean exit means every profile came out clean.",
-   "anchor": "boundary:'rather than assuming a clean exit means every profile came out clean' states the sentence's own limit — it is an instruction not to rely on the pass's exit code, not a claim that `--apply` checks every profile"
+   "anchor": "boundary:'rather than assuming a clean exit means every profile came out clean' is the limit the sentence states for itself; it instructs the operator not to trust the pass exit code, not that `--apply` checks every profile"
   }
  ]
 }
