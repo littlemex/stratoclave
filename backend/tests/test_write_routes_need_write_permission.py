@@ -39,8 +39,8 @@ ROUTE_METHODS = WRITE_METHODS | {"get", "api_route"}
 READ_ACTIONS = {"discover", "read", "read-all", "read-own", "read-own-tenant", "read-self"}
 WRITE_ACTIONS = {
     "approve", "approve-own", "assign-tenant", "create", "create-self", "delete",
-    "grant", "promote", "raise-self", "refresh-self", "revoke", "revoke-self", "send",
-    "update", "update-own", "update-own-tenant", "write",
+    "derive-self", "grant", "promote", "raise-self", "refresh-self", "revoke",
+    "revoke-self", "send", "update", "update-own", "update-own-tenant", "write",
 }
 
 # Routes that call a gate helper inside the handler: "mvp/<file>.py:<function>" ->

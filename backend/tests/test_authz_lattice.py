@@ -26,6 +26,10 @@ CONCRETE = [
     "accounts:create", "accounts:delete", "accounts:read", "accounts:update",
     "apikeys:create", "apikeys:create-self", "apikeys:read", "apikeys:read-self",
     "apikeys:revoke", "apikeys:revoke-self", "apikeys:refresh-self",
+    # Issue #351: mint a narrower CHILD of the presented key itself. No
+    # implication edge to/from `apikeys:create-self` -- see mvp/authz.py's
+    # ALL_SCOPES comment for why they are deliberately independent.
+    "apikeys:derive-self",
     "billing:read", "billing:write",
     # C17 (model-onboarding PR2): granting/reading a tenant's model
     # entitlements. Split into two scopes for the same reason as the
