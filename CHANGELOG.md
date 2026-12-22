@@ -36,6 +36,25 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Added
 
+- **`POST /api/mvp/me/api-keys/derive`: a key can mint a narrower CHILD of itself.**
+  The one deliberate exception to every other mint path refusing an
+  `api_key`-authenticated caller: gated on the new `apikeys:derive-self` scope
+  (granted to `admin` and `team_lead` only, not `user`), it narrows the CALLING
+  key into a child whose scopes are a subset of the parent's own, whose expiry
+  is no later than the parent's own, and whose own `derivations_remaining` is
+  strictly less than the parent's. Revoking any ancestor kills every descendant
+  on its next request — `mvp/deps.py::_authenticate_api_key` walks the whole
+  ancestor chain, denormalised onto the child at mint time, and recomputes the
+  key's effective scopes and expiry as the intersection/minimum across that
+  chain rather than trusting the child's own stored fields. A derived key can
+  never be rotated. Breadth counts toward `MAX_ACTIVE_KEYS_PER_USER` unless
+  `ephemeral`; minting is rate-limited per owner
+  (`STRATOCLAVE_API_KEY_DERIVE_RATE_LIMIT`, default 30/hour). `derivations_remaining`
+  (bounded by `STRATOCLAVE_API_KEY_MAX_DERIVATION_DEPTH`, default 3) is also
+  accepted by the ordinary self-serve and admin key-creation routes, so a key
+  can be minted already able to derive. Out of scope for this change, blocked
+  on #347: a per-key dollar ceiling that narrows across the chain. Clause C6.17.
+
 - **Amazon Ergo 1.0 (`ergo-1.0`) in the shipped registry.** An open-weight reasoning model
   served over Converse through the `us.amazon.ergo-1.0` inference profile (Bedrock offers it
   through inference profiles only), reachable on `/v1/chat/completions`. Priced under the new

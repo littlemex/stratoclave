@@ -179,6 +179,12 @@ ALL_SCOPES: tuple[str, ...] = (
     "accounts:create", "accounts:delete", "accounts:read", "accounts:update",
     "apikeys:create", "apikeys:create-self", "apikeys:read", "apikeys:read-self",
     "apikeys:revoke", "apikeys:revoke-self", "apikeys:refresh-self",
+    # #351: narrow an ALREADY-HELD key into a child, deliberately NOT
+    # bundled 1:1 with `apikeys:create-self` -- the two are different
+    # authorities (mint fresh with whatever the role allows, versus narrow a
+    # key you are already holding), and conflating them on rollout would
+    # hand every `create-self` holder's EXISTING keys a new power on deploy.
+    "apikeys:derive-self",
     "billing:read", "billing:write",
     # C17: the entitlement store's own authority, separate from `tenants:*`.
     # `entitlements:grant` creates/revokes a tenant's per-model-family grant;

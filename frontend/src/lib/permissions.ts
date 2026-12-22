@@ -52,6 +52,9 @@ export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
     'apikeys:create-self',
     'apikeys:revoke-self',
     'apikeys:refresh-self',
+    // #351: narrow an ALREADY-HELD key into a child -- granted to team_lead
+    // and admin only, not to user, matching backend/permissions.json.
+    'apikeys:derive-self',
     'billing:read',
     'billing:write',
     // Filing a raise for one's own tenant, and deciding raises for a tenant one

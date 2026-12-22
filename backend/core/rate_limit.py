@@ -271,6 +271,33 @@ def check_rotation_rate_limit(lineage_id: str) -> None:
     limit, window = _parse_spec(API_KEY_ROTATE_RATE_LIMIT)
     _check("api_key_rotate", f"lineage:{lineage_id}", limit, window)
 
+
+# #351: at most 30 derivations per OWNER per hour (see
+# `mvp/me_api_keys.py::derive_my_api_key` and `check_derive_rate_limit`
+# below). Bucketed by the owner `user_id`, not by `key_hash` or by lineage
+# (unlike `check_rotation_rate_limit` above): a key with `derive-self` must
+# not be able to mint descendants in an unbounded loop even though each
+# individual child is narrow (the Issue's own stated threat -- "a
+# compromised key with derive-self"), and one owner may hold several parent
+# keys each deriving children concurrently, so the blast radius this bounds
+# is per-owner mint volume, not per-lineage churn.
+API_KEY_DERIVE_RATE_LIMIT = os.getenv("STRATOCLAVE_API_KEY_DERIVE_RATE_LIMIT", "30/hour")
+
+
+def check_derive_rate_limit(user_id: str) -> None:
+    """Run one DynamoDB-backed rate check immediately, keyed on the KEY
+    OWNER, not the presented key_hash or its lineage -- a deriving key's
+    own hash never changes between calls (derive() never rotates the
+    parent), but one owner can hold several parent keys all deriving
+    children, so the bound that actually matters is total mint volume per
+    owner. Raises `RateLimitExceeded` (429) through the same `_check`/
+    `_parse_spec` machinery `check_rotation_rate_limit` uses, so FastAPI
+    converts it to a 429 response the same way."""
+    from core.rate_limit_ddb import _check, _parse_spec
+
+    limit, window = _parse_spec(API_KEY_DERIVE_RATE_LIMIT)
+    _check("api_key_derive", f"owner:{user_id}", limit, window)
+
 # Sign-in routes keep their OWN per-route address bucket (the `@limiter
 # .limit(LOGIN_RATE_LIMIT)`-style decorator, at the SAME numbers this module
 # always had: 10/minute login, 10/minute respond, 20/minute sso-exchange,
@@ -432,6 +459,7 @@ def check_identity_rate_limit(scope: str, kind: str, raw_identity: str, address:
 
 
 __all__ = [
+    "API_KEY_DERIVE_RATE_LIMIT",
     "API_KEY_ROTATE_RATE_LIMIT",
     "BILLING_WRITE_RATE_LIMIT",
     "LOGIN_RATE_LIMIT",
@@ -439,6 +467,7 @@ __all__ = [
     "RESPOND_RATE_LIMIT",
     "RateLimitExceeded",
     "SSO_EXCHANGE_RATE_LIMIT",
+    "check_derive_rate_limit",
     "check_identity_rate_limit",
     "check_rotation_rate_limit",
     "identity_key",
