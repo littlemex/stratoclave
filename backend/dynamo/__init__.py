@@ -44,6 +44,9 @@ from .api_keys import (
     is_api_key,
     hash_key as hash_api_key,
     to_public_dict as api_key_to_public_dict,
+    REUSE_LEEWAY_SECONDS,
+    PENDING_WINDOW_MINUTES,
+    lineage_max_lifetime_days,
 )
 from .ui_tickets import (
     UiTicketsRepository,
@@ -78,6 +81,9 @@ __all__ = [
     "ApiKeyNotFoundError",
     "MAX_ACTIVE_KEYS_PER_USER",
     "API_KEY_PREFIX",
+    "REUSE_LEEWAY_SECONDS",
+    "PENDING_WINDOW_MINUTES",
+    "lineage_max_lifetime_days",
     "is_api_key",
     "hash_api_key",
     "api_key_to_public_dict",
