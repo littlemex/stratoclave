@@ -171,7 +171,7 @@ _DEFAULT_REGION = "us-east-1"
 
 # `dimensions.select()` hardcodes "only `standard` is ever charged" today (see
 # its own module docstring). Named here, once, rather than re-derived from
-# `dimensions.MODES` (which also lists `batch`/`flex`/`priority` — modes that
+# `dimensions.MODES` (which also lists `batch`/`flex`/`priority`/`ultrafast` — modes that
 # exist to be RECOGNISED and excluded, not modes this pass may treat as
 # enabled) so the one place this policy is stated for discovery's own pricing
 # key matches the one place it is enforced for the charging selector.

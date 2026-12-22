@@ -49,12 +49,16 @@ TOKEN_CLASSES = ("input", "output", "cache_read", "cache_write")
 # input), and a gateway that charges the global rate for traffic it sends through a
 # `us.` profile under-charges every request.
 SCOPES = ("geo", "global")
-# Only `standard` is ever charged by this gateway: `batch`, `flex` and `priority`
-# are different products that a caller has to ask Bedrock for explicitly, and this
-# gateway does not. They are parsed anyway so that a name carrying one of them is
-# recognised and *excluded*, rather than falling into the unparsed bucket where a
-# future grammar change would be indistinguishable from a tier we simply ignore.
-MODES = ("standard", "batch", "flex", "priority")
+# Only `standard` is ever charged by this gateway: `batch`, `flex`, `priority` and
+# `ultrafast` are different products that a caller has to ask Bedrock for explicitly,
+# and this gateway does not. They are parsed anyway so that a name carrying one of
+# them is recognised and *excluded*, rather than falling into the unparsed bucket
+# where a future grammar change would be indistinguishable from a tier we simply
+# ignore. `ultrafast` was added 2026-12-22 after GPT-6 Astra's rate card (verified
+# live against `bedrock:ListFoundationModelAgreementOffers`) started publishing it
+# alongside the other three, priced at 6x `standard` for the same token class —
+# a new tier, not a renamed one, so the existing three keep their prices unchanged.
+MODES = ("standard", "batch", "flex", "priority", "ultrafast")
 
 _PREFIX_DOC = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "defaults", "billing_region_prefixes.json")
