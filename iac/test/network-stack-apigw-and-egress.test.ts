@@ -1,5 +1,6 @@
 import * as cdk from 'aws-cdk-lib';
 import { Template, Match } from 'aws-cdk-lib/assertions';
+import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import { NetworkStack } from '../lib/network-stack';
 
 /**
@@ -22,7 +23,7 @@ import { NetworkStack } from '../lib/network-stack';
 describe('NetworkStack: apigw NLB security group and ecsEgressMode', () => {
   function synth(props: {
     cloudfrontOrigin?: 'public' | 'apigw';
-    ecsEgressMode?: 'public' | 'isolated';
+    ecsEgressMode?: 'public' | 'isolated-expand' | 'isolated';
   }): { template: Template; stack: NetworkStack } {
     const app = new cdk.App();
     const stack = new NetworkStack(app, 'TestNetworkStack', {
@@ -103,7 +104,7 @@ describe('NetworkStack: apigw NLB security group and ecsEgressMode', () => {
       template.resourceCountIs('AWS::EC2::VPCEndpoint', 0);
     });
 
-    test('"isolated": ecsAssignPublicIp is false, ecsSecurityGroup egress narrows to the VPC CIDR plus one deliberate 0.0.0.0/0 exception for Cognito (not a general internet rule)', () => {
+    test('"isolated": ecsAssignPublicIp is false, ecsSecurityGroup keeps the SAME broad 0.0.0.0/0 egress rule "public" mode has, alongside the new narrow in-VPC rule (the broad rule is never removed by this migration — see network-stack.ts\'s comment above `buildsIsolatedEgressInfra` for why: it is inert for an isolated-placed task\'s own traffic, since PrivateIsolated subnets have no route for it to act on, but removing it in the same deploy that moves placement would strand every task still draining out of the Public subnet group)', () => {
       const { stack, template } = synth({ ecsEgressMode: 'isolated' });
       expect(stack.ecsAssignPublicIp).toBe(false);
 
@@ -115,20 +116,19 @@ describe('NetworkStack: apigw NLB security group and ecsEgressMode', () => {
       const ids = Object.keys(sgs);
       expect(ids).toHaveLength(1);
       const egress = sgs[ids[0]].Properties.SecurityGroupEgress ?? [];
-      // Cognito refuses PrivateLink for this pool (see cognito-stack.ts),
-      // so its traffic gets exactly one narrow exception: 0.0.0.0/0 on
-      // :443 only, routed out through the dedicated NAT Gateway below, not
-      // a blanket internet-egress rule. UDP/53 (DNS) stays VPC-CIDR-only —
-      // Cognito's own DNS resolution does not need this exception.
       const allowsAllIpv4Tcp443 = egress.some(
         (rule: any) =>
           rule.CidrIp === '0.0.0.0/0' && rule.IpProtocol === 'tcp' && rule.FromPort === 443,
       );
       expect(allowsAllIpv4Tcp443).toBe(true);
-      const allowsAllIpv4Udp = egress.some(
-        (rule: any) => rule.CidrIp === '0.0.0.0/0' && rule.IpProtocol === 'udp',
+      // UDP/53 (DNS) stays broad too, unconditionally, same as "public" —
+      // this migration only ever ADDS the narrower VPC-CIDR DNS rule
+      // alongside it, never replaces it.
+      const allowsAllIpv4Udp53 = egress.some(
+        (rule: any) =>
+          rule.CidrIp === '0.0.0.0/0' && rule.IpProtocol === 'udp' && rule.FromPort === 53,
       );
-      expect(allowsAllIpv4Udp).toBe(false);
+      expect(allowsAllIpv4Udp53).toBe(true);
     });
 
     test('"isolated": interface endpoints for every runtime AWS service except Cognito (which cannot be reached over PrivateLink for this pool), plus DynamoDB + S3 gateway endpoints', () => {
@@ -168,6 +168,91 @@ describe('NetworkStack: apigw NLB security group and ecsEgressMode', () => {
     test('"public": no NAT Gateway at all (unchanged — only "isolated" mode\'s Cognito exception needs one)', () => {
       const { template } = synth({ ecsEgressMode: 'public' });
       template.resourceCountIs('AWS::EC2::NatGateway', 0);
+    });
+
+    // `isolated-expand` (lib/egress-config.ts) is the egress half's own
+    // 2-phase migration state — it PREPARES the isolated path (new
+    // subnets' VPC endpoints, the narrower security-group rule) while
+    // leaving ECS's own PLACEMENT unchanged, so an existing `public`-egress
+    // deployment can run it as a plain additive deploy before trusting the
+    // placement move itself. (Its DNS effect is not fully inert — see
+    // `lib/egress-config.ts`'s doc on `privateDnsEnabled` — but nothing it
+    // adds here is ever removed again, in either direction, which is what
+    // "additive deploy with nothing to lose" means.) See
+    // `lib/network-stack.ts`'s `buildsIsolatedEgressInfra` /
+    // `ecsPlacementIsolated` comment (the broad egress rule below is
+    // unconditional in every mode, including `isolated` — there is no
+    // cross-stack-export deadlock on this axis for
+    // `test/ecs-egress-migration.test.ts`, or anything else, to find) for
+    // the full reasoning.
+    describe('"isolated-expand"', () => {
+      test('ECS placement is UNCHANGED from "public": still Public subnets, still a public IP', () => {
+        const { stack } = synth({ ecsEgressMode: 'isolated-expand' });
+        expect(stack.ecsAssignPublicIp).toBe(true);
+        expect(stack.ecsVpcSubnets).toEqual({ subnetType: ec2.SubnetType.PUBLIC });
+      });
+
+      test('builds the same 13 VPC endpoints "isolated" does (prepared in advance, unused until the placement actually moves)', () => {
+        const { template } = synth({ ecsEgressMode: 'isolated-expand' });
+        template.resourceCountIs('AWS::EC2::VPCEndpoint', 13);
+      });
+
+      test('keeps the broad Peer.anyIpv4() egress rule "public" mode has, on BOTH its ports (ECS still has no NAT Gateway and no VPC endpoints are used yet)', () => {
+        const { template } = synth({ ecsEgressMode: 'isolated-expand' });
+        const sgs = template.findResources('AWS::EC2::SecurityGroup', {
+          Properties: Match.objectLike({
+            GroupDescription: Match.stringLikeRegexp('ECS Fargate'),
+          }),
+        });
+        const ids = Object.keys(sgs);
+        expect(ids).toHaveLength(1);
+        const egress = sgs[ids[0]].Properties.SecurityGroupEgress ?? [];
+        const allowsAllIpv4Tcp443 = egress.some(
+          (rule: any) =>
+            rule.CidrIp === '0.0.0.0/0' && rule.IpProtocol === 'tcp' && rule.FromPort === 443,
+        );
+        const allowsAllIpv4Udp53 = egress.some(
+          (rule: any) =>
+            rule.CidrIp === '0.0.0.0/0' && rule.IpProtocol === 'udp' && rule.FromPort === 53,
+        );
+        expect(allowsAllIpv4Tcp443).toBe(true);
+        expect(allowsAllIpv4Udp53).toBe(true);
+      });
+
+      test('does NOT yet build the Cognito-dedicated NAT Gateway (ECS still has its own public IP; that NAT Gateway is for tasks with none)', () => {
+        const { template } = synth({ ecsEgressMode: 'isolated-expand' });
+        template.resourceCountIs('AWS::EC2::NatGateway', 0);
+      });
+
+      test('does NOT yet force-export the Public subnets\' IDs (nothing has stopped importing them naturally — that forcing starts only at "isolated")', () => {
+        const { template } = synth({ ecsEgressMode: 'isolated-expand' });
+        const outputs = template.toJSON().Outputs ?? {};
+        // Matches the `Ref` to a CDK-generated Public-subnet logical ID
+        // specifically (`<...>PublicSubnet<N>Subnet<hash>`, from this
+        // VPC's `subnetConfiguration` name `'Public'` —
+        // `publicSubnet.subnetId`'s resolved token) — a loose `.includes('Public')`
+        // would also match, say, a `PublicAlb` or `PublicHostedZone`
+        // logical ID if one ever ends up in `Outputs`, which is not what
+        // this test is about.
+        const forcedPublicSubnetExports = Object.values(outputs).filter(
+          (o: any) =>
+            typeof o.Export?.Name !== 'undefined' &&
+            /PublicSubnet\d+Subnet/.test(JSON.stringify(o.Value)),
+        );
+        expect(forcedPublicSubnetExports).toHaveLength(0);
+      });
+    });
+
+    test('"isolated": force-exports every Public subnet\'s ID — the `exportValue` (lib/network-stack.ts) that makes a direct "public" -> "isolated" jump export-safe too, per test/ecs-egress-migration.test.ts', () => {
+      const { template } = synth({ ecsEgressMode: 'isolated' });
+      const outputs = template.toJSON().Outputs ?? {};
+      const forcedPublicSubnetExports = Object.values(outputs).filter(
+        (o: any) =>
+          typeof o.Export?.Name !== 'undefined' &&
+          /PublicSubnet\d+Subnet/.test(JSON.stringify(o.Value)),
+      );
+      // One per public subnet (2 AZs, the default `maxAzs`).
+      expect(forcedPublicSubnetExports).toHaveLength(2);
     });
 
     test('"isolated": ecsSecurityGroup also egresses to the S3 and DynamoDB gateway endpoints\' prefix lists on :443 (real-hardware regression: without this, ECR image-layer pulls — served from S3 — time out, and the ECS task never starts)', () => {

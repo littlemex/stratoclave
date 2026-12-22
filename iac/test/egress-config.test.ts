@@ -32,9 +32,27 @@ describe('resolveEcsEgressMode', () => {
     expect(resolveEcsEgressMode({ STRATOCLAVE_ECS_EGRESS: 'isolated' })).toBe('isolated');
   });
 
+  // `isolated-expand`: the egress half's own 2-phase migration state (see
+  // lib/egress-config.ts's doc) — an existing `public`-egress deployment
+  // runs this as its own deploy before `isolated`, as a recommended
+  // staged-verification step. NOT to avoid a cross-stack-export deadlock:
+  // `test/ecs-egress-migration.test.ts` proves the OPPOSITE, that a direct
+  // `public` -> `isolated` jump is export-safe too (the forced `Public`
+  // subnet `exportValue` and the unconditional-in-every-mode broad egress
+  // rule in `lib/network-stack.ts` both make that jump safe on their own
+  // axes). See that file's header comment for the real reason the guard
+  // still steers through this state first.
+  test('explicit "isolated-expand" is honoured', () => {
+    expect(resolveEcsEgressMode({ STRATOCLAVE_ECS_EGRESS: 'isolated-expand' })).toBe('isolated-expand');
+  });
+
+  test('"isolated-expand" is case-insensitive and tolerates surrounding whitespace', () => {
+    expect(resolveEcsEgressMode({ STRATOCLAVE_ECS_EGRESS: '  Isolated-Expand ' })).toBe('isolated-expand');
+  });
+
   test('an unrecognised value is refused, listing the closed set', () => {
     expect(() => resolveEcsEgressMode({ STRATOCLAVE_ECS_EGRESS: 'nat' })).toThrow(
-      /STRATOCLAVE_ECS_EGRESS must be one of public, isolated \(got "nat"\)/,
+      /STRATOCLAVE_ECS_EGRESS must be one of public, isolated-expand, isolated \(got "nat"\)/,
     );
   });
 });

@@ -209,7 +209,11 @@ export class NetworkStack extends cdk.Stack {
     // them (vpc-expand/vpc-switch build the internal ALB alongside the public
     // one; vpc builds only the internal one) — see entry-config.ts's doc for
     // why there is no fourth, "no isolated subnets but still vpc" state.
-    const needsIsolatedSubnets = cloudfrontOrigin !== 'public' || ecsEgressMode === 'isolated';
+    // `ecsEgressMode !== 'public'` (not `=== 'isolated'`): `isolated-expand`
+    // (lib/egress-config.ts) pre-builds this same subnet group and its VPC
+    // endpoints one deploy before ECS actually moves into it — see
+    // `buildsIsolatedEgressInfra` below for why that split exists.
+    const needsIsolatedSubnets = cloudfrontOrigin !== 'public' || ecsEgressMode !== 'public';
     // `apigw` (API Gateway VPC Link ingress, see lib/entry-config.ts) never
     // puts CloudFront in front of the internal ALB directly — CloudFront's
     // origin is the REST API's own regional domain, which reaches the ALB
@@ -525,8 +529,88 @@ export class NetworkStack extends cdk.Stack {
       description: `Security group for ${props.prefix} ECS Fargate tasks`,
       allowAllOutbound: false,
     });
-    if (ecsEgressMode === 'isolated') {
-      // `'isolated'` (`lib/egress-config.ts`): almost all of ECS's own
+    // `isolated-expand` -> `isolated` (`lib/egress-config.ts`) is the egress
+    // half's own 2-phase migration, same reason `STRATOCLAVE_CLOUDFRONT_ORIGIN`
+    // has `vpc-expand`/`vpc-switch`/`vpc-contract`: an EXISTING deployment is
+    // STRONGLY discouraged from jumping from `public` straight to `isolated`
+    // in one deploy. The mechanism differs from the ALB one because there is
+    // nothing here for CloudFront to "retarget" — ECS has exactly one
+    // `FargateService`, which can only be placed in one subnet group at a
+    // time, not registered with two in parallel the way an ALB target group
+    // can be. So the split is between PREPARING the isolated path (additive
+    // only — new subnets, new VPC endpoints, a new, narrower security-group
+    // rule, all alongside the unchanged `public`-mode resources) and
+    // actually MOVING the running service into it:
+    //
+    //   * `buildsIsolatedEgressInfra` (`isolated-expand` AND `isolated`):
+    //     build the isolated subnet group's VPC endpoints and the narrow
+    //     VPC-CIDR-only security-group rule that lets something in those
+    //     subnets reach them. Nothing already-running is TAKEN AWAY in
+    //     either state, but it is not perfectly inert either: every
+    //     interface endpoint below has `privateDnsEnabled: true`, which
+    //     changes DNS resolution for the AWS service hostnames it covers
+    //     VPC-WIDE — including for ECS tasks still running in the `Public`
+    //     subnet group under `isolated-expand`. This is safe BY DESIGN, not
+    //     by luck: the narrow egress rule and the endpoint's own ingress
+    //     rule are both keyed off `this.ecsSecurityGroup` itself (not off
+    //     subnet/placement), so a `Public`-placed task picks up the SAME
+    //     permission to reach the endpoint that an `isolated`-placed one
+    //     has, and transparently starts routing those calls through it —
+    //     but it is a real, live traffic-path change for currently-running
+    //     tasks, not a no-op, and docs/comments must not claim otherwise.
+    //   * `ecsPlacementIsolated` (`isolated` only): actually move
+    //     `ecsVpcSubnets`/`ecsAssignPublicIp` (below) off the `Public`
+    //     subnet group and onto `PrivateIsolated`, and build the
+    //     Cognito-only NAT Gateway path those tasks will need once they
+    //     have no public IP left. This does NOT remove the broad
+    //     `Peer.anyIpv4()` egress rule below (see `addEgressRule` calls
+    //     right after this comment block) — an earlier version of this PR
+    //     tied that removal to `ecsPlacementIsolated` too, on the theory
+    //     that `isolated-expand` run first would bound the resulting
+    //     availability gap to a single, already-isolated-placed rollout.
+    //     That reasoning was WRONG: `NetworkStack`'s own stack update
+    //     (which is where the rule lives) always completes, in full,
+    //     BEFORE `EcsStack`'s rolling deployment (which is what actually
+    //     moves tasks off the `Public` subnet group) even BEGINS — they
+    //     are different stacks, and `cdk deploy --all` applies a producer
+    //     stack's update to completion before its consumer's starts. So
+    //     removing the rule in the SAME deploy that flips
+    //     `ecsPlacementIsolated` would strand EVERY task still running in
+    //     the `Public` subnet group at that instant (which, right after
+    //     `NetworkStack` finishes and right before `EcsStack` even starts,
+    //     is ALL of them, not just a few stragglers) — identical exposure
+    //     whether or not `isolated-expand` ran first, since the rule's
+    //     removal and the placement move were gated by the exact same
+    //     flag either way. Fixed by never removing the rule through this
+    //     migration machinery at all: it is harmless dead weight for an
+    //     `isolated`-placed task (the `PrivateIsolated` subnet group has no
+    //     route to an internet gateway or a general-purpose NAT Gateway
+    //     for the rule to act on in the first place — only the VPC
+    //     endpoints and Cognito's own dedicated NAT Gateway below actually
+    //     carry traffic for those tasks), and it remains load-bearing for
+    //     any task still running in the `Public` subnet group, including
+    //     during a `isolated -> public`/`isolated-expand` ROLLBACK, not
+    //     just the forward migration. An operator who wants it gone for
+    //     defense-in-depth, once 100% of tasks are confirmed running with
+    //     no public IP, removes it as a separate, deliberate follow-up —
+    //     this migration's own guard (`scripts/lib/ecs-egress.sh`'s
+    //     `eeg_migration_decision`) still recommends `isolated-expand`
+    //     first before `isolated`, but now as a verification step (confirm
+    //     the new endpoint path actually carries real traffic before also
+    //     giving up the `Public`-subnet fallback by moving placement), not
+    //     because the direct jump is itself unsafe — see that file's doc
+    //     comment for the full, corrected reasoning and
+    //     `test/ecs-egress-migration.test.ts` for the real `cdk synth`
+    //     proof that every transition between these three states, in
+    //     either direction, is safe from the CloudFormation
+    //     cross-stack-export deadlock this PR's forced `this.exportValue`
+    //     calls near the end of this constructor exist to rule out (a
+    //     SEPARATE concern from the availability reasoning above — see
+    //     those calls' own comment).
+    const buildsIsolatedEgressInfra = ecsEgressMode !== 'public';
+    const ecsPlacementIsolated = ecsEgressMode === 'isolated';
+    if (buildsIsolatedEgressInfra) {
+      // `isolated-expand`/`isolated` (`lib/egress-config.ts`): almost all of ECS's own
       // egress never reaches an internet gateway or a NAT Gateway at all —
       // every AWS API call this backend makes at runtime except Cognito's
       // goes to an interface VPC endpoint (or, for DynamoDB/S3, a gateway
@@ -693,7 +777,8 @@ export class NetworkStack extends cdk.Stack {
         ec2.Port.tcp(443),
         'HTTPS to the DynamoDB gateway endpoint',
       );
-
+    }
+    if (ecsPlacementIsolated) {
       // Cognito's IDP API cannot be served over PrivateLink for this pool
       // (see the comment on `interfaceServices` above and
       // `lib/cognito-stack.ts`) — the only escape left is the same path
@@ -715,7 +800,14 @@ export class NetworkStack extends cdk.Stack {
       // that already hosts a `PrivateIsolated` subnet, each with its own
       // Elastic IP — this is new, byte-for-byte opt-in cost
       // (`ecsEgressMode: 'isolated'` only), not something every BPA-safe
-      // deployment pays for.
+      // deployment pays for. Built only once ECS has actually moved off a
+      // public IP (`ecsPlacementIsolated`, not `buildsIsolatedEgressInfra`
+      // — `isolated-expand`'s tasks still have their own public IP and
+      // reach Cognito through the broad egress rule below, unconditional
+      // in every state, so this NAT Gateway would be pure unused spend one
+      // deploy early). No separate security-group rule is needed for this
+      // NAT Gateway's own traffic: it is still `anyIpv4()`-reachable TCP
+      // 443 from `this.ecsSecurityGroup`, the exact same broad rule below.
       const cognitoNatGatewayIds: string[] = this.vpc.publicSubnets.map(
         (publicSubnet, i) => {
           const eip = new ec2.CfnEIP(this, `CognitoNatEip${i}`, {
@@ -737,30 +829,89 @@ export class NetworkStack extends cdk.Stack {
           natGatewayId: cognitoNatGatewayIds[i % cognitoNatGatewayIds.length],
         });
       });
-      this.ecsSecurityGroup.addEgressRule(
-        ec2.Peer.anyIpv4(),
-        ec2.Port.tcp(443),
-        'HTTPS to Cognito over the dedicated NAT Gateway above. The one ' +
-          'exception to this modes in-VPC-endpoints-only rule, because ' +
-          'Cognito refuses PrivateLink for this pool (see the comment above).',
-      );
-    } else {
-      this.ecsSecurityGroup.addEgressRule(
-        ec2.Peer.anyIpv4(),
-        ec2.Port.tcp(443),
-        'HTTPS to AWS service endpoints (Bedrock, STS, Cognito, DynamoDB, ECR, CloudWatch)'
-      );
-      this.ecsSecurityGroup.addEgressRule(
-        ec2.Peer.anyIpv4(),
-        ec2.Port.udp(53),
-        'DNS resolution (Route 53 Resolver for AWS endpoint hostnames)'
-      );
     }
-    this.ecsVpcSubnets =
-      ecsEgressMode === 'isolated'
-        ? { subnetType: ec2.SubnetType.PRIVATE_ISOLATED }
-        : { subnetType: ec2.SubnetType.PUBLIC };
-    this.ecsAssignPublicIp = ecsEgressMode !== 'isolated';
+    // The broad internet-egress rule: present in EVERY `ecsEgressMode`,
+    // including `isolated` — see the long comment above
+    // `buildsIsolatedEgressInfra` for why this migration never removes it
+    // (an earlier version of this PR tied its removal to
+    // `ecsPlacementIsolated` and that was a real availability bug, not a
+    // defensive no-op). It is genuinely inert for an `isolated`-placed
+    // task (the `PrivateIsolated` subnet group has no route for it to act
+    // on), stays load-bearing for any task still placed in `Public`
+    // (`public` mode, `isolated-expand`, or mid-rollback), and is what the
+    // Cognito NAT Gateway's own traffic rides on in every state too — no
+    // separate rule needed for that.
+    this.ecsSecurityGroup.addEgressRule(
+      ec2.Peer.anyIpv4(),
+      ec2.Port.tcp(443),
+      'HTTPS to AWS service endpoints (Bedrock, STS, Cognito, DynamoDB, ECR, CloudWatch)'
+    );
+    this.ecsSecurityGroup.addEgressRule(
+      ec2.Peer.anyIpv4(),
+      ec2.Port.udp(53),
+      'DNS resolution (Route 53 Resolver for AWS endpoint hostnames)'
+    );
+    this.ecsVpcSubnets = ecsPlacementIsolated
+      ? { subnetType: ec2.SubnetType.PRIVATE_ISOLATED }
+      : { subnetType: ec2.SubnetType.PUBLIC };
+    this.ecsAssignPublicIp = !ecsPlacementIsolated;
+    // Forces `NetworkStack` to keep exporting each subnet's `subnetId` even
+    // in a state where nothing in THIS app's synthesis would otherwise
+    // reference it any more — same `exportValue` idiom `lib/alb-stack.ts`
+    // uses for the public ALB's DNS name/target-group ARN across
+    // `vpc-switch`/`vpc-contract`. Two independent forcings, each closing
+    // off a DIFFERENT direction of the same cross-stack-export deadlock
+    // (`cdk deploy --all` always applies `NetworkStack`'s own update before
+    // `EcsStack`'s — `EcsStack` depends on `NetworkStack` — so a producer
+    // trying to stop declaring an export the CONSUMER's still-live OLD
+    // template imports, in that SAME `cdk deploy --all` run, is refused by
+    // CloudFormation outright: "Export ... cannot be deleted as it is in
+    // use by ..."):
+    //
+    //   * `Public` subnets, forced whenever `ecsPlacementIsolated` — keeps
+    //     the FORWARD jump into `isolated` export-safe FOREVER once
+    //     reached, from EITHER `public` or `isolated-expand`: a direct
+    //     `public -> isolated` jump turns out to be export-safe too (this
+    //     export is present, forced, in the exact same form on both
+    //     sides), which is why `scripts/lib/ecs-egress.sh`'s
+    //     `eeg_migration_decision` still refuses that direct jump on a
+    //     DIFFERENT, non-export ground — see that file's comment.
+    //   * `PrivateIsolated` subnets, forced whenever
+    //     `buildsIsolatedEgressInfra` (both `isolated-expand` and
+    //     `isolated`) — without this, `isolated -> isolated-expand`
+    //     (ECS moving its placement back off `PrivateIsolated`) hits the
+    //     mirror-image of the same deadlock: `EcsStack`'s OLD `isolated`
+    //     template is still importing these subnets' IDs at the instant
+    //     `NetworkStack`'s `isolated-expand` update would otherwise stop
+    //     declaring them (nothing else in a `cloudfrontOrigin: 'public'`
+    //     deployment needs them). Forcing them through BOTH states this
+    //     subnet group exists in closes that off the same way.
+    //
+    // Neither forcing is ever dropped by a further "contract" state the
+    // way the ALB migration's is: unlike that migration (a real resource,
+    // the public ALB, to eventually delete), there is no third thing left
+    // to clean up here — these are unused `AWS::CloudFormation::Output`s,
+    // at zero ongoing cost, versus extra migration states whose only job
+    // would be deleting them. Neither forcing makes `isolated-expand ->
+    // public` (or `isolated -> public` directly) safe in one deploy —
+    // that transition DESTROYS the `PrivateIsolated` subnet group itself
+    // whenever `cloudfrontOrigin` is also `public` (nothing else needs it),
+    // the same category of "destroy a live resource, not just drop an
+    // export" risk `vpc-expand -> public` already needs a documented
+    // multi-deploy `--exclusively` sequence for — see
+    // docs/DEPLOYMENT.md's "Migrating ECS egress from public to isolated"
+    // section, "Rolling all the way back" subsection, and
+    // `test/ecs-egress-migration.test.ts` for all three directions.
+    if (buildsIsolatedEgressInfra) {
+      this.vpc.isolatedSubnets.forEach((isolatedSubnet) => {
+        this.exportValue(isolatedSubnet.subnetId);
+      });
+    }
+    if (ecsPlacementIsolated) {
+      this.vpc.publicSubnets.forEach((publicSubnet) => {
+        this.exportValue(publicSubnet.subnetId);
+      });
+    }
     // Only when a public ALB actually exists for this to admit traffic to
     // — round-1 implementation review's EC2 test run surfaced this: under
     // the default `vpc` mode (and under `both`), `albSecurityGroup` has NO
@@ -857,6 +1008,19 @@ export class NetworkStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'VpcId', {
       value: this.vpc.vpcId,
       description: 'VPC ID',
+    });
+    // The LIVE `STRATOCLAVE_ECS_EGRESS` value this deploy just applied —
+    // read back by `scripts/deploy-all.sh`'s `eeg_migration_decision` guard
+    // (`scripts/lib/ecs-egress.sh`) via `aws cloudformation describe-stacks`
+    // before the NEXT deploy, the same way `lib/alb-stack.ts`'s
+    // `InternalAlbDnsName` output lets `cfo_migration_decision` know
+    // whether a prior `vpc-expand` has already run. Plain text, not a
+    // boolean: the guard needs to tell `isolated-expand` apart from
+    // `isolated` apart from a never-deployed stack (no `Outputs` entry at
+    // all), not just "is it isolated yet".
+    new cdk.CfnOutput(this, 'EcsEgressMode', {
+      value: ecsEgressMode,
+      description: 'The STRATOCLAVE_ECS_EGRESS value this deploy applied (public, isolated-expand, or isolated)',
     });
     new cdk.CfnOutput(this, 'ParameterStoreBase', {
       value: paramPath(props.prefix, ''),
