@@ -14,11 +14,18 @@ echo "=================================="
 # AWS region
 export AWS_REGION=${AWS_REGION:-us-east-1}
 
+# Resource name prefix. Every real deployment (deploy-all.sh, bin/iac.ts's
+# stackName()) names its stacks `<prefix>-<id>` (kebab-case), not CDK's
+# unprefixed PascalCase default -- so this has to resolve the same way,
+# via STRATOCLAVE_PREFIX (default: stratoclave), or it silently probes a
+# stack name no real deployment produces (#365).
+PREFIX="${STRATOCLAVE_PREFIX:-stratoclave}"
+
 # Fetch Outputs from CloudFormation stacks
 echo "[INFO] Fetching CloudFormation stack outputs..."
 
 # Cognito stack
-COGNITO_STACK_NAME="StratoclaveCognitoStack"
+COGNITO_STACK_NAME="${PREFIX}-cognito"
 USER_POOL_ID=$(aws cloudformation describe-stacks \
   --stack-name "$COGNITO_STACK_NAME" \
   --query "Stacks[0].Outputs[?OutputKey=='UserPoolId'].OutputValue" \
@@ -30,7 +37,7 @@ CLIENT_ID=$(aws cloudformation describe-stacks \
   --output text 2>/dev/null || echo "")
 
 # Frontend stack
-FRONTEND_STACK_NAME="StratoclaveFrontendStack"
+FRONTEND_STACK_NAME="${PREFIX}-frontend"
 CLOUDFRONT_DOMAIN=$(aws cloudformation describe-stacks \
   --stack-name "$FRONTEND_STACK_NAME" \
   --query "Stacks[0].Outputs[?OutputKey=='CloudFrontDomainName'].OutputValue" \
@@ -41,24 +48,27 @@ FRONTEND_BUCKET=$(aws cloudformation describe-stacks \
   --query "Stacks[0].Outputs[?OutputKey=='FrontendBucketName'].OutputValue" \
   --output text 2>/dev/null || echo "")
 
-# Validate required parameters
+# Validate required parameters. Name the stack each value was supposed to
+# come from, so a wrong/missing stack name is distinguishable from a
+# deployed stack that is simply missing one output (#365 -- the previous
+# generic message gave no hint which of those two had happened).
 if [ -z "$USER_POOL_ID" ]; then
-  echo "[ERROR] USER_POOL_ID not found in CloudFormation outputs"
+  echo "[ERROR] USER_POOL_ID not found in CloudFormation outputs for stack '$COGNITO_STACK_NAME'"
   exit 1
 fi
 
 if [ -z "$CLIENT_ID" ]; then
-  echo "[ERROR] CLIENT_ID not found in CloudFormation outputs"
+  echo "[ERROR] CLIENT_ID not found in CloudFormation outputs for stack '$COGNITO_STACK_NAME'"
   exit 1
 fi
 
 if [ -z "$CLOUDFRONT_DOMAIN" ]; then
-  echo "[ERROR] CLOUDFRONT_DOMAIN not found in CloudFormation outputs"
+  echo "[ERROR] CLOUDFRONT_DOMAIN not found in CloudFormation outputs for stack '$FRONTEND_STACK_NAME'"
   exit 1
 fi
 
 if [ -z "$FRONTEND_BUCKET" ]; then
-  echo "[ERROR] FRONTEND_BUCKET not found in CloudFormation outputs"
+  echo "[ERROR] FRONTEND_BUCKET not found in CloudFormation outputs for stack '$FRONTEND_STACK_NAME'"
   exit 1
 fi
 
@@ -90,10 +100,10 @@ if [ $? -ne 0 ]; then
   echo "  3. config.json matches Cognito settings"
   echo ""
   echo "[FIX] To fix this, update CognitoStack with cloudFrontDomainName:"
-  echo "  const cognitoStack = new CognitoStack(app, 'StratoclaveCognitoStack', {"
+  echo "  const cognitoStack = new CognitoStack(app, stackName(prefix, 'cognito'), {"
   echo "    cloudFrontDomainName: '${CLOUDFRONT_DOMAIN}',"
   echo "  })"
-  echo "  Then run: npx cdk deploy StratoclaveCognitoStack"
+  echo "  Then run: npx cdk deploy ${COGNITO_STACK_NAME}"
   exit 1
 fi
 
