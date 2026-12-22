@@ -209,17 +209,25 @@ _HOLD_TTL_SECONDS = max(
 # attempt, rather than a multiple of attempts.
 #
 # #354: a single attempt's (connect + read) is NOT the whole worst case
-# anymore. `converse_stream()` itself can legitimately block for up to
-# (connect + read) just to return the stream object — a slow-to-respond
-# peer is bound by `read` on the socket read for the response's OWN headers,
-# the same as any other read. `_peek_first_event`'s `_FIRST_EVENT_TIMEOUT_S`
-# then waits, SEPARATELY, for the first chunk already-open stream's reader
-# thread delivers — a second, independent socket read, bound by the same
-# `read` timeout on the router's side (see its own derivation from
-# `READ_TIMEOUT_SECONDS`). A peer that is slow at both points (headers, then
-# first content chunk) makes this pipeline wait for both in sequence, so one
-# attempt's worst case is (connect + read) for the call itself, PLUS
-# `_FIRST_EVENT_TIMEOUT_S` for the peek — not just the first term.
+# anymore, and not for the reason it might look like at first. The router
+# (`infrarouter.route_stream`) wraps invoking the provider AND waiting for
+# the first event under ONE `asyncio.wait_for(timeout=_FIRST_EVENT_TIMEOUT_S)`
+# — from THIS process's point of view, that one call either returns or raises
+# within `_FIRST_EVENT_TIMEOUT_S`, full stop. But this pipeline's money
+# concern is NOT "how long does our own `await` wait" — it is "how long can
+# the underlying real HTTP call still run and still result in a charge,"
+# and `asyncio.wait_for` timing out does NOT stop the real socket call
+# already running in `_attempt_invoke`'s background thread (Python cannot
+# force-kill a thread); it only stops THIS process from waiting on it any
+# longer. The underlying client library applies its `read` timeout PER
+# SOCKET READ, resetting after each successful read — so a peer that is slow
+# to send response headers, then ALSO slow to send the first content chunk,
+# can keep the real call running for (connect + read) for the headers, PLUS
+# another full `read` for the first chunk, regardless of how this pipeline's
+# own code is structured on top of it. `_FIRST_EVENT_TIMEOUT_S` (derived
+# from that same `read` timeout) is the right stand-in for that second,
+# independent read — not because this router starts a second wait_for of
+# its own anymore, but because the underlying transport can.
 from ._bedrock_clients import (
     CONNECT_TIMEOUT_SECONDS as _BEDROCK_CONNECT_SECONDS,
     READ_TIMEOUT_SECONDS as _BEDROCK_READ_SECONDS,

@@ -1018,6 +1018,44 @@ def test_hold_ttl_has_a_floor(monkeypatch):
     assert copy._HOLD_TTL_SECONDS == copy._HOLD_TTL_FLOOR_SECONDS
 
 
+# --- #354 widened one of this invariant's own inputs; show the arithmetic --
+def test_max_call_duration_still_clears_the_hold_ttl_floor_after_354():
+    """#354 raised `infrarouter._FIRST_EVENT_TIMEOUT_S` (10.0 -> 120.0) and
+    `_pipeline.py` now adds it as its own term in `_BEDROCK_ONE_ATTEMPT_SECONDS`
+    (see that module's comment for why). Pin the resulting numbers instead of
+    leaving the "it still holds" claim as unverified prose in a PR
+    description: this fails loudly, at the value level, the moment either
+    side of the inequality changes enough to matter -- not just via the
+    import-time `RuntimeError` guard, which only fires at the exact boundary."""
+    from mvp._bedrock_clients import (
+        CONNECT_TIMEOUT_SECONDS as bedrock_connect,
+        READ_TIMEOUT_SECONDS as bedrock_read,
+    )
+    from mvp.routing.infrarouter import CHAIN_DEADLINE_SECONDS, _FIRST_EVENT_TIMEOUT_S
+
+    assert _FIRST_EVENT_TIMEOUT_S == bedrock_read == 120.0
+    assert CHAIN_DEADLINE_SECONDS == 122.0
+
+    # One Bedrock attempt's worst case: (connect + read) for the call itself
+    # (one SDK attempt), plus _FIRST_EVENT_TIMEOUT_S for the underlying
+    # client's own per-read timeout on the first content chunk (see
+    # _pipeline.py's comment on _BEDROCK_ONE_ATTEMPT_SECONDS).
+    assert _pipeline._BEDROCK_ONE_ATTEMPT_SECONDS == bedrock_connect + bedrock_read + _FIRST_EVENT_TIMEOUT_S == 250.0
+    assert _pipeline._BEDROCK_WORST_CASE_SECONDS == CHAIN_DEADLINE_SECONDS + 250.0 == 372.0
+
+    # The OpenAI-compatible transport's own 600s read timeout still dominates
+    # both sides of #354's change (142.0 before, 372.0 after -- both well
+    # under 600.0), so today's effective ceiling is unmoved by this PR.
+    assert _pipeline.RETRY_BUDGET_SECONDS == 600.0
+    assert _pipeline.MAX_CALL_DURATION_SECONDS == 1260.0
+    assert _pipeline.MAX_CALL_DURATION_SECONDS < _pipeline._HOLD_TTL_FLOOR_SECONDS, (
+        f"MAX_CALL_DURATION_SECONDS ({_pipeline.MAX_CALL_DURATION_SECONDS}s) must stay "
+        f"under the hold TTL floor ({_pipeline._HOLD_TTL_FLOOR_SECONDS}s) -- #354 widened "
+        "one of this invariant's own inputs, so this is the test that would have "
+        "caught it if the widened value had NOT stayed comfortably inside the floor."
+    )
+
+
 # --- amount<=0 holds are cleaned, not skipped forever ----------------------
 def test_zero_amount_hold_is_deleted_not_skipped(seed_tenant_with_pool):
     """A zero-amount hold ties up no budget but must be deleted so it stops

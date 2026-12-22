@@ -57,29 +57,42 @@ _FIRST_EVENT_TIMEOUT_S = float(_BEDROCK_READ_TIMEOUT_S)
 # from drifting the way the transport's attempt count already did once.
 #
 # #354: there is no way to tell "this target is hung forever" from "this
-# target is about to succeed, slowly" any earlier than `_peek_first_event`'s
-# own `_FIRST_EVENT_TIMEOUT_S` wait says so — deciding any sooner is exactly
-# the bug #354 reports (killing a legitimate, merely-slow generation).
-# Failover to the NEXT target therefore cannot start sooner than that
-# either, so this deadline is derived FROM `_FIRST_EVENT_TIMEOUT_S`, not a
-# bare literal that can silently drift shorter than it again the way the old
-# 12.0 did once `_FIRST_EVENT_TIMEOUT_S` grew from 10.0 to 120.0: a 12.0
-# chain deadline meant a hang revealed at the NEW 120s guard always arrived
-# after the chain deadline had long passed, so the very next deadline check
-# (top of the `for target` loop) broke out before a failover attempt could
-# ever start — not "slow failover," but no failover at all. The `+ 2.0`
-# margin is this loop's own per-attempt overhead (cooldown bookkeeping,
-# building the next attempt's kwargs), not network time — it only needs to
-# be enough that the deadline check immediately after a hang reveals itself
-# still passes.
+# target is about to succeed, slowly" any earlier than
+# `_FIRST_EVENT_TIMEOUT_S` says so — deciding any sooner is exactly the bug
+# #354 reports (killing a legitimate, merely-slow generation). Failover to
+# the NEXT target therefore cannot start sooner than that either, so this
+# deadline is derived FROM `_FIRST_EVENT_TIMEOUT_S`, not a bare literal that
+# can silently drift shorter than it again the way the old 12.0 did once
+# `_FIRST_EVENT_TIMEOUT_S` grew from 10.0 to 120.0: a 12.0 chain deadline
+# meant a hang revealed at the NEW 120s guard always arrived after the chain
+# deadline had long passed, so the very next deadline check (top of the
+# `for target` loop) broke out before a failover attempt could ever start —
+# not "slow failover," but no failover at all.
+#
+# The `+ 2.0` margin is sufficient ONLY because `route_stream` wraps
+# `_attempt_invoke` (the call that can itself block for a while just to
+# return the stream object) and `_peek_first_event` under ONE
+# `asyncio.wait_for(..., timeout=_FIRST_EVENT_TIMEOUT_S)`, so a hang is
+# ALWAYS revealed at exactly `_FIRST_EVENT_TIMEOUT_S`, never later — an
+# earlier version of this fix left `_attempt_invoke` unbounded before the
+# peek's own (separate) timer started, which could silently add far more
+# than 2.0s before the deadline check below ever saw it. With that unified,
+# `+ 2.0` only needs to cover this loop's own per-attempt overhead (cooldown
+# bookkeeping, building the next attempt's kwargs) — genuinely small,
+# non-network time.
 #
 # This does NOT make failover "fast" again — once started, the NEXT
-# attempt's own `_peek_first_event` call bounds it independently (this
-# deadline is not re-checked mid-attempt), so a request that fails over
-# after one hung target can wait up to TWO FULL `_FIRST_EVENT_TIMEOUT_S`
-# windows before this gateway gives up on the whole chain. That is the cost
-# of not treating "slow" as "dead" — #354 is explicit that the previous
-# fast-but-wrong behaviour broke legitimate traffic. The `_pipeline.py`
+# attempt's own invoke+peek is bounded independently (this deadline is not
+# re-checked mid-attempt), so a request that fails over after one hung
+# target can wait up to TWO FULL `_FIRST_EVENT_TIMEOUT_S` windows before
+# this gateway gives up on the whole chain. That is the cost of not
+# treating "slow" as "dead" — #354 is explicit that the previous
+# fast-but-wrong behaviour broke legitimate traffic. A non-hang failure
+# (throttling, access-denied, ...) is not artificially slowed by the larger
+# deadline either — it is still detected as fast as the provider responds;
+# the deadline only widens how many targets/retries a SLOW-to-fail chain
+# gets to exhaust before this gateway gives up, which is the same direction
+# as the fix this PR makes for the hang case. The `_pipeline.py`
 # hard-ceiling derivation (docs/design/hard-ceiling.md section 5) now reads
 # `_FIRST_EVENT_TIMEOUT_S` by name too, precisely so a future change here
 # cannot silently outgrow that invariant the way it silently stopped
@@ -162,10 +175,22 @@ async def _peek_first_event(
     """Await the first event from a Bedrock stream. Returns (first_event, rest).
 
     A dedicated daemon reader thread pumps events into an asyncio.Queue via
-    call_soon_threadsafe (thread-safe). First event is awaited with a timeout
-    so hung connections don't block the chain deadline. A stop flag lets the
-    consumer signal the reader to exit on disconnect (checked between events),
-    preventing thread leaks.
+    call_soon_threadsafe (thread-safe). A stop flag lets the consumer signal
+    the reader to exit on disconnect (checked between events), preventing
+    thread leaks.
+
+    This function does NOT time itself out. `route_stream` wraps the call
+    that invokes the provider AND this peek together, under ONE
+    `asyncio.wait_for(..., timeout=_FIRST_EVENT_TIMEOUT_S)` (see the comment
+    there). A SEPARATE timeout here, stacked on top of that one, would let a
+    slow-to-open connection (`_attempt_invoke`'s own `converse_stream` call,
+    which can itself take up to the provider client's connect+read timeout
+    just to return the stream object) silently add its own delay BEFORE this
+    peek's timer even starts — exactly the failover-is-effectively-disabled
+    gap #354's review found. On cancellation (the outer timeout firing), the
+    `except BaseException` below still signals `stop` so the reader thread
+    exits promptly — `asyncio.CancelledError` does not subclass `Exception`
+    (Python 3.8+), so a plain `except Exception` would miss it.
     """
     import threading
 
@@ -203,8 +228,8 @@ async def _peek_first_event(
     reader_thread.start()
 
     try:
-        first = await asyncio.wait_for(queue.get(), timeout=_FIRST_EVENT_TIMEOUT_S)
-    except (asyncio.TimeoutError, Exception):
+        first = await queue.get()
+    except BaseException:
         stop.set()
         raise
     if first is sentinel:
@@ -256,29 +281,41 @@ async def route_stream(req: RouteRequest) -> RoutedStream:
 
             t0 = time.monotonic()
             try:
-                if req.fault_spec:
-                    from . import fault
-                    fault_attempt = fault.next_attempt(req.request_id)
-                    fault.maybe_raise_pre_stream(
-                        req.fault_spec, req.request_id, fault_attempt, region=target.region
-                    )
-                    if fault.maybe_hang(req.fault_spec):
-                        # Feed _peek_first_event a stream that never yields a
-                        # first event, so the real first-event wait_for guard
-                        # (not an ad-hoc sleep) is what fires. This exercises
-                        # the production timeout path: TimeoutError -> classify
-                        # -> failover, and chain-exhaustion -> clean release.
-                        first_event, rest = await _peek_first_event(_HANG_MARKER)
-                    elif fault.maybe_empty_stream(req.fault_spec, fault_attempt):
-                        first_event, rest = await _peek_first_event(iter([]))
-                    else:
+                # #354 review: this used to call `_attempt_invoke` (which can
+                # itself block for a while just to return the stream object)
+                # and THEN start `_peek_first_event`'s own, separate timeout —
+                # so a slow-to-open connection could add its own delay before
+                # the first-event guard's clock even started, well past what
+                # `CHAIN_DEADLINE_SECONDS`'s margin accounts for. Wrapping
+                # BOTH steps under ONE `wait_for` means a hang is ALWAYS
+                # detected at exactly `_FIRST_EVENT_TIMEOUT_S`, never later —
+                # the guarantee `CHAIN_DEADLINE_SECONDS`'s own comment above
+                # depends on.
+                async def _invoke_and_peek() -> tuple[dict, AsyncIterator[dict]]:
+                    if req.fault_spec:
+                        from . import fault
+                        fault_attempt = fault.next_attempt(req.request_id)
+                        fault.maybe_raise_pre_stream(
+                            req.fault_spec, req.request_id, fault_attempt, region=target.region
+                        )
+                        if fault.maybe_hang(req.fault_spec):
+                            # Feed _peek_first_event a stream that never yields
+                            # a first event, so the real first-event guard (not
+                            # an ad-hoc sleep) is what fires. This exercises
+                            # the production timeout path: TimeoutError ->
+                            # classify -> failover, and chain-exhaustion ->
+                            # clean release.
+                            return await _peek_first_event(_HANG_MARKER)
+                        if fault.maybe_empty_stream(req.fault_spec, fault_attempt):
+                            return await _peek_first_event(iter([]))
                         resp = await _attempt_invoke(target, req.payload)
-                        raw_stream = resp.get("stream", iter([]))
-                        first_event, rest = await _peek_first_event(raw_stream)
-                else:
+                        return await _peek_first_event(resp.get("stream", iter([])))
                     resp = await _attempt_invoke(target, req.payload)
-                    raw_stream = resp.get("stream", iter([]))
-                    first_event, rest = await _peek_first_event(raw_stream)
+                    return await _peek_first_event(resp.get("stream", iter([])))
+
+                first_event, rest = await asyncio.wait_for(
+                    _invoke_and_peek(), timeout=_FIRST_EVENT_TIMEOUT_S
+                )
             except Exception as e:
                 latency = int((time.monotonic() - t0) * 1000)
                 disposition = classify(e, target)
