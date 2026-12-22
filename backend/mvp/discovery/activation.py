@@ -355,7 +355,7 @@ def get_activated_entry(profile_id: str) -> Optional[ActivatedEntry]:
     return _from_item(item) if item else None
 
 
-def list_activated_entries() -> list[ActivatedEntry]:
+def list_activated_entries(*, consistent: bool = False) -> list[ActivatedEntry]:
     """Every activation record, via a `Scan` narrowed to `ACTIVE#` rows.
 
     A `Scan`, not a GSI query: the promotion-candidate table's own index
@@ -369,10 +369,19 @@ def list_activated_entries() -> list[ActivatedEntry]:
     boot-time read either any more. Raises `ActivationStoreUnavailable` on
     a failed read; that cache decides what "unavailable" means for a
     refresh, this function's only job is to report it accurately.
+
+    `consistent=True` passes `ConsistentRead` to every page of the scan,
+    doubling its RCU cost — not worth paying on the routine 60s TTL refresh
+    (which already accepts up to 60s of staleness by design, next to which a
+    few hundred milliseconds of eventual-consistency lag is noise), but
+    exactly what `mvp.models.registry_entries(fresh=True)` needs: a caller
+    asking for "fresh" because a write may have landed a moment ago, on
+    another process, must not be answered from a replica DynamoDB itself has
+    not caught up to yet.
     """
     try:
         entries: list[ActivatedEntry] = []
-        kwargs: dict[str, Any] = {}
+        kwargs: dict[str, Any] = {"ConsistentRead": True} if consistent else {}
         while True:
             resp = _table().scan(**kwargs)
             for item in resp.get("Items", []):

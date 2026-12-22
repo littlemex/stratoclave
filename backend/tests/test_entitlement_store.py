@@ -287,6 +287,73 @@ class TestRejectionRules:
 
 
 # ---------------------------------------------------------------------------
+# A grant immediately after activation, on a worker that is not the one that
+# activated: `mvp.models._ComposedRegistry` is a process-local, TTL-refreshed
+# cache (`_COMPOSED_REGISTRY_TTL_SECONDS = 60.0`). `activate_candidate` calls
+# `invalidate_composed_registry()` after it commits, but that only resets the
+# CALLING process's own cache -- its own module docstring says so explicitly
+# ("The TTL carries other replicas. It must not carry this one"). Production
+# runs several ECS workers (separate processes); a grant request landing on
+# any worker OTHER than the one that just activated the model reads a cache
+# that has no reason to have refreshed yet, and `validate_grant_target` ->
+# `_find_entry` -> `registry_entries()` reports a family/scope pair that, as
+# far as this worker's memory is concerned, does not exist.
+# ---------------------------------------------------------------------------
+class TestGrantRightAfterActivationOnAnotherWorker:
+    def _seed_activation_without_invalidating_this_process(self, dynamodb_mock):
+        """Writes a freshly-activated model straight to the activation store
+        that `list_activated_entries()` reads, the same row an activating
+        worker commits -- WITHOUT calling `invalidate_composed_registry()`
+        afterwards. That omission is the point: it is exactly what every
+        worker other than the one that ran the activation experiences."""
+        from mvp.discovery.activation import ActivatedEntry, put_activated_entry
+        from mvp.models import ModelEntry
+
+        entry = ModelEntry(
+            provider="anthropic", bedrock_model_id="us.anthropic.freshly-activated-widget",
+            bedrock_region="us-east-1", aliases=("freshly-activated-widget-us",),
+            wire_protocol="messages", pricing_key="default",
+            model_family="freshly-activated-widget", profile_scope="us",
+            access="entitlement_required", jurisdiction_bounded=True, jurisdiction="us",
+        )
+        put_activated_entry(ActivatedEntry(
+            profile_id="profile-freshly-activated",
+            invocation="sync",
+            entry=entry,
+            activated_at="2026-12-22T00:00:00+00:00",
+            activated_by="admin-1",
+        ))
+        return entry
+
+    def test_grant_right_after_activation_succeeds_even_on_a_stale_worker(
+        self, client, dynamodb_mock,
+    ):
+        from mvp.models import registry_entries
+
+        # Warm THIS worker's composed-registry cache before the activation
+        # happens elsewhere -- the TTL window within which a stale worker
+        # would otherwise answer from memory, not from the store.
+        registry_entries()
+        entry = self._seed_activation_without_invalidating_this_process(dynamodb_mock)
+
+        # The essential control: the plain, TTL-cached read really is stale --
+        # if it already saw the activation, the rest of this test would prove
+        # nothing about the `fresh=True` path.
+        assert not any(
+            e.model_family == entry.model_family and e.profile_scope == entry.profile_scope
+            for e in registry_entries()
+        ), "setup bug: the warmed cache already saw the activation"
+
+        r = _grant(client, entry.model_family, entry.profile_scope)
+
+        assert r.status_code in (200, 201), (
+            "a grant for a model activated moments ago must not depend on "
+            "which worker happens to answer the request: " + r.text
+        )
+        assert _raw_grant_item(dynamodb_mock, entry.model_family, entry.profile_scope) is not None
+
+
+# ---------------------------------------------------------------------------
 # Read: fail-closed 503 when the store is unreachable (not 500, not a
 # silent empty list).
 # ---------------------------------------------------------------------------
