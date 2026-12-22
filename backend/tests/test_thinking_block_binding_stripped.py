@@ -79,6 +79,76 @@ def test_thinking_sub_fields_bedrock_defines_are_preserved():
     }
 
 
+def test_display_is_preserved_not_stripped():
+    """Round-1 review (blocker): the first allowlist was `{type, budget_tokens}`
+    only, and would have silently dropped `display` -- a real, currently-used
+    Anthropic Messages API field (https://platform.claude.com/docs/en/build-
+    with-claude/thinking/reference/configuration), confirmed live: `{"type":
+    "adaptive", "display": "summarized"}` reaches Bedrock and returns 200
+    against the real deployment today. A caller relying on it would have kept
+    getting a 200 after this fix and silently lost its reasoning text."""
+    body = AnthropicMessagesRequest(
+        model="claude-3-5-sonnet",
+        max_tokens=2048,
+        messages=[{"role": "user", "content": "hi"}],
+        thinking={"type": "adaptive", "display": "summarized"},
+    )
+    kwargs = _build_bedrock_kwargs(body, _MODEL_ID)
+    assert kwargs["additionalModelRequestFields"] == {
+        "thinking": {"type": "adaptive", "display": "summarized"}
+    }
+
+
+def test_dropping_a_thinking_subfield_logs_only_the_key_name(caplog):
+    """`value[key]` (e.g. `block_binding`'s own nested dict) is caller-
+    controlled and must never reach logs -- only the dropped key NAME is
+    observable.
+
+    Mirrors `test_sso_sts_audience.py`'s `production_log_lines` fixture: a
+    module-level `structlog` logger (`mvp._converse_types.logger`, created at
+    import time) caches whatever processor chain was active at its FIRST
+    call (`cache_logger_on_first_use=True`), which may predate this test and
+    may not route to stdlib `logging` at all (structlog's own unconfigured
+    default does not, so `caplog` -- a stdlib `logging` handler -- would see
+    nothing). `setup_logging()` plus a fresh `get_logger()` swapped in via
+    `monkeypatch` resolves against THIS test's config instead, the same way
+    `main.py` calling `setup_logging` before any `mvp.*` import makes this a
+    non-issue in the real app.
+    """
+    import logging
+
+    import structlog
+
+    from core.logging import get_logger, setup_logging
+    from mvp import _converse_types
+
+    saved_config = structlog.get_config()
+    setup_logging(environment="development")
+    original_logger = _converse_types.logger
+    _converse_types.logger = get_logger("mvp._converse_types")
+    try:
+        with caplog.at_level(logging.WARNING):
+            result = _converse_types._sanitize_thinking(
+                {
+                    "type": "adaptive",
+                    "block_binding": {
+                        "prefix_mismatch_behavior": "drop_block",
+                        "secret": "nope",
+                    },
+                }
+            )
+    finally:
+        _converse_types.logger = original_logger
+        structlog.configure(**saved_config)
+
+    assert result == {"type": "adaptive"}
+    logged_text = "\n".join(record.getMessage() for record in caplog.records)
+    assert "block_binding" in logged_text
+    assert "drop_block" not in logged_text
+    assert "secret" not in logged_text
+    assert "nope" not in logged_text
+
+
 def test_a_non_dict_thinking_is_passed_through_unchanged():
     """Sanitizing is this gateway's business; validating the caller's shape is
     not -- a malformed `thinking` must reach the same code path it always did
