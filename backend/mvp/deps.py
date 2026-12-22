@@ -36,12 +36,13 @@ if TYPE_CHECKING:
 import boto3
 import jwt as pyjwt
 from botocore.exceptions import ClientError
-from fastapi import Depends, Header, HTTPException, Request, status
+from fastapi import Depends, Header, HTTPException, Request, Response, status
 from jwt import PyJWKClient
 from jwt.exceptions import PyJWTError
 
 from dynamo import (
     ApiKeysRepository,
+    REUSE_LEEWAY_SECONDS,
     UsersRepository,
     hash_api_key,
     is_api_key,
@@ -91,6 +92,12 @@ class AuthenticatedUser:
     # already resolved the item before this object is built. Unset (`None`)
     # on the JWT path, where there is no key to expire.
     key_expires_at: Optional[str] = None
+    # The key's lineage-wide absolute ceiling (Decision A, 2026-12-22),
+    # loaded the same way `key_expires_at` is -- `None` on the JWT path or
+    # for a legacy row with neither this nor a rotate() to backfill it
+    # from. Used only to drive the expiry-warning header/audit event in
+    # `get_current_user()`; never returned verbatim anywhere else.
+    key_not_after: Optional[str] = None
 
     @property
     def is_admin(self) -> bool:
@@ -244,15 +251,98 @@ def _fetch_email_from_cognito(sub: str) -> Optional[str]:
 # ---------------------------------------------------------------
 # API Key path (Phase C)
 # ---------------------------------------------------------------
+def _kill_lineage(repo: ApiKeysRepository, item: dict, *, reason: str) -> None:
+    """Shared containment action for genuine reuse (Decision B,
+    2026-12-22): revoke the lineage's live tip AND any live PENDING
+    candidate -- a kill that only closed the tip would leave an
+    in-flight, unconfirmed rotation (an attacker's own, or anyone else's)
+    still promotable moments later. Best-effort and exception-swallowing,
+    same as the block this factors out of: the presented key is already
+    known-dead regardless of whether this side effect succeeds, so auth
+    refuses either way; an unexpected DynamoDB error here must not turn an
+    otherwise-correct 401 into an uncaught 500.
+    """
+    try:
+        from .authz import log_audit_event  # local: authz imports deps
+
+        lineage_id = item.get("lineage_id")
+        head_revoked = repo.revoke_lineage_head(
+            lineage_id, actor_user_id=str(item.get("user_id") or "")
+        )
+        pending_revoked = repo.revoke_lineage_pending(lineage_id)
+        if head_revoked or pending_revoked:
+            head_item = repo.get_by_hash(head_revoked) if head_revoked else None
+            # Round-3 Fable finding ("audit: raw hashes"): `target_id` must
+            # be the masked `key_id`, matching every other audit event in
+            # this file -- the raw `key_hash` is exactly the long-lived
+            # enumeration material `find_any_by_key_id`'s own docstring
+            # (C-D sweep) already treats as something that must not
+            # accumulate in logs. `or head_revoked` is defensive only, for
+            # the practically-unreachable case where the row vanished
+            # between the revoke and this read.
+            revoked_key_id = (head_item or {}).get("key_id") or head_revoked or ""
+            log_audit_event(
+                event="api_key_reuse_detected",
+                # Round-2 fix: this is a system-triggered containment
+                # action, not something the victim did -- logging it under
+                # the victim's own actor_id made an attacker-triggered
+                # chain-kill look like a self-revoke in the audit trail.
+                actor_id="system:reuse-detection",
+                actor_email="",
+                target_id=revoked_key_id,
+                target_type="api_key",
+                details={
+                    "victim_user_id": str(item.get("user_id") or ""),
+                    "lineage_id": lineage_id,
+                    "presented_key_id": item.get("key_id"),
+                    "presented_key_state": item.get("state"),
+                    "reason": reason,
+                    # Lets an investigator tell "revoked 200ms ago by the
+                    # legitimate holder's own rotation (a race)" from
+                    # "revoked three weeks ago (a real leak sat unused)".
+                    "presented_key_revoked_at": item.get("revoked_at"),
+                    "revoked_key_id": revoked_key_id,
+                    "pending_also_revoked": bool(pending_revoked),
+                },
+            )
+    except Exception:
+        _log.exception("api_key_reuse_detection_failed")
+
+
+def _parent_still_tip(repo: ApiKeysRepository, item: dict) -> bool:
+    """Decision B (2026-12-22): is the parent (`rotated_from`) of this
+    SUPERSEDED-or-abandoned PENDING candidate still the lineage's current
+    ACTIVE tip? If so, nothing has actually moved since this candidate
+    died (or was abandoned) -- a benign retry race, not reuse. Shared by
+    both call sites that need this exact question answered: a presented
+    key already marked `state == "superseded"` (set by
+    `revoke_lineage_pending()` during a reuse containment), and a
+    presented PENDING key that turns out to have been silently abandoned
+    by a newer rotation or to have outlived its own confirmation window
+    without ever having been marked anything (see `_authenticate_api_key`
+    below) -- both reduce to the identical question."""
+    lineage_id = item.get("lineage_id")
+    parent_hash = item.get("rotated_from")
+    if not (lineage_id and parent_hash):
+        return False
+    pointer = repo.get_lineage_pointer(lineage_id)
+    return bool(pointer) and pointer.get("current_key_hash") == parent_hash
+
+
 def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
     """Validate a `sk-stratoclave-*` plaintext key and return the owner's AuthenticatedUser.
 
     Validation checks:
       - key_hash exists in the DB
-      - revoked_at is None
+      - revoked_at is None, OR the Decision B state machine below says
+        this presentation is a benign retry race rather than dead
       - expires_at is unset or in the future
       - owner exists in the Users table
-    On success, updates last_used_at on a best-effort basis.
+    On success:
+      - if the key is a PENDING candidate, this is its first successful
+        authentication -- `ApiKeysRepository.promote_pending()` cuts it
+        over to the ACTIVE tip (Decision B)
+      - updates last_used_at on a best-effort basis
     """
     repo = ApiKeysRepository()
     key_hash = hash_api_key(plain_key)
@@ -269,74 +359,146 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
     if not item:
         raise _reject("not_found")
     if item.get("revoked_at"):
-        # Reuse of an already-revoked secret (2026-12-22 security review,
-        # #345 item 1 hardening, round-2 redesign): presenting a revoked
-        # key could mean a legitimate holder's own retry raced an earlier
-        # rotation of theirs, or that someone else now holds a copy of a
-        # secret that has moved on -- the two look identical at this point
-        # (see `ApiKeysRepository.rotate()`'s docstring on this
-        # ambiguity). Either way, killing the live tip of this lineage is
-        # the right response: a legitimate retrier needed the new secret
-        # anyway, and a leak gets contained. `revoke_lineage_head()` is an
-        # O(1) lookup against the lineage pointer `rotate()` maintains, and
-        # replaces round 1's bounded (10-hop) `rotated_to` chase, which an
-        # attacker rotating a stolen key more than 10 times could outrun.
-        #
-        # This whole block is best-effort: it runs on the hot auth path,
-        # and an unexpected DynamoDB error here (throttling, a transient
-        # fault) must not turn an otherwise-correct 401 into an uncaught
-        # 500 -- the presented key is ALREADY known-revoked regardless of
-        # whether this side effect succeeds, so auth still correctly
-        # refuses either way.
-        try:
-            from .authz import log_audit_event  # local: authz imports deps
+        # Decision B (coordinator + Fable 5.2, 2026-12-22): a dead key can
+        # be dead for three different reasons, and only one of them is a
+        # free pass. The ambiguity round 2's single kill-everything
+        # behaviour already had (see `ApiKeysRepository.rotate()`'s
+        # docstring) still applies within each branch below -- "my own
+        # retry raced my own earlier action" and "someone else now holds a
+        # copy that has moved on" look identical at this point; this code
+        # only narrows WHICH actions count as "moved on" at all.
+        state = item.get("state")
+        lineage_id = item.get("lineage_id")
 
-            lineage_id = item.get("lineage_id")
-            head_revoked = repo.revoke_lineage_head(
-                lineage_id, actor_user_id=str(item.get("user_id") or "")
-            )
-            if head_revoked:
-                head_item = repo.get_by_hash(head_revoked)
-                # Round-3 Fable finding ("audit: raw hashes"): `target_id`
-                # must be the masked `key_id`, matching every other audit
-                # event in this file -- the raw `key_hash` is exactly the
-                # long-lived enumeration material `find_any_by_key_id`'s
-                # own docstring (C-D sweep) already treats as something
-                # that must not accumulate in logs. `or head_revoked` is
-                # defensive only, for the practically-unreachable case
-                # where the row vanished between the revoke and this read.
-                revoked_key_id = (head_item or {}).get("key_id") or head_revoked
-                log_audit_event(
-                    event="api_key_reuse_detected",
-                    # Round-2 fix: this is a system-triggered containment
-                    # action, not something the victim did -- logging it
-                    # under the victim's own actor_id made an
-                    # attacker-triggered chain-kill look like a self-revoke
-                    # in the audit trail.
-                    actor_id="system:reuse-detection",
-                    actor_email="",
-                    target_id=revoked_key_id,
-                    target_type="api_key",
-                    details={
-                        "victim_user_id": str(item.get("user_id") or ""),
-                        "lineage_id": lineage_id,
-                        "presented_key_id": item.get("key_id"),
-                        # Lets an investigator tell "revoked 200ms ago by
-                        # the legitimate holder's own rotation (a race)"
-                        # from "revoked three weeks ago (a real leak sat
-                        # unused)".
-                        "presented_key_revoked_at": item.get("revoked_at"),
-                        "revoked_key_id": revoked_key_id,
-                    },
-                )
-        except Exception:
-            _log.exception("api_key_reuse_detection_failed")
+        if state == "rotated":
+            # This key WAS the ACTIVE tip; a PENDING successor was
+            # promoted over it. `revoked_at` doubles as the promotion
+            # timestamp (`promote_pending()` sets both together) -- within
+            # `REUSE_LEEWAY_SECONDS` of that instant, a presentation is
+            # the legitimate holder's own in-flight request sent before it
+            # learned to switch, not reuse: 401, a light audit trail, no
+            # kill. Past the leeway, it is reuse.
+            within_leeway = False
+            promoted_at = item.get("revoked_at")
+            if promoted_at:
+                try:
+                    age = (
+                        datetime.now(timezone.utc)
+                        - datetime.fromisoformat(str(promoted_at))
+                    ).total_seconds()
+                    time_ok = 0 <= age <= REUSE_LEEWAY_SECONDS
+                except (TypeError, ValueError):
+                    time_ok = False
+                # Time alone is not enough: `revoked_at` is stamped ONCE,
+                # the moment THIS key was first superseded, and never
+                # touched again -- a key that was superseded 15 rotations
+                # ago still reads as "promoted a moment ago" if the whole
+                # chain happened to run fast (a raw repo-level rotate()
+                # loop with no rate limit in between, exactly what an
+                # attacker racing ahead of the legitimate holder would
+                # produce). The leeway is only for "my own in-flight
+                # request raced my own single switch" -- that is true
+                # only while nothing has moved PAST the one successor
+                # that superseded this exact key, i.e. the lineage's live
+                # tip must still be that immediate successor.
+                if time_ok:
+                    pointer = repo.get_lineage_pointer(lineage_id)
+                    tip_hash = (pointer or {}).get("current_key_hash")
+                    tip_item = repo.get_by_hash(tip_hash) if tip_hash else None
+                    within_leeway = bool(tip_item) and tip_item.get(
+                        "rotated_from"
+                    ) == item.get("key_hash")
+            if within_leeway:
+                try:
+                    from .authz import log_audit_event
+
+                    log_audit_event(
+                        event="api_key_reuse_within_leeway",
+                        actor_id="system:reuse-detection",
+                        actor_email="",
+                        target_id=item.get("key_id") or "",
+                        target_type="api_key",
+                        details={
+                            "victim_user_id": str(item.get("user_id") or ""),
+                            "lineage_id": lineage_id,
+                        },
+                    )
+                except Exception:
+                    _log.exception("api_key_reuse_detection_failed")
+                raise _reject("rotated_recent")
+            _kill_lineage(repo, item, reason="rotated_key_reused_past_leeway")
+            raise _reject("revoked")
+        if state == "superseded":
+            # A PENDING candidate that was either replaced by a newer
+            # rotation or timed out before ever being confirmed. Benign
+            # (401, no kill) exactly while its own parent is still the
+            # lineage's tip -- that is a retry race, nothing has moved.
+            # Reuse once the tip has moved on, because something else was
+            # also rotating.
+            if _parent_still_tip(repo, item):
+                raise _reject("superseded_retry")
+            _kill_lineage(repo, item, reason="superseded_key_reused_after_tip_moved")
+            raise _reject("revoked")
+        # Legacy shape (a row predating Decision B) or a plain manual
+        # revoke (admin revoke, user self-revoke, revoke_all_for_user) --
+        # unchanged from round 2: any presentation of an already-revoked
+        # key with no Decision-B state to narrow it is treated as reuse.
+        _kill_lineage(repo, item, reason="revoked_key_reused")
         raise _reject("revoked")
     expires_at = item.get("expires_at")
     if expires_at:
         now_iso = datetime.now(timezone.utc).isoformat()
         if expires_at <= now_iso:
             raise _reject("expired")
+
+    if item.get("state") == "pending":
+        # Decision B: either this is the PENDING candidate's first
+        # successful authentication (every check above already passed),
+        # or it is a candidate nobody ever confirmed that a NEWER rotation
+        # has since abandoned, or whose own `PENDING_WINDOW_MINUTES`
+        # window has elapsed -- `rotate()` never writes anything onto an
+        # abandoned PENDING row itself (only the pointer's
+        # `pending_key_hash` moves on), so this is the one place that
+        # notices "this specific candidate is no longer the one anybody
+        # is waiting on" and applies the SAME superseded rule
+        # `_parent_still_tip` already gives a presented-and-revoked
+        # SUPERSEDED key: benign (401, no kill) while its own parent is
+        # still the tip -- a retry race, nothing has moved -- reuse once
+        # the tip has moved on. Without this check, an abandoned or timed-
+        # out PENDING secret would keep authenticating as itself forever
+        # (it was never revoked), only ever silently failing to promote --
+        # exactly the unbounded-pending residual Decision B's 60-minute
+        # window was meant to close.
+        lineage_id = item.get("lineage_id")
+        pointer = repo.get_lineage_pointer(lineage_id) if lineage_id else None
+        # Compared against "", not skipped when empty: once ANYTHING has
+        # promoted this lineage (even a sibling candidate), the pointer's
+        # `pending_key_hash` is REMOVED entirely (`promote_pending()`'s
+        # transact item (3)) -- that is just as much "not the candidate
+        # anybody is still waiting on" as the pointer naming a newer
+        # sibling instead, so it must not be read as "no information,
+        # assume still pending."
+        pending_hash = str((pointer or {}).get("pending_key_hash") or "")
+        pending_expires_at = (pointer or {}).get("pending_expires_at")
+        now_iso = datetime.now(timezone.utc).isoformat()
+        abandoned = pending_hash != key_hash
+        timed_out = bool(pending_expires_at) and str(pending_expires_at) <= now_iso
+        if abandoned or timed_out:
+            if _parent_still_tip(repo, item):
+                raise _reject("superseded_retry")
+            _kill_lineage(repo, item, reason="superseded_key_reused_after_tip_moved")
+            raise _reject("revoked")
+        # This is the PENDING candidate's first successful authentication
+        # -- promote it to the ACTIVE tip now, before building the
+        # response. Best-effort: a failed/raced promotion does not fail
+        # THIS request -- the presented key was valid and unrevoked at
+        # the top of this function regardless of whether the promotion
+        # transaction itself won the race (see `promote_pending()`'s own
+        # docstring for the benign reasons it can return None).
+        try:
+            repo.promote_pending(key_hash, lineage_id)
+        except Exception:
+            _log.exception("api_key_promote_pending_failed")
 
     owner_id = str(item.get("user_id") or "")
     scopes_raw = item.get("scopes") or []
@@ -392,6 +554,10 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
     # Update last_used_at (failures are silently ignored).
     repo.touch_last_used(key_hash)
 
+    not_after = item.get("not_after")
+    if not_after:
+        _maybe_warn_expiry(repo, item, not_after)
+
     return AuthenticatedUser(
         user_id=owner_id,
         email=email,
@@ -402,7 +568,63 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         key_scopes=scopes,
         api_key_hash=key_hash,
         key_expires_at=expires_at,
+        key_not_after=not_after,
     )
+
+
+_EXPIRY_WARNING_THRESHOLDS_DAYS = (30, 7)
+
+
+def _maybe_warn_expiry(repo: ApiKeysRepository, item: dict, not_after: str) -> None:
+    """Decision A (coordinator + Fable 5.2, 2026-12-22): emit an audit
+    event the first time a key's lineage crosses 30, then 7, days out
+    from its own `not_after`. Best-effort and exception-swallowing, same
+    rationale as `_kill_lineage` -- this never gates auth success.
+
+    Deduplicated so a high-traffic key does not log once per request: the
+    lowest threshold already warned about is recorded on the KEY's own
+    row (`expiry_warned_days`) via a conditional `update_item` that only
+    succeeds the FIRST time a given threshold is crossed (or improves
+    from 30 to 7); `get_current_user()` reads `AuthenticatedUser.
+    key_not_after` on every call to set the response header regardless of
+    whether this fires.
+    """
+    try:
+        days_remaining = (
+            datetime.fromisoformat(str(not_after)) - datetime.now(timezone.utc)
+        ).days
+    except (TypeError, ValueError):
+        return
+    # The TIGHTEST (smallest) threshold `days_remaining` qualifies for,
+    # not the first one in tuple order -- at 5 days remaining, both 30
+    # and 7 qualify, and picking 30 (first in `(30, 7)`) would re-record
+    # the SAME threshold already warned about, so `mark_expiry_warned`'s
+    # own "already warned at this or a tighter one" guard would then
+    # silently swallow the tighter 7-day warning that should fire.
+    qualifying = [t for t in _EXPIRY_WARNING_THRESHOLDS_DAYS if days_remaining <= t]
+    if not qualifying:
+        return
+    threshold = min(qualifying)
+    if not repo.mark_expiry_warned(item["key_hash"], threshold):
+        return  # already warned at this threshold or a tighter one (or a write error)
+    try:
+        from .authz import log_audit_event
+
+        log_audit_event(
+            event="api_key_expiry_warning",
+            actor_id="system:expiry-warning",
+            actor_email="",
+            target_id=item.get("key_id") or "",
+            target_type="api_key",
+            details={
+                "owner_user_id": str(item.get("user_id") or ""),
+                "lineage_id": item.get("lineage_id"),
+                "not_after": not_after,
+                "threshold_days": threshold,
+            },
+        )
+    except Exception:
+        _log.exception("api_key_expiry_warning_audit_failed")
 
 
 def cognito_auto_provision_enabled() -> bool:
@@ -427,6 +649,7 @@ def get_current_user(
     authorization: Optional[str] = Header(default=None),
     x_api_key: Optional[str] = Header(default=None, alias="x-api-key"),
     request: Request = None,  # injected by FastAPI; None only for a direct call
+    response: Response = None,  # injected by FastAPI; None only for a direct call
 ) -> AuthenticatedUser:
     """The authenticated caller, recorded on `request.state.rate_principal` so the
     rate limiter buckets this request by the verified user rather than by an
@@ -434,6 +657,23 @@ def get_current_user(
     user = _resolve_current_user(authorization, x_api_key)
     if request is not None:
         request.state.rate_principal = user.user_id
+    if response is not None and user.auth_kind == "api_key" and user.key_not_after:
+        # Decision A (2026-12-22): surface the SAME 30/7-day warning the
+        # audit event in `_maybe_warn_expiry` fires, on every response, so
+        # a holder that only reads headers (not audit logs) still gets
+        # told. Informational only -- never blocks the request.
+        try:
+            days_remaining = (
+                datetime.fromisoformat(str(user.key_not_after)) - datetime.now(timezone.utc)
+            ).days
+            threshold = next(
+                (t for t in (7, 30) if days_remaining <= t), None
+            )
+            if threshold is not None:
+                response.headers["X-StratoClave-Key-Not-After"] = str(user.key_not_after)
+                response.headers["X-StratoClave-Key-Expiry-Warning-Days"] = str(threshold)
+        except (TypeError, ValueError):
+            pass
     return user
 
 

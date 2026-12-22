@@ -250,6 +250,27 @@ SSO_EXCHANGE_RATE_LIMIT = os.getenv("SSO_EXCHANGE_RATE_LIMIT", "20/minute")
 # the ~20-way concurrency the reserve CAS was tuned for.
 BILLING_WRITE_RATE_LIMIT = os.getenv("BILLING_WRITE_RATE_LIMIT", "60/minute")
 
+# Decision A (coordinator + Fable 5.2, 2026-12-22): at most 10 self-service
+# API-key rotations per LINEAGE per hour (see `mvp/me_api_keys.py::
+# refresh_my_api_key` and `check_rotation_rate_limit` below). Bounds how
+# fast a leaker who holds the current tip can burn through rotations while
+# the legitimate owner is dormant.
+API_KEY_ROTATE_RATE_LIMIT = os.getenv("STRATOCLAVE_API_KEY_ROTATE_RATE_LIMIT", "10/hour")
+
+
+def check_rotation_rate_limit(lineage_id: str) -> None:
+    """Run one DynamoDB-backed rate check immediately, keyed on the
+    LINEAGE being rotated, not the key_hash presented -- the key_hash
+    changes every rotation, so limiting by it would reset to a fresh
+    bucket on every call, the one case this exists to bound. Raises
+    `RateLimitExceeded` (429) exactly as `check_identity_rate_limit` does,
+    through the same `_check`/`_parse_spec` machinery, so FastAPI
+    converts it to a 429 response the same way."""
+    from core.rate_limit_ddb import _check, _parse_spec
+
+    limit, window = _parse_spec(API_KEY_ROTATE_RATE_LIMIT)
+    _check("api_key_rotate", f"lineage:{lineage_id}", limit, window)
+
 # Sign-in routes keep their OWN per-route address bucket (the `@limiter
 # .limit(LOGIN_RATE_LIMIT)`-style decorator, at the SAME numbers this module
 # always had: 10/minute login, 10/minute respond, 20/minute sso-exchange,
@@ -411,6 +432,7 @@ def check_identity_rate_limit(scope: str, kind: str, raw_identity: str, address:
 
 
 __all__ = [
+    "API_KEY_ROTATE_RATE_LIMIT",
     "BILLING_WRITE_RATE_LIMIT",
     "LOGIN_RATE_LIMIT",
     "MAX_IDENTITY_LENGTH",
@@ -418,6 +440,7 @@ __all__ = [
     "RateLimitExceeded",
     "SSO_EXCHANGE_RATE_LIMIT",
     "check_identity_rate_limit",
+    "check_rotation_rate_limit",
     "identity_key",
     "limiter",
     "sign_in_address",

@@ -326,8 +326,17 @@ def test_a_limited_route_is_bucketed_by_the_user_the_auth_dependency_verified(mo
 
     seen = []
     monkeypatch.setattr(ddb, "_check", lambda scope, key, limit, window: seen.append(key))
+    # `auth_kind`/`key_not_after` must be present (even though unused by
+    # this test's own assertions): `get_current_user`'s real body reads
+    # both directly off whatever `_resolve_current_user` returns, to
+    # decide whether to set the Decision-A expiry-warning response
+    # header -- a bare `SimpleNamespace(user_id=...)` with neither
+    # attribute crashes that real code path with an `AttributeError`,
+    # not the rate-limit-bucketing behaviour this test exists to check.
     monkeypatch.setattr(deps, "_resolve_current_user",
-                        lambda authorization, x_api_key: SimpleNamespace(user_id="u-42"))
+                        lambda authorization, x_api_key: SimpleNamespace(
+                            user_id="u-42", auth_kind="cognito", key_not_after=None
+                        ))
     app = FastAPI()
 
     if is_async:
