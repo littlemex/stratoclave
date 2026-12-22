@@ -21,6 +21,7 @@ pub mod codex_home;      // CODEX_HOME placement: durable state vs --ephemeral-c
 pub mod config;
 pub mod ephemeral_key;   // Scope-parameterized ephemeral sk-stratoclave-* mint/revoke.
 pub mod limits;          // Money-ceiling raises: request, decide, revoke.
+pub mod opencode_cmd;    // OPENCODE_CONFIG_CONTENT-based wrapper for sst/opencode.
 pub mod sc_headers;      // Validation + carrier for x-sc-* attribution/pin headers.
 pub mod sso;
 pub mod team_lead;

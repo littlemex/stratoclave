@@ -634,6 +634,13 @@ stratoclave claude -- "Summarize this repository in one sentence"
 # `--model` is optional: omitting it uses the deployment's advertised default.
 stratoclave codex -- "Summarize this repository in one sentence"
 
+# Run opencode (sst/opencode) through Stratoclave (opencode must be installed
+# separately, e.g. `npm i -g opencode-ai`). Mints a key scoped to BOTH
+# messages:send and responses:send, because opencode can switch between a
+# Claude and an OpenAI model in the same session; the generated config is
+# injected via OPENCODE_CONFIG_CONTENT and never touches opencode.json.
+stratoclave opencode -- run "Summarize this repository in one sentence"
+
 # Open the web console in a pre-authenticated tab
 stratoclave ui open
 ```
@@ -914,6 +921,7 @@ AWS-native gateway that trades breadth for depth of per-tenant control.
 | Crash-safe budget accounting | **The reservations, yes; the charge, no** — a killed request's reservations self-heal via an *inline lazy* sweep on the reserve path (no separate reaper): the pool amount, and the per-user token and per-model quota counters, whose amounts and subjects the hold freezes at reserve time so the reclaim can reverse all three in the transaction that restores the pool. What can still leave the ledger is the spend the provider billed (see [CONTRACTS.md](./docs/design/CONTRACTS.md) C3.2b, C3.2c and C3.5). Not instant: reclaim happens on the next reserve (≥ a 1800s TTL floor before a hold is sweep-eligible), so an idle tenant with no further traffic reclaims late, and a burst of crashes drains a few holds per reserve. **The reclaim records `actual = 0`, which asserts the provider charged nothing — and that assertion is measurably false for a request that died after its bytes left.** Measured on real Bedrock: a Converse call abandoned at a 2 s client read timeout was billed 1,493 output tokens while its caller received nothing. The reclaim therefore returns budget the account may have spent. Every reclaim now records whether the hold backed a provider call, so the size of that exposure is derivable from the ledger; holding it instead of returning it is not yet built | Durable via its Postgres/Redis (more ops, but a real datastore) | N/A (no server-side reservation) |
 | Resilience / routing | **Streaming:** retry + cross-region failover, first-event commit, staged breaker, and per-model fallback driven by the *same atomic budget reservation* (LiteLLM has budget-aware routing too; the distinctive part is the cascade being inside the pre-flight reserve). **Non-streaming: single-region, no failover** | Retries, fallbacks, latency/usage load-balancing, cooldowns — on **all** paths, across deployments *and* providers; battle-tested | None (client calls Bedrock; Bedrock CRIS only) |
 | OpenAI codex on Bedrock | **Yes** — `stratoclave codex`, under the *same* budget/quota transaction (`responses:send` scope) | Via generic OpenAI routing (not budget-integrated the same way) | **No** |
+| opencode (sst/opencode) | **Yes** — `stratoclave opencode`; a session can switch between Claude and OpenAI models, both under the budget/quota transaction (key scoped to `messages:send` + `responses:send`) | Via generic provider config (not budget-integrated the same way) | **No** |
 | Per-request attribution / model pin | **Yes** — `x-sc-group-id` / `x-sc-workflow-run-id` correlation + hard `x-sc-model-pin`, on wrappers *and* pipe/chat; surfaced in usage as requested-vs-effective model | Tags/metadata + routing model choice | No (no request-time hook) |
 | Model / capability policy | App-layer allowlist + per-tenant/user fallback chains (+ effort/tool caps on roadmap) | Per-key model list | IAM model-ARN allow/deny only |
 | Identity (OSS, no paywall) | Cognito email/password + **Vouch-by-STS** (aws sso / saml2aws / IAM user): your existing AWS SSO / IdP federation authenticates the user, in the **OSS** build — AWS *identity attestation*, not a SAML assertion terminated by Stratoclave, but it does satisfy "only IdP-authenticated users may call". Plus `sk-stratoclave-*` keys | **SAML/OIDC SSO is Enterprise (paid)** — the OSS proxy has no SSO, only API keys | **Native OIDC/SAML federation**, free (this is the broker's core job) |
@@ -1037,6 +1045,7 @@ ledger — a saving without a ledger behind it is a billing dispute waiting to h
 | [`docs/ADMIN_GUIDE.md`](./docs/ADMIN_GUIDE.md)                  | Tenant / user / credit / trusted-account management.         |
 | [`docs/CLI_GUIDE.md`](./docs/CLI_GUIDE.md)                      | `stratoclave` subcommand reference.                          |
 | [`docs/CODEX_GUIDE.md`](./docs/CODEX_GUIDE.md)                  | OpenAI codex CLI setup via `stratoclave codex` and Path B (long-lived key). |
+| [`docs/OPENCODE_GUIDE.md`](./docs/OPENCODE_GUIDE.md)            | opencode (sst/opencode) setup via `stratoclave opencode`.    |
 | [`docs/COWORK_INTEGRATION.md`](./docs/COWORK_INTEGRATION.md)    | Claude Desktop Cowork (Gateway mode) setup.                  |
 
 ### Design notes — the normative source for a behaviour

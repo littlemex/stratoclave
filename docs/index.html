@@ -420,7 +420,7 @@ footer a{color:var(--ink2)}
       <div class="rv">
         <div class="eyebrow" data-t="hero.eyebrow">Open source. Runs in your own AWS account.</div>
         <h1 data-t="hero.h">The budget gateway for <span class="hl">Amazon Bedrock</span>.</h1>
-        <p class="lede" data-t="hero.lede">One URL gives every team Bedrock through Claude Code, codex or the SDKs they already use. Set a monthly dollar pool per tenant, token quotas per user and dollar quotas per model; a request that doesn't fit is refused before the model is called. See spend by team, member and task, backed by an append-only ledger you can recompute.</p>
+        <p class="lede" data-t="hero.lede">One URL gives every team Bedrock through Claude Code, codex, opencode or the SDKs they already use. Set a monthly dollar pool per tenant, token quotas per user and dollar quotas per model; a request that doesn't fit is refused before the model is called. See spend by team, member and task, backed by an append-only ledger you can recompute.</p>
         <div class="cta">
           <a class="btn primary" href="#start" data-t="hero.cta1">Get started</a>
           <a class="btn ghost" href="https://github.com/littlemex/stratoclave" data-t="hero.cta2">View on GitHub</a>
@@ -451,13 +451,13 @@ footer a{color:var(--ink2)}
     <div class="sec-head rv">
       <div class="eyebrow" data-t="ob.eyebrow">Onboarding</div>
       <h2 data-t="ob.h">Hand out one URL. Your team is in.</h2>
-      <p class="lede" data-t="ob.lede">The API and the web console share one CloudFront URL. Users paste it into the CLI, which fetches the rest of its configuration and signs them in with the AWS login they already have. Claude Code, codex and the SDKs work unchanged.</p>
+      <p class="lede" data-t="ob.lede">The API and the web console share one CloudFront URL. Users paste it into the CLI, which fetches the rest of its configuration and signs them in with the AWS login they already have. Claude Code, codex, opencode and the SDKs work unchanged.</p>
     </div>
 
     <ol class="steps rv">
       <li><span class="num">1</span><div><h3 data-t="ob.s1">Deploy once</h3><p data-t="ob.s1p">The administrator runs one script. It prints a CloudFront URL that serves both the gateway and the console.</p></div></li>
       <li><span class="num">2</span><div><h3 data-t="ob.s2">Paste the URL</h3><p data-t="ob.s2p">The installer builds the CLI and reads <code>/.well-known/stratoclave-config</code> from that URL. Nobody copies a Cognito pool ID or client ID.</p></div></li>
-      <li><span class="num">3</span><div><h3 data-t="ob.s3">Sign in, start working</h3><p data-t="ob.s3p">Sign in with AWS SSO, saml2aws or a password, then run Claude Code or codex through the gateway with a short-lived key.</p></div></li>
+      <li><span class="num">3</span><div><h3 data-t="ob.s3">Sign in, start working</h3><p data-t="ob.s3p">Sign in with AWS SSO, saml2aws or a password, then run Claude Code, codex or opencode through the gateway with a short-lived key.</p></div></li>
     </ol>
 
     <div class="grid2" style="margin-top:28px;align-items:start">
@@ -467,7 +467,7 @@ footer a{color:var(--ink2)}
 curl -fsSL https://raw.githubusercontent.com/littlemex/stratoclave/main/scripts/install-cli.sh | bash
 sclv auth sso --profile your-aws-profile
 sclv claude -- "Summarize this repository"</pre></div>
-        <p class="muted" style="font-size:14px;margin-top:10px" data-t="ob.note">The installer adds <code>stratoclave</code> and its short alias <code>sclv</code> to your PATH. Claude Code and codex are installed separately.</p>
+        <p class="muted" style="font-size:14px;margin-top:10px" data-t="ob.note">The installer adds <code>stratoclave</code> and its short alias <code>sclv</code> to your PATH. Claude Code, codex and opencode are installed separately.</p>
       </div>
       <div class="rv">
         <details class="more" style="margin-top:0;border-top:0"><summary data-t="ob.other">Other tools and the three endpoints</summary><div class="body">
@@ -1039,8 +1039,8 @@ STRATOCLAVE_PRIVATE_ALLOWED_PRINCIPALS=arn:aws:iam::123456789012:root</pre></div
   <div class="wrap">
     <div class="sec-head rv">
       <div class="eyebrow" data-t="ag.eyebrow">For agents too</div>
-      <h2 data-t="ag.h">Claude Code and codex each run through their own key, not yours.</h2>
-      <p class="lede" data-t="ag.lede"><code>stratoclave claude</code> and <code>stratoclave codex</code> launch the tool as a subprocess with a key minted for that one process: limited to one scope, timed out automatically, and revoked on exit. The key has no budget of its own: it spends against the same tenant pool, user quota and model quota as any other call from the person who launched it.</p>
+      <h2 data-t="ag.h">Claude Code, codex and opencode each run through their own key, not yours.</h2>
+      <p class="lede" data-t="ag.lede"><code>stratoclave claude</code> and <code>stratoclave codex</code> launch the tool as a subprocess with a key minted for that one process: limited to one scope, timed out automatically, and revoked on exit. <code>stratoclave opencode</code> does the same, but its key carries both scopes, because one opencode session can switch between an Anthropic and an OpenAI model. None of these keys has a budget of its own: they spend against the same tenant pool, user quota and model quota as any other call from the person who launched it.</p>
     </div>
 
     <div class="tagflow logflow rv">
@@ -1462,7 +1462,7 @@ Object.assign(window.__JA, {
 'ob.s1': '1 回デプロイする', 'ob.s1p': '管理者がスクリプトを 1 本実行すると、ゲートウェイとコンソールの両方を配信する CloudFront の URL が表示されます。',
 'ob.s2': 'URL を貼る', 'ob.s2p': 'インストーラが CLI を用意し、その URL の <code>/.well-known/stratoclave-config</code> から設定を読み込みます。Cognito のプール ID やクライアント ID を写す人はいません。',
 'ob.s3': 'サインインして使う', 'ob.s3p': 'AWS SSO、saml2aws、パスワードのどれかでサインインし、短時間だけ有効なキーで Claude Code や codex をゲートウェイ経由で動かします。',
-'ob.note': 'インストーラは <code>stratoclave</code> と短い別名 <code>sclv</code> を PATH に入れます。Claude Code と codex は別にインストールしてください。',
+'ob.note': 'インストーラは <code>stratoclave</code> と短い別名 <code>sclv</code> を PATH に入れます。Claude Code、codex、opencode は別にインストールしてください。',
 'tools.tablist': 'ツールごとの設定例',
 'tools.n1': 'アプリのコードは変えません。キーは CLI か Web コンソールで発行します。',
 'tools.n2': 'Chat Completions を使うときは、接続先を <code>https://your-deployment.cloudfront.net/v1</code> にします。',
@@ -1544,7 +1544,7 @@ Object.assign(window.__JA, {
 'nav.console': 'コンソール', 'nav.why': '保証',
 'hero.eyebrow': 'オープンソースの予算ゲートウェイ。自社の AWS アカウントで動く',
 'hero.h': 'Amazon Bedrock を、<br><span class="hl">予算つきで全チームへ</span>。',
-'hero.lede': 'URL を 1 つ配れば、どのチームも Claude Code や codex、SDK からそのまま Bedrock を使えます。テナントの月次予算、ユーザーのトークン枠、モデルごとのドル枠を決めておけば、収まらない呼び出しはモデルに届く前に止まります。誰がどの作業にいくら使ったかも、あとから検算できる形で残ります。',
+'hero.lede': 'URL を 1 つ配れば、どのチームも Claude Code や codex、opencode、SDK からそのまま Bedrock を使えます。テナントの月次予算、ユーザーのトークン枠、モデルごとのドル枠を決めておけば、収まらない呼び出しはモデルに届く前に止まります。誰がどの作業にいくら使ったかも、あとから検算できる形で残ります。',
 'hero.cta1': 'はじめる',
 'hero.shot': 'Stratoclave のコンソール。テナントの月次ドル予算について、上限、確保中、精算済み、残りを表示している。',
 'p1.k': '配る', 'p1.h': 'URL 1 つで全チームへ', 'p1.p': 'CLI はデプロイ先の URL から自分で設定を取り込み、普段の AWS ログインでサインインします。',
@@ -1556,10 +1556,10 @@ Object.assign(window.__JA, {
 'st3n': '130 件', 'st3': 'Z3 とプロパティ検査で予算ロジックを検証。約 10 秒で再実行',
 'st4n': '0', 'st4': '追加で運用する Postgres、Redis、SaaS 管理基盤',
 'ob.h': '配るのは URL 1 つだけ。',
-'ob.lede': 'API も Web コンソールも、同じ CloudFront の URL で提供します。利用者がすることは、その URL を CLI に渡すことだけです。設定は CLI が自動で取得し、サインインは普段の AWS ログインのまま。Claude Code も codex も SDK も、そのまま動きます。',
+'ob.lede': 'API も Web コンソールも、同じ CloudFront の URL で提供します。利用者がすることは、その URL を CLI に渡すことだけです。設定は CLI が自動で取得し、サインインは普段の AWS ログインのまま。Claude Code も codex も opencode も SDK も、そのまま動きます。',
 'ob.s1': 'デプロイは 1 回',
 'ob.s2p': 'インストーラが CLI を用意し、その URL の <code>/.well-known/stratoclave-config</code> から設定を読み込みます。Cognito のプール ID やクライアント ID を手で写す必要はありません。',
-'ob.s3p': 'AWS SSO、saml2aws、パスワードのいずれかでサインインし、有効期限の短いキーで Claude Code や codex をゲートウェイ経由で動かします。',
+'ob.s3p': 'AWS SSO、saml2aws、パスワードのいずれかでサインインし、有効期限の短いキーで Claude Code や codex、opencode をゲートウェイ経由で動かします。',
 'ob.other': 'ほかのツールと 3 つのエンドポイント',
 'vs.h': '普段の AWS ログインで、そのままサインイン',
 'vs.p1': 'CLI が手元で STS へのリクエストに署名し、その署名済みリクエストを送ります。ゲートウェイはそれを手を加えずに AWS STS へ転送し、STS が返す Arn、UserId、Account だけを信用します。AWS の認証情報が手元の端末から出ることはありません。ゲートウェイは IdP のリフレッシュトークンを持たないため、万一侵害されても IAM Identity Center や SAML IdP には到達できません。',
@@ -1679,8 +1679,8 @@ Object.assign(window.__JA, {
 Object.assign(window.__JA, {
   'nav.agents': 'エージェント',
   'ag.eyebrow': 'エージェントにも',
-  'ag.h': 'Claude Code も codex も、あなたの鍵ではなく自分の鍵で動く。',
-  'ag.lede': '<code>stratoclave claude</code> と <code>stratoclave codex</code> は、起動するサブプロセス 1 つのために鍵を発行してからツールを起動します。できることは 1 つの権限だけに絞られ、時間が来れば自動で切れ、終了すれば失効します。この鍵自体には予算はありません。支出は、起動した本人の他の呼び出しと同じ、テナントのプール、利用者の枠、モデルの枠から引かれます。',
+  'ag.h': 'Claude Code も codex も opencode も、あなたの鍵ではなく自分の鍵で動く。',
+  'ag.lede': '<code>stratoclave claude</code> と <code>stratoclave codex</code> は、起動するサブプロセス 1 つのために鍵を発行してからツールを起動します。できることは 1 つの権限だけに絞られ、時間が来れば自動で切れ、終了すれば失効します。<code>stratoclave opencode</code> も同じ仕組みですが、1 つのセッションで Anthropic と OpenAI のモデルを切り替えられるため、鍵には両方の権限を持たせています。どの鍵にも予算はありません。支出は、起動した本人の他の呼び出しと同じ、テナントのプール、利用者の枠、モデルの枠から引かれます。',
   'ag.s1': 'サブプロセス 1 つに鍵 1 つ',
   'ag.s1p': 'ラッパーは起動前に、<code>messages:send</code> (codex なら <code>responses:send</code>) だけに絞った使い捨ての <code>sk-stratoclave-*</code> 鍵を、有効期限 30 分で発行します (使い捨て鍵の上限は 60 分)。これを <code>ANTHROPIC_API_KEY</code> または <code>STRATOCLAVE_OPENAI_KEY</code> としてサブプロセスに渡し、終了時に失効させます。',
   'ag.s2': '同じ 3 つの予算',

@@ -5,6 +5,7 @@
 //!   ├── auth      { login | logout | whoami }
 //!   ├── claude    [--model X] -- [claude-args]
 //!   ├── codex     [--model X] -- [codex-args]
+//!   ├── opencode  [--model X] -- [opencode-args]
 //!   ├── usage     show [--since-days N] [--limit M]
 //!   ├── limit-raise { request | list | withdraw }
 //!   ├── admin
@@ -84,6 +85,37 @@ enum Commands {
         #[arg(long)]
         task_tag: Option<String>,
         /// Extra args passed to claude
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Launch opencode (sst/opencode) via Stratoclave proxy
+    Opencode {
+        /// Override the starting model (`provider/model` is resolved
+        /// automatically; pass just the model id, e.g. "openai.gpt-6.2-sol"
+        /// or "us.anthropic.claude-opus-5-6-v1:0").
+        #[arg(long)]
+        model: Option<String>,
+        /// Attribution group id (x-sc-group-id header), [A-Za-z0-9._:-]{1,64}.
+        /// Must appear BEFORE any args destined for opencode itself.
+        #[arg(long)]
+        group_id: Option<String>,
+        /// Workflow run id (x-sc-workflow-run-id header), [A-Za-z0-9._:-]{1,64}.
+        /// If absent the backend generates a wr_* id. Must appear before child args.
+        #[arg(long)]
+        workflow_run_id: Option<String>,
+        /// VSR hard model pin (x-sc-model-pin header), [A-Za-z0-9._:/-]{1,128}.
+        /// Pins every request to exactly this model — no cascade. Before child args.
+        #[arg(long)]
+        model_pin: Option<String>,
+        /// Label this work for later billing aggregation (x-sc-task-tag header),
+        /// [A-Za-z0-9._:-]{1,64}. Falls back to $STRATOCLAVE_TASK_TAG; setting both
+        /// to different values is an error. NOT a secret and NOT for personal data:
+        /// the value reaches the child process, every tool it spawns, and everyone
+        /// who can read this tenant's billing records. `UNLABELLED` is reserved and
+        /// is dropped. Before child args.
+        #[arg(long)]
+        task_tag: Option<String>,
+        /// Extra args passed to opencode
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -797,6 +829,14 @@ async fn main() -> ExitCode {
             task_tag,
             args,
         }) => dispatch_claude(model, group_id, workflow_run_id, model_pin, task_tag, args).await,
+        Some(Commands::Opencode {
+            model,
+            group_id,
+            workflow_run_id,
+            model_pin,
+            task_tag,
+            args,
+        }) => dispatch_opencode(model, group_id, workflow_run_id, model_pin, task_tag, args).await,
         Some(Commands::Codex {
             model,
             group_id,
@@ -892,6 +932,38 @@ async fn dispatch_claude(
         }
     };
     match mvp::claude_cmd::run(&args, model.as_deref(), &headers).await {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("[ERROR] {e:#}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+async fn dispatch_opencode(
+    model: Option<String>,
+    group_id: Option<String>,
+    workflow_run_id: Option<String>,
+    model_pin: Option<String>,
+    task_tag: Option<String>,
+    args: Vec<String>,
+) -> ExitCode {
+    // Validate the x-sc-* header flags BEFORE run() loads config or mints an
+    // ephemeral key, so a malformed value costs zero network calls. Exit code 2
+    // marks a usage/validation error, matching clap's own convention.
+    let headers = match mvp::sc_headers::ScHeaders::for_wrapper(
+        group_id,
+        workflow_run_id,
+        model_pin,
+        task_tag,
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("[ERROR] {e:#}");
+            return ExitCode::from(2);
+        }
+    };
+    match mvp::opencode_cmd::run(&args, model.as_deref(), &headers).await {
         Ok(code) => code,
         Err(e) => {
             eprintln!("[ERROR] {e:#}");
