@@ -919,11 +919,17 @@ multi-minute SSE stream through to the backend unmodified.
 ### Migrating to `apigw`
 
 A fresh deployment may set `STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw` directly —
-there is no public ALB to migrate away from.
+there is no public ALB to migrate away from. A deployment already sitting
+at the `vpc` terminal state is in the same position: `vpc` is also the
+silent default for an unset `STRATOCLAVE_CLOUDFRONT_ORIGIN`, so most
+deployments reach it long before anyone has a reason to read this section,
+and from there `apigw` is likewise a direct, one-deploy change — no
+migration step of its own.
 
-An **existing** deployment must first reach the `vpc` terminal state (the
+Only a deployment that is still at `public`, or partway through the
 four-step `vpc-expand` -> `vpc-switch` -> `vpc-contract` -> `vpc` dance
-above) before deploying `apigw`. `apigw` never touches the ALB at all — the
+above, has to finish reaching `vpc` first before deploying `apigw`.
+`apigw` never touches the ALB at all — the
 cross-stack-export deadlock that dance exists to avoid (`AlbStack` trying to
 delete the public ALB's exports in the same deploy where `FrontendStack`/
 `EcsStack` stop importing them) applies just the same to a direct jump from
