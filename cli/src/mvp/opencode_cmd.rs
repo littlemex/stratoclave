@@ -1733,4 +1733,91 @@ mod tests {
                 .is_empty());
         }
     }
+
+    // --- `run()` actually bails on an expired session BEFORE any network
+    // call (round-1 review: "the Rust tests cover the predicate, not the
+    // claimed behavior; nothing proves `run` bails before making a catalog
+    // request"). The `tokens.rs` unit tests above pin `is_expired`'s own
+    // logic; this drives `run()` itself with an expired token on disk and a
+    // `wiremock` server with ZERO mocks mounted as `STRATOCLAVE_API_ENDPOINT`
+    // -- any request at all, catalog fetch or key mint, would be visible in
+    // `received_requests()`.
+    mod expired_session_short_circuit {
+        use super::*;
+        use wiremock::MockServer;
+
+        struct EnvRestore {
+            home: Option<std::ffi::OsString>,
+            endpoint: Option<std::ffi::OsString>,
+        }
+
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                match self.home.take() {
+                    Some(v) => std::env::set_var("HOME", v),
+                    None => std::env::remove_var("HOME"),
+                }
+                match self.endpoint.take() {
+                    Some(v) => std::env::set_var("STRATOCLAVE_API_ENDPOINT", v),
+                    None => std::env::remove_var("STRATOCLAVE_API_ENDPOINT"),
+                }
+            }
+        }
+
+        // A plain (sync) `#[test]`, not `#[tokio::test]`: the crate-wide
+        // `env_lock()` is a `std::sync::Mutex`, and holding its guard across
+        // an `.await` inside an async fn is denied by
+        // `clippy::await_holding_lock` (for good reason -- it can stall the
+        // whole runtime thread). Driving our own single-threaded `Runtime`
+        // from synchronous code keeps the ENTIRE body, async parts included,
+        // inside one unbroken critical section with no `.await` point ever
+        // visible to that lint, which is also the correctness property we
+        // actually want: no other test may mutate `HOME` or
+        // `STRATOCLAVE_API_ENDPOINT` while this one is using them.
+        #[test]
+        fn run_bails_on_an_expired_session_before_any_network_call() {
+            let _lock = crate::test_env::env_lock();
+            let tmp = tempfile::TempDir::new().unwrap();
+            let _restore = EnvRestore {
+                home: std::env::var_os("HOME"),
+                endpoint: std::env::var_os("STRATOCLAVE_API_ENDPOINT"),
+            };
+            std::env::set_var("HOME", tmp.path());
+
+            // An already-expired token, persisted the same way the real CLI
+            // writes one (`stratoclave auth login`/`sso`).
+            super::super::super::tokens::save(&super::super::super::tokens::MvpTokens {
+                access_token: "expired-access-token".to_string(),
+                id_token: None,
+                refresh_token: None,
+                expires_at: 1, // epoch second 1: always in the past
+                email: "u@example.com".to_string(),
+            })
+            .unwrap();
+
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async {
+                let server = MockServer::start().await; // zero mocks mounted on purpose
+                std::env::set_var("STRATOCLAVE_API_ENDPOINT", server.uri());
+
+                let headers = ScHeaders::validated(None, None, None, None).unwrap();
+                let result = run(&[], None, &headers).await;
+
+                let err = result.expect_err("an expired session must bail, not proceed to launch");
+                assert!(
+                    err.to_string().contains("no longer valid"),
+                    "error should say the session is invalid, not something unrelated: {err:#}"
+                );
+                assert!(
+                    server
+                        .received_requests()
+                        .await
+                        .expect("mock server tracks requests")
+                        .is_empty(),
+                    "an expired session must fail before the catalog fetch or the key mint, \
+                     not merely before launching opencode"
+                );
+            });
+        }
+    }
 }

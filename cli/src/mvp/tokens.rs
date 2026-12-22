@@ -17,23 +17,52 @@ pub struct MvpTokens {
     pub email: String,
 }
 
+/// Buffer subtracted from `expires_at`: a token that is technically still
+/// valid for a few more seconds does not survive the round trip to the
+/// catalog/key-mint calls that follow this check, so it is treated as already
+/// expired. Matches `auth::token::is_token_valid`'s buffer for the legacy
+/// `SavedTokens` path.
+const EXPIRY_BUFFER_SECS: u64 = 60;
+
 impl MvpTokens {
-    /// Whether `access_token` is expired (or expires within 60s), checked
-    /// LOCALLY against the clock on disk — no network round trip.
+    /// Whether `access_token` is expired (or expires within
+    /// `EXPIRY_BUFFER_SECS`), checked LOCALLY against the clock on disk — no
+    /// network round trip.
     ///
     /// Added so a caller that is about to make several network calls under
     /// this token (`stratoclave opencode`'s model-catalog listing fetches,
     /// one per provider, each a separate chance to fail) can fail once,
     /// before any of them, instead of once PER call: every one of those
     /// calls would otherwise return the SAME 401 for the SAME reason, each
-    /// logged as its own warning. Mirrors `auth::token::is_token_valid`'s
-    /// 60-second buffer for the legacy `SavedTokens` path.
+    /// logged as its own warning.
     pub fn is_expired(&self) -> bool {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
+            // A clock that reads before the Unix epoch cannot happen on real
+            // hardware, but if it ever did, failing CLOSED (treat the token
+            // as expired) is the safe default -- `u64::MAX` below.
             .unwrap_or(u64::MAX);
-        self.expires_at <= now + 60
+        self.is_expired_at(now)
+    }
+
+    /// The deterministic core of `is_expired`, taking `now` as a parameter so
+    /// tests can pin exact boundaries instead of racing the real clock (a
+    /// test that computes `now` once and `is_expired` recomputes it a moment
+    /// later can disagree by a second at the buffer's exact edge).
+    ///
+    /// `saturating_add`, not `+`: when `is_expired` falls back to
+    /// `now = u64::MAX` after a clock read failure, `u64::MAX + 60` would
+    /// overflow -- panicking in a debug build, and in a release build
+    /// (overflow checks off) silently wrapping to 59, which `expires_at`
+    /// would almost never be at or below. That turns the intended fail-CLOSED
+    /// behavior (treat an unreadable clock as expired) into fail-OPEN
+    /// (treat nearly every token as still valid) through nothing but
+    /// unsigned wraparound. `saturating_add` keeps the sum pinned at
+    /// `u64::MAX`, so `expires_at <= u64::MAX` is true for any real
+    /// timestamp and the fail-closed intent holds.
+    fn is_expired_at(&self, now: u64) -> bool {
+        self.expires_at <= now.saturating_add(EXPIRY_BUFFER_SECS)
     }
 }
 
@@ -181,34 +210,69 @@ mod tests {
     // key-mint failure. `is_expired` makes this a local, zero-network check a
     // caller can run first and fail once on, instead of once per call that
     // would have hit the same wall for the same reason.
+    //
+    // These pin `is_expired_at` with a fixed `now`, not `is_expired` against
+    // the real clock: a test that computes `now_secs()` once and `is_expired`
+    // recomputes it a moment later can disagree by a second at the buffer's
+    // exact edge (`EXPIRY_BUFFER_SECS`), which is exactly the boundary two of
+    // these tests exist to pin.
     #[test]
     fn is_expired_true_for_a_timestamp_already_in_the_past() {
         let mut t = sample();
-        t.expires_at = now_secs().saturating_sub(3600);
-        assert!(t.is_expired());
+        t.expires_at = 1_000;
+        assert!(t.is_expired_at(1_000_000));
     }
 
     #[test]
     fn is_expired_false_for_a_timestamp_well_in_the_future() {
         let mut t = sample();
-        t.expires_at = now_secs() + 3600;
-        assert!(!t.is_expired());
+        t.expires_at = 1_000_000 + 3_600;
+        assert!(!t.is_expired_at(1_000_000));
     }
 
     #[test]
-    fn is_expired_true_within_the_sixty_second_buffer() {
-        // Matches `auth::token::is_token_valid`'s buffer: a token that is
-        // technically still valid for a few more seconds is treated as
-        // expired, because it would not survive the round trip to Bedrock.
+    fn is_expired_true_at_exactly_the_buffer_edge() {
         let mut t = sample();
-        t.expires_at = now_secs() + 30;
+        t.expires_at = 1_000_000 + EXPIRY_BUFFER_SECS;
+        assert!(
+            t.is_expired_at(1_000_000),
+            "exactly at the buffer counts as expired"
+        );
+    }
+
+    #[test]
+    fn is_expired_false_one_second_past_the_buffer_edge() {
+        let mut t = sample();
+        t.expires_at = 1_000_000 + EXPIRY_BUFFER_SECS + 1;
+        assert!(!t.is_expired_at(1_000_000));
+    }
+
+    // Regression (round-1 review): `now.saturating_add(EXPIRY_BUFFER_SECS)`,
+    // not `now + EXPIRY_BUFFER_SECS`. `is_expired`'s fallback of
+    // `now = u64::MAX` on an unreadable clock is meant to fail CLOSED (treat
+    // the token as expired); plain `+` would overflow there -- panicking in
+    // debug, and in release (checks off) wrapping to `EXPIRY_BUFFER_SECS - 1`,
+    // which flips the intent to fail OPEN (nearly every `expires_at` would
+    // then read as still valid).
+    #[test]
+    fn is_expired_at_u64_max_does_not_overflow_and_stays_fail_closed() {
+        let mut t = sample();
+        t.expires_at = now_secs() + 3_600; // an ordinary, far-future token
+        assert!(
+            t.is_expired_at(u64::MAX),
+            "an unreadable clock must still read as expired, not panic or wrap to 'valid'"
+        );
+    }
+
+    // `is_expired` itself, against the real clock, once -- the deterministic
+    // tests above cover the boundary; this covers that `is_expired` actually
+    // calls through to `is_expired_at` with a real `now`.
+    #[test]
+    fn is_expired_against_the_real_clock() {
+        let mut t = sample();
+        t.expires_at = now_secs().saturating_sub(3_600);
         assert!(t.is_expired());
-    }
-
-    #[test]
-    fn is_expired_false_just_outside_the_buffer() {
-        let mut t = sample();
-        t.expires_at = now_secs() + 61;
+        t.expires_at = now_secs() + 3_600;
         assert!(!t.is_expired());
     }
 }
