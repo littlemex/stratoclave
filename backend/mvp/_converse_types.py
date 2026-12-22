@@ -300,7 +300,8 @@ _GATEWAY_NEEDS_INFERENCE_PROFILE_MARKER = (
 )
 
 # What the CALLER sees for either gateway-caused shape above. Bedrock's own
-# text is informative for an operator (it is logged verbatim below) but
+# text is informative for an operator (its already-sanitized form is
+# logged below -- see sanitize_exception_message() at the call site) but
 # actively misleading for a caller: it literally says "retry ... with the ID
 # or ARN of an inference profile," which the caller cannot act on (it does
 # not control this gateway's internal model routing), and it would leak the
@@ -358,8 +359,8 @@ def bedrock_client_error_status_and_message(
     gateway sending Bedrock a `modelId` string its own registry got wrong, so
     they route to the same `502` every other upstream/transport failure
     does (see `_is_gateway_caused_validation_failure`), not `400`. Bedrock's
-    own message for these two is logged verbatim for an operator (it names
-    the internal `modelId` this gateway sent and tells the reader to retry
+    own message for these two is logged, in its already-sanitized form, for
+    an operator (it names the internal `modelId` this gateway sent and tells the reader to retry
     with an inference profile — actionable for whoever owns the catalog, not
     for the caller), while the caller gets a generic, non-leaking message
     instead (`_GATEWAY_CONFIGURATION_ERROR_MESSAGE`).
