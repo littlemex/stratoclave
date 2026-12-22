@@ -1017,6 +1017,19 @@ therefore required under `block-ingress` as well, not only under
 `block-bidirectional` — `iac/scripts/deploy-all.sh`'s VPC BPA pre-flight
 refuses a deploy that leaves it at `public` under either mode.
 
+The same real-machine pass also found `isolated` egress breaking every
+Cognito Admin API call the backend makes — bootstrap's own `AdminCreateUser`
+included — the moment they went through the `cognito-idp` interface VPC
+endpoint this mode adds, with `InvalidParameterException: PrivateLink
+access is disabled for the user pool that has ManagedLogin configured`.
+That is a Cognito-side restriction on the newer "Managed Login" Hosted UI
+branding, unrelated to this stack's own security-group or endpoint-policy
+choices, so `lib/cognito-stack.ts` pins the Hosted UI domain to
+`ManagedLoginVersion.CLASSIC_HOSTED_UI` explicitly rather than leaving it
+to whatever branding AWS defaults a brand-new domain to. An existing
+deployment whose domain already has Managed Login enabled needs the same
+change applied and redeployed before turning `isolated` egress on.
+
 ### Verifying a deployment
 
 ```bash

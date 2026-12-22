@@ -86,6 +86,22 @@ export class CognitoStack extends cdk.Stack {
 
     this.userPoolDomain = this.userPool.addDomain('Domain', {
       cognitoDomain: { domainPrefix: this.domainPrefix },
+      // Confirmed on real hardware (a `scbpav1` disposable deploy, 2026-12-22,
+      // ecsEgressMode: 'isolated'): a domain left to whatever branding AWS
+      // currently defaults a brand-new Cognito domain to fails every Admin
+      // API call (AdminCreateUser, and — because the backend's own login
+      // path also calls AdminInitiateAuth — every login too) the moment it
+      // goes through the `cognito-idp` interface VPC endpoint this stack's
+      // isolated-egress mode routes it through, with:
+      //   InvalidParameterException: PrivateLink access is disabled for
+      //   the user pool that has ManagedLogin configured.
+      // That is a hard Cognito-side restriction on "ManagedLogin" (the
+      // newer Hosted UI branding) domains, not something this stack or CDK
+      // can admit past via a security-group or endpoint-policy change.
+      // `CLASSIC_HOSTED_UI` is the one branding mode PrivateLink actually
+      // serves, so it is pinned here explicitly rather than left to
+      // whatever a future AWS-side default turns out to be.
+      managedLoginVersion: cognito.ManagedLoginVersion.CLASSIC_HOSTED_UI,
     });
 
     const callbackUrls: string[] = [
