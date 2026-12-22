@@ -322,6 +322,42 @@ stated in [`docs/design/CONTRACTS.md`](design/CONTRACTS.md) under C5.1.
 
 ---
 
+## Upgrade step: re-run discovery after a rate-card parser fix
+
+`mvp.discovery.reconcile`'s rate-card parser (`_build_card`, in
+`backend/mvp/discovery/reconcile.py`) can gain support for a pricing dimension it
+previously could not parse — #358 added several such dimensions. That parser only
+runs inside a reconciliation PASS, and a pass's `price_dimensions_unknown` blocker
+is stored on the discovery record as of whenever that pass ran, not recomputed on
+every read: a record last reconciled by OLDER code keeps its stale blocker even
+after the newer parser is deployed, and `admin_entitlements.py`'s grant gate
+(`_check_blockers`) refuses to grant an entitlement for any model family/scope
+whose record still carries one — even though the same model's probe, which
+re-derives its price independently at invocation time, already passes.
+
+Run a fresh pass with `--apply` once per upgrade that touches rate-card parsing,
+the same way as the idempotency-records backfill above:
+
+```bash
+cd backend
+python3 -m venv .venv && source .venv/bin/activate   # or reuse the venv from
+pip install -r requirements.txt                       # "Local development" below
+AWS_REGION=us-east-1 python3 -m mvp.discovery.reconcile --apply
+```
+
+This re-derives every discovered profile's blockers from the code that is now
+deployed and overwrites the stored record for each — safe to re-run, since each
+pass replaces a record rather than appending to it. Add `--strict --json` for a
+non-zero exit code and a machine-readable report instead of the human-readable
+one above, when scripting a check that should fail loudly on a real (not stale)
+blocker.
+
+Until this has run, a model family/scope whose blocker predates the fix stays
+refused for entitlement grants even though it already probes clean — this is a
+stale record, not a new defect, and is not fixed by activating the model again.
+
+---
+
 ## Regional constraints
 
 Stratoclave deploys to an operator-chosen **body region** `R`. Only one piece is
