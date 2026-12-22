@@ -109,13 +109,21 @@ def _existing_trusted_sso_identity(email: str, principal_id: str, account_id: st
 
 def test_a_real_sso_exchange_for_an_existing_user_calls_admin_initiate_auth_on_the_machine_client_only(
     monkeypatch,
+    dynamodb_mock,
 ):
     """End-to-end through the real route (not just `_require_env` in
     isolation): drives an EXISTING sso user all the way to the Cognito
     `AdminInitiateAuth` call and asserts that call's `ClientId` is the
     machine client, never the human one -- `COGNITO_CLIENT_ID` is left
     unset on purpose, so the test would fail loudly (`... is not
-    configured`) if the route ever fell back to it."""
+    configured`) if the route ever fell back to it.
+
+    Needs `dynamodb_mock`: the route is wrapped in `core.rate_limit`'s
+    DynamoDB-backed `limiter.limit(...)` (added to `main` since this test
+    was first written), and without a moto-backed `stratoclave-rate-limits`
+    table the limiter's own fail-closed-on-misconfig behaviour (no real
+    AWS credentials in CI) turns every call into a 429 before this route's
+    own logic ever runs."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
