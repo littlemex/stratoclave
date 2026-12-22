@@ -351,6 +351,8 @@ python3 -m venv .venv && source .venv/bin/activate   # or reuse the venv from
 pip install -r requirements.txt                       # "Local development" below
 export AWS_PROFILE=<the profile you deployed with>
 export AWS_REGION=<the body region you deployed to>
+# export DYNAMODB_USER_TENANTS_TABLE=<table name>  # only if you overrode
+                                                     # STRATOCLAVE_PREFIX at deploy time
 
 python3 -m mvp.discovery.reconcile                     # dry run first: confirm the
                                                         # affected profile_id's
@@ -363,25 +365,34 @@ already has — `bedrock:ListInferenceProfiles`, `bedrock:GetFoundationModel`,
 `bedrock:ListFoundationModelAgreementOffers`, `sts:GetCallerIdentity` — plus
 read/write access to the discovered-record store (the table
 `DYNAMODB_USER_TENANTS_TABLE` names; default `<prefix>-user-tenants`, which matches
-the running deployment as long as you have not overridden `STRATOCLAVE_PREFIX`).
+the running deployment as long as you have not overridden `STRATOCLAVE_PREFIX`; if you
+did override it, point `DYNAMODB_USER_TENANTS_TABLE` at the deployed table rather than
+letting the default resolve to the wrong one).
 
 A pass drops a blocker it no longer observes and carries `first_seen` forward for one
 it still does (`mvp.discovery.records.merge_blockers`) — so if the new parser can now
 read what tripped this blocker, re-running removes it outright, not merely its
-timestamp. If `price_dimensions_unknown` is still present for the same profile after
-running from the deployed commit, that is a CURRENT parser gap, not a stale record —
-a new finding, not a re-run away from clearing.
+timestamp. If `price_dimensions_unknown` is still present for the same profile after a
+successful `--apply` run (not a failed one, and not only the dry run) from the
+deployed commit, that most likely means a CURRENT parser gap in `_build_card`, not a
+stale record. A transient rate-card API failure during that same pass can also leave
+this blocker behind, though, so check that pass's own printed output for a fetch
+error on the profile before concluding the parser itself needs a fix.
 
 **Caution:** `--apply` stores whatever THIS pass currently observes for every
 discovered profile, not only the one you are chasing — a truncated profile listing,
 an unreadable model, or a transient rate-card API failure during the same pass can
 just as easily leave a DIFFERENT profile with a new blocker it did not have before.
-Check the profile you care about directly
-(`GET /api/mvp/admin/discovery/records/<profile_id>`) before and after `--apply`,
-rather than assuming a clean exit means every profile came out clean. `--strict`'s
-exit code reflects the whole pass — including profiles you have no reason to touch
-right now — so it is a reasonable unattended-deploy gate, not a narrow "is this one
-model fixed yet" check.
+Read the dry run's full printed output before running `--apply`, not only the line
+for the profile you are chasing, and re-check that profile directly
+(`GET /api/mvp/admin/discovery/records/<profile_id>`) afterward — a clean exit does
+not mean every profile came out clean. `--strict`'s exit code reflects the whole pass
+— including profiles you have no reason to touch right now — so it is a reasonable
+unattended-deploy gate, not a narrow "is this one model fixed yet" check.
+
+Once the target profile's record shows the blocker is gone, retry the entitlement
+grant that originally returned 400 — `reconcile --apply` only clears the record;
+nothing re-issues the grant for you.
 
 ---
 
