@@ -160,19 +160,25 @@ without `--model` does the same, so the session never starts on a provider
 whose pinned header names the other family.
 
 Which provider a BARE `--model`/`--model-pin` id belongs to is decided by
-asking the deployment itself, not by guessing from the id's shape: before
-anything else, the wrapper calls `GET /v1/models` and `GET
+asking the deployment itself first, not by guessing from the id's shape:
+before anything else, the wrapper calls `GET /v1/models` and `GET
 /openai/v1/models` on your own deployment (using your Cognito session, not
 an ephemeral key — no key needs to exist yet) and checks which listing
 actually contains the id, including its fully-qualified `us.<provider>.*`
-inference-profile form, not just the short alias. If a listing cannot be
-fetched at all (network error, timeout), its absence is not treated as
-"this id does not exist there" — the OTHER listing's own result, when it
-succeeds, is still trusted over a guess. Only an id NEITHER listing can
-confirm or rule out — both fetches failed, or both succeeded without
-mentioning it — falls back to a name-shape guess (`openai.*`/`gpt-*` is
-OpenAI, everything else is Anthropic), which exists purely as a last resort
-and can be wrong for an id shaped unlike either pattern. A `--model` value
+inference-profile form, not just the short alias. An id either listing
+confirms always wins. Below that, an unambiguous family marker in the id
+itself (`openai.*`/`gpt-*`/anything containing `.openai.`, mirrored for
+`anthropic.*`/`claude-*`/`.anthropic.`) decides next, even if a listing
+positively claims the opposite id is absent elsewhere — the marker is
+trusted over elimination, not the other way around. Only once neither
+listing confirms the id AND it carries no family marker does elimination
+apply: if a listing cannot be fetched at all (network error, timeout), its
+absence is not treated as "this id does not exist there", so the OTHER
+listing's own result, when it positively rules the id out there, still
+decides the provider over an unguided default. An id neither listing can
+confirm or rule out, and with no family marker either, falls back to the
+plain Anthropic default — which exists purely as a last resort and can be
+wrong for an id shaped unlike any recognized pattern. A `--model` value
 may also be an explicit
 `provider/model` string (`stratoclave-openai/openai.gpt-6.2-sol` or
 `stratoclave-anthropic/us.anthropic...`) to skip this lookup entirely and

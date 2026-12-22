@@ -687,7 +687,11 @@ def _reject_invalid_tool_names(tools: Any, messages: Any = None) -> None:
     too_long: list[str] = []
     invalid_chars: list[str] = []
     seen: set[str] = set()
-    tool_names: set[str] = {t.get("name") for t in tools if isinstance(t, dict)}
+    tool_names: set[str] = {
+        t.get("name")
+        for t in tools
+        if isinstance(t, dict) and isinstance(t.get("name"), str)
+    }
 
     def _check(name: Any) -> None:
         if not isinstance(name, str) or name in seen:

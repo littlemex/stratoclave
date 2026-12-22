@@ -174,12 +174,15 @@ fn openai_output_limit_for(model: &str) -> u64 {
 /// only when `ModelCatalog::classify` cannot find the id in either of the
 /// gateway's own listings (catalog fetch failed, or the id is not yet
 /// visible to this caller). It is deliberately narrow — `openai.*` / `gpt-*`
-/// — and deliberately wrong for ids outside that shape: a fully-qualified
-/// inference-profile id like `us.openai.gpt-6-sol` does not start with
-/// either prefix, so this function alone would misroute it to the Anthropic
-/// Messages route and the backend would answer `400 invalid_model` naming
-/// the wrong route. That misrouting is exactly the defect `ModelCatalog`
-/// exists to close: the gateway's own `GET /v1/models` / `GET
+/// / any id containing `.openai.` (so a region-prefixed inference-profile
+/// id like `us.openai.gpt-6-sol` is recognized too, round-2 review M1) —
+/// and deliberately wrong for ids outside that shape: a private alias with
+/// no family marker at all, such as `my-custom-openai-alias`, matches none
+/// of those patterns, so this function alone would misroute it to the
+/// Anthropic Messages route and the backend would answer `400
+/// invalid_model` naming the wrong route. That misrouting is exactly the
+/// defect `ModelCatalog` exists to close: the gateway's own `GET /v1/models`
+/// / `GET
 /// /openai/v1/models` already know, for certain, which ids belong to which
 /// route (every alias, including the full profile-id form), because that is
 /// what an SDK probing either endpoint would be told too. This heuristic
@@ -206,8 +209,13 @@ fn is_anthropic_model(model: &str) -> bool {
 /// Anthropic- or OpenAI-flavored SDK would probe — one row per alias,
 /// including the fully-qualified `us.<provider>.<model>` inference-profile
 /// form, not just the short names. Provider routing for a bare id is
-/// decided from membership here FIRST; `is_openai_model`'s name-shape guess
-/// only runs when NEITHER side gives an informative answer.
+/// decided from confirmed membership here FIRST; `is_openai_model`'s
+/// name-shape guess runs next and OUTRANKS elimination (round-2 review
+/// M2) — it is not limited to the case where neither side says anything.
+/// Only once membership is unconfirmed AND the id carries no family marker
+/// does elimination (one side positively ruling itself out) get a say, and
+/// after that, the plain Anthropic default. See `classify` below for the
+/// four steps in order.
 ///
 /// Each side is `Option<HashSet<String>>`, not a bare `HashSet`: `None`
 /// means that side's fetch failed (timeout, non-2xx, bad JSON) and nothing
@@ -418,9 +426,11 @@ fn needs_model_catalog(model_override: Option<&str>, model_pin: Option<&str>) ->
 /// The actual decision `run` makes about whether to fetch the model
 /// catalog at all, extracted so it is directly testable end-to-end against
 /// a `wiremock` server (round-2 review M3) — unlike calling
-/// `fetch_model_catalog` directly, a test against THIS function would fail
-/// if `run` were changed to skip calling it, since this function IS the
-/// thing `run` calls.
+/// `fetch_model_catalog` directly, a test against THIS function exercises
+/// the exact decision+fetch pairing `run` relies on. That still does not
+/// prove `run` itself goes on calling this function (no test drives `run`
+/// end to end), so deleting the call from `run` would not fail any test
+/// below — a known, accepted gap, not a claim this comment should make.
 async fn catalog_for_invocation(
     model_override: Option<&str>,
     model_pin: Option<&str>,
@@ -866,8 +876,16 @@ mod tests {
 
     #[test]
     fn catalog_membership_is_case_insensitive_like_the_shape_guess_fallback() {
-        let catalog = catalog_with(&["us.openai.gpt-6-sol"], &[]);
-        assert_eq!(catalog.classify("US.OPENAI.GPT-6-SOL"), PROVIDER_OPENAI);
+        // Deliberately an id with NO family marker (`my-custom-openai-alias`,
+        // not `us.openai.gpt-6-sol`): the latter would now also match at
+        // step 2 (the shape guess), via `is_openai_model`'s own
+        // case-insensitive lowercasing, making the test pass even if the
+        // catalog's own `eq_ignore_ascii_case` membership check were
+        // deleted. An unmarked id can only be resolved by catalog
+        // membership, so this is the one case that actually exercises
+        // `ModelCatalog::classify`'s case-insensitive comparison.
+        let catalog = catalog_with(&["my-custom-openai-alias"], &[]);
+        assert_eq!(catalog.classify("MY-CUSTOM-OPENAI-ALIAS"), PROVIDER_OPENAI);
     }
 
     #[test]
@@ -1018,12 +1036,20 @@ mod tests {
 
     #[test]
     fn a_failed_listing_fetch_does_not_resurrect_the_original_misroute() {
+        // Unmarked ids (no `openai.`/`gpt-`/`anthropic.` shape) throughout:
+        // `us.openai.gpt-6-sol` now carries its own family marker (round-2
+        // review M1), so it resolves at step 2 regardless of what the
+        // catalog says and would make these assertions pass even with
+        // elimination (step 3) deleted — see the round-3 review finding on
+        // this test. An unmarked id can only be resolved by membership or
+        // elimination, so it is the only way to actually exercise step 3.
+        //
         // The OpenAI listing fetch failed outright (`None`) but the
         // Anthropic listing fetch succeeded and positively does NOT contain
         // this id. Before this fix, both failure and "fetched, not found"
         // collapsed to an empty `HashSet`, so this case was
         // indistinguishable from "neither listing says anything" and fell
-        // through to the name-shape guess, which calls `us.openai.gpt-6-sol`
+        // through to the name-shape guess, which calls an OpenAI-family id
         // Anthropic (wrong) — reproducing the very bug this type exists to
         // close whenever the OpenAI listing call merely had a bad day.
         let openai_unreachable = ModelCatalog {
@@ -1031,7 +1057,7 @@ mod tests {
             anthropic: Some(HashSet::new()),
         };
         assert_eq!(
-            openai_unreachable.classify("us.openai.gpt-6-sol"),
+            openai_unreachable.classify("my-custom-openai-alias"),
             PROVIDER_OPENAI
         );
         // Symmetric case: Anthropic listing fetch failed, OpenAI listing
@@ -1041,14 +1067,15 @@ mod tests {
             anthropic: None,
         };
         assert_eq!(
-            anthropic_unreachable.classify("us.anthropic.claude-opus-4-7"),
+            anthropic_unreachable.classify("my-custom-anthropic-alias"),
             PROVIDER_ANTHROPIC
         );
         // Both fetches failed: no catalog signal at all, but
         // `us.openai.gpt-6-sol` still carries its own unambiguous family
         // marker (round-2 review M1 — `is_openai_model` now recognizes a
         // region-prefixed `<region>.openai.*` id), so even a total catalog
-        // outage still routes this one correctly.
+        // outage still routes this one correctly. This assertion is
+        // deliberately about step 2 surviving a total outage, not step 3.
         let both_unreachable = ModelCatalog::default();
         assert_eq!(
             both_unreachable.classify("us.openai.gpt-6-sol"),
@@ -1124,15 +1151,21 @@ mod tests {
 
     #[test]
     fn families_conflict_uses_catalog_not_just_shape() {
-        // A name-shape-only check would call this pair "same family" — both
-        // "us.anthropic.claude-opus-5-6" and "us.openai.gpt-6-sol" fail
-        // `is_openai_model`, so a naive guess puts both on the Anthropic
-        // side. A catalog that has actually seen the second id in the
-        // OpenAI listing must still catch the real conflict.
-        let catalog = catalog_with(&["us.openai.gpt-6-sol"], &["us.anthropic.claude-opus-5-6"]);
+        // Unmarked ids on purpose: after round-2 review M1, both
+        // "us.anthropic.claude-opus-5-6" and "us.openai.gpt-6-sol" now
+        // carry a recognized family marker (`.anthropic.` / `.openai.`),
+        // so the shape guess alone already tells them apart — using those
+        // ids here would make this test pass even with catalog membership
+        // deleted from `families_conflict`, exercising nothing beyond
+        // `families_conflict_detects_cross_family_model_and_pin` above.
+        // A name-shape-only check would call THIS pair "same family" (both
+        // fail `is_openai_model` and `is_anthropic_model`). A catalog that
+        // has actually seen the second id in the OpenAI listing must still
+        // catch the real conflict.
+        let catalog = catalog_with(&["my-custom-openai-alias"], &["my-custom-anthropic-alias"]);
         assert!(families_conflict(
-            Some("us.anthropic.claude-opus-5-6"),
-            Some("us.openai.gpt-6-sol"),
+            Some("my-custom-anthropic-alias"),
+            Some("my-custom-openai-alias"),
             &catalog
         ));
     }
@@ -1223,7 +1256,11 @@ mod tests {
         // The exact real-machine reproduction, run through resolve_models
         // end to end: `--model us.openai.gpt-6-sol` with a catalog that
         // has actually seen that id in the OpenAI listing must start the
-        // session on stratoclave-openai, not stratoclave-anthropic.
+        // session on stratoclave-openai, not stratoclave-anthropic. Since
+        // round-2 review M1, the shape guess alone already gets this
+        // specific id right (it now recognizes `<region>.openai.*`), so
+        // this half of the test is a regression check against the exact
+        // reported id, not proof the catalog path is being used.
         let catalog = catalog_with(&["us.openai.gpt-6-sol"], &[]);
         let (_, o, default_ref) = resolve_models(
             Some("us.openai.gpt-6-sol"),
@@ -1234,6 +1271,21 @@ mod tests {
         );
         assert_eq!(default_ref, "stratoclave-openai/us.openai.gpt-6-sol");
         assert!(o.contains(&"us.openai.gpt-6-sol".to_string()));
+
+        // An unmarked alias the shape guess cannot help with at all: only
+        // catalog membership can route this one, so this is the half of
+        // the test that actually proves resolve_models consults the
+        // catalog rather than relying on the name shape.
+        let catalog2 = catalog_with(&["my-custom-openai-alias"], &[]);
+        let (_, o2, default_ref2) = resolve_models(
+            Some("my-custom-openai-alias"),
+            None,
+            "claude-default",
+            "openai-default",
+            &catalog2,
+        );
+        assert_eq!(default_ref2, "stratoclave-openai/my-custom-openai-alias");
+        assert!(o2.contains(&"my-custom-openai-alias".to_string()));
     }
 
     /// The config is JSON, so this round-trips through `serde_json` (an
@@ -1570,9 +1622,12 @@ mod tests {
             // Anthropic's fetch succeeded and positively does not list this
             // id; OpenAI's fetch failed. Per Blocker 2, that must route
             // OpenAI (the confirmed-absent side rules itself out), not fall
-            // through to the name-shape guess for an id that would guess
-            // wrong anyway.
-            assert_eq!(catalog.classify("us.openai.gpt-6-sol"), PROVIDER_OPENAI);
+            // through to the name-shape guess. Deliberately an unmarked id
+            // (`my-custom-openai-alias`, not `us.openai.gpt-6-sol`): the
+            // latter now carries its own family marker (round-2 review M1)
+            // and would resolve at step 2 regardless of this elimination
+            // logic, making the assertion pass even if step 3 were deleted.
+            assert_eq!(catalog.classify("my-custom-openai-alias"), PROVIDER_OPENAI);
         }
 
         // --- `catalog_for_invocation` wiring (round-2 review M3) ---
