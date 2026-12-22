@@ -38,6 +38,7 @@ from core.logging import get_logger
 
 from . import _converse_core
 from ._converse_types import additional_model_request_fields as _additional_model_request_fields
+from ._converse_types import bedrock_client_error_status_and_message
 from . import _money, _openai_transport
 from . import provider_outcome as _provider_outcome
 from .task_tag import asserted as _asserted_task_tag
@@ -813,7 +814,16 @@ def chat_completions(
         timing.emit(route="chat_completions", transport="converse", model=body.model,
                     outcome="upstream_error")
         from core.error_handler import sanitize_exception_message
-        raise HTTPException(status_code=502, detail={"error": {"message": sanitize_exception_message(str(e)), "type": "api_error"}})
+        # `getattr` rather than `except ClientError`: this route has always caught
+        # bare `Exception` here (a ReadTimeoutError etc. is not a ClientError), and
+        # a non-ClientError exception has no `.response`, which must still fall
+        # back to the existing 502 rather than raising a second exception here.
+        status, message = bedrock_client_error_status_and_message(
+            error_code=getattr(e, "response", {}).get("Error", {}).get("Code"),
+            sanitized_message=sanitize_exception_message(str(e)),
+            forwarded_fields=tuple(sorted((kwargs.get("additionalModelRequestFields") or {}).keys())),
+        )
+        raise HTTPException(status_code=status, detail={"error": {"message": message, "type": "api_error"}})
 
     usage_event = _converse_core.usage_from_bedrock(resp.get("usage"))
     if usage_event is None:

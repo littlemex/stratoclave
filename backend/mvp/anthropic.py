@@ -59,6 +59,7 @@ from ._bedrock_clients import bedrock_runtime_client
 from . import _converse_core
 from ._converse_core import usage_from_bedrock
 from ._converse_types import additional_model_request_fields as _additional_model_request_fields
+from ._converse_types import bedrock_client_error_status_and_message
 from . import _money
 from .task_tag import asserted as _asserted_task_tag
 from . import provider_outcome as _provider_outcome
@@ -1282,10 +1283,12 @@ def messages(
         # can leak account IDs, inference-profile ARNs, and internal paths.
         from core.error_handler import sanitize_exception_message
 
-        raise HTTPException(
-            status_code=502,
-            detail=f"Bedrock error: {sanitize_exception_message(str(e))}",
+        status, message = bedrock_client_error_status_and_message(
+            error_code=e.response.get("Error", {}).get("Code"),
+            sanitized_message=sanitize_exception_message(str(e)),
+            forwarded_fields=tuple(sorted((kwargs.get("additionalModelRequestFields") or {}).keys())),
         )
+        raise HTTPException(status_code=status, detail=f"Bedrock error: {message}")
     except Exception as e:
         _run_ending(hold.claim_unobserved(exc=e))
         raise

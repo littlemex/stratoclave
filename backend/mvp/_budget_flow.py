@@ -50,6 +50,24 @@ class StreamAdapter(Protocol):
     def error_event(self, message: str) -> Iterable[bytes]: ...
 
 
+def _sse_error_message(e: Exception, body: Any) -> str:
+    """The sanitized message for an SSE error frame, enriched for a Bedrock
+    `ValidationException` the same way the non-streaming routes are
+    (`bedrock_client_error_status_and_message`) -- an SSE frame carries no
+    HTTP status, so only the message half of that helper applies here; the
+    status it would have returned is discarded.
+    """
+    from core.error_handler import sanitize_exception_message
+
+    forwarded = t.additional_model_request_fields(body) or {}
+    _status, message = t.bedrock_client_error_status_and_message(
+        error_code=getattr(e, "response", {}).get("Error", {}).get("Code"),
+        sanitized_message=sanitize_exception_message(str(e)),
+        forwarded_fields=tuple(sorted(forwarded.keys())),
+    )
+    return message
+
+
 async def run_stream(
     *,
     body: Any,
@@ -60,8 +78,6 @@ async def run_stream(
 ) -> AsyncGenerator[bytes, None]:
     """Streaming flow. The hold's claim is what makes the ending single."""
     import asyncio
-
-    from core.error_handler import sanitize_exception_message
 
     from . import _converse_core as core
     from . import provider_outcome as _outcome
@@ -112,7 +128,7 @@ async def run_stream(
             # goes out, so a client closing on that frame cannot end the hold
             # differently.
             ending = hold.claim_unobserved(exc=e, observation=acc, status="invoke_error")
-            for frame in adapter.error_event(sanitize_exception_message(str(e))):
+            for frame in adapter.error_event(_sse_error_message(e, body)):
                 yield frame
             if ending is not None:
                 await ending.awaited()
@@ -128,7 +144,7 @@ async def run_stream(
             ending = hold.claim_stream_interrupted(
                 acc, provider_responded=provider_responded, sent=sent, exc=e
             )
-            for frame in adapter.error_event(sanitize_exception_message(str(e))):
+            for frame in adapter.error_event(_sse_error_message(e, body)):
                 yield frame
             if ending is not None:
                 await ending.awaited()
