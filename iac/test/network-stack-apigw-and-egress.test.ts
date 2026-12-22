@@ -53,9 +53,24 @@ describe('NetworkStack: apigw NLB security group and ecsEgressMode', () => {
       });
       const ids = Object.keys(sgs);
       expect(ids).toHaveLength(1);
-      const egress = sgs[ids[0]].Properties.SecurityGroupEgress ?? [];
-      expect(egress).toHaveLength(1);
-      expect(egress[0]).toMatchObject({ IpProtocol: 'tcp', FromPort: 80, ToPort: 80 });
+      // The egress rule's peer is another SecurityGroup object (the ALB's),
+      // not a CIDR — CDK never inlines a by-reference rule into the
+      // SecurityGroup resource's own properties (`canInlineRule` is false
+      // for an `ISecurityGroup` peer; see aws-cdk-lib's
+      // SecurityGroupBase/SecurityGroup.addEgressRule), so it always lands
+      // as its own `AWS::EC2::SecurityGroupEgress` resource instead. The
+      // SG's own `allowAllOutbound: false` is what this test is really
+      // pinning: it must NOT fall back to the wide-open default.
+      expect(sgs[ids[0]].Properties.SecurityGroupEgress).toBeUndefined();
+      const egress = template.findResources('AWS::EC2::SecurityGroupEgress', {
+        Properties: Match.objectLike({ FromPort: 80, ToPort: 80 }),
+      });
+      const egressIds = Object.keys(egress);
+      expect(egressIds).toHaveLength(1);
+      const props = egress[egressIds[0]].Properties;
+      expect(props.IpProtocol).toBe('tcp');
+      expect(props.DestinationSecurityGroupId).toBeDefined();
+      expect(JSON.stringify(props.GroupId)).toMatch(/ApiGatewayNlbSecurityGroup/);
     });
 
     test('the internal ALB admits only the apigw NLB security group on :80 — no prefix-list rule', () => {

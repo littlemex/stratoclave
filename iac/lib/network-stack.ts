@@ -576,6 +576,14 @@ export class NetworkStack extends cdk.Stack {
           subnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
           securityGroups: [vpcEndpointSecurityGroup],
           privateDnsEnabled: true,
+          // `open` defaults to true, which makes `InterfaceVpcEndpoint`
+          // itself add its own ingress rule admitting the WHOLE VPC CIDR on
+          // the endpoint's port — silently widening the boundary past the
+          // `vpcEndpointSecurityGroup.addIngressRule(this.ecsSecurityGroup,
+          // ...)` rule above, to "anything else that ever lands in this VPC"
+          // rather than "only the ECS task security group". `open: false`
+          // is what actually makes the comment above this block true.
+          open: false,
         });
       }
       // Gateway endpoints (no ENI, no security group, never affected by
