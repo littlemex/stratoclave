@@ -11,6 +11,7 @@ from typing import Any, AsyncIterator
 
 from core.logging import get_logger
 
+from .._bedrock_clients import READ_TIMEOUT_SECONDS as _BEDROCK_READ_TIMEOUT_S
 from .chains import resolve_chain
 from .classify import classify
 from .clients import bedrock_client
@@ -35,6 +36,20 @@ _MAX_DELAY_S = 2.0
 # from drifting the way the transport's attempt count already did once.
 CHAIN_DEADLINE_SECONDS = 12.0
 _CHAIN_DEADLINE_S = CHAIN_DEADLINE_SECONDS
+# #354 raised `_FIRST_EVENT_TIMEOUT_S` (below) without touching this
+# constant. They bound different things: this one gates whether a NEW
+# attempt gets scheduled after a failure (checked only at the top of the
+# `for target`/`for attempt_n` loops), while `_FIRST_EVENT_TIMEOUT_S` bounds
+# how long the CURRENTLY RUNNING attempt's `_peek_first_event` waits. A
+# successful attempt returns immediately on its own, with no deadline check
+# at all — so a legitimately slow-but-successful first event (the exact
+# case #354 fixes) was never actually bounded by this constant, and raising
+# the first-event guard doesn't change what this one does. It also doesn't
+# touch the `_pipeline.py` hard-ceiling derivation (docs/design/
+# hard-ceiling.md section 5), which reads THIS constant by name but never
+# `_FIRST_EVENT_TIMEOUT_S` — a hung attempt's worst case was already
+# modelled as a full Bedrock read timeout regardless of this router's own,
+# shorter internal guard.
 
 _cooldowns: dict[tuple[str, str], float] = {}
 _COOLDOWN_TTL_S = 15.0
@@ -73,7 +88,25 @@ async def _attempt_invoke(target: Target, payload: dict) -> dict:
     return await asyncio.to_thread(client.converse_stream, **kwargs)
 
 
-_FIRST_EVENT_TIMEOUT_S = 10.0
+# `_bedrock_clients.py`'s own `READ_TIMEOUT_SECONDS` (120s) is the Bedrock
+# client's documented boundary for the longest plausible silent stretch
+# before a first token: "a model that genuinely needs >120s of thinking
+# before its first token is misconfigured for our path" (that module's own
+# comment). This guard used to be a SEPARATE, undocumented 10.0s literal
+# that nothing derived from that boundary — shorter than a SINGLE real,
+# healthy Bedrock call measured on live hardware: a long-essay prompt
+# (max_tokens=4000) took 20.7s to its first streamed event and completed
+# cleanly in 60.6-62.3s with zero exceptions when called directly, while
+# every attempt through this guard failed over, retried, and failed over
+# again (#354). Deriving this from the SAME documented boundary — instead
+# of a second, independent number that can silently drift shorter than
+# what Bedrock itself is explicitly allowed to take — means a legitimate
+# call is never cut off before the transport's own client would have given
+# up on it anyway. `_peek_first_event` remains a useful backstop for a
+# genuinely hung connection (in particular for the vLLM branch, whose own
+# much tighter `_READ_TIMEOUT_S` in `serving/vllm.py` reaps a dead
+# connection well before this guard would ever need to fire).
+_FIRST_EVENT_TIMEOUT_S = float(_BEDROCK_READ_TIMEOUT_S)
 
 # Sentinel handed to _peek_first_event by the timeout-first-event fault so the
 # reader's stop Event can be threaded into the hang loop (see _peek_first_event).

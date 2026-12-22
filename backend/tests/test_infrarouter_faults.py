@@ -263,6 +263,49 @@ class TestFirstEventTimeout:
             # (invoked may be 0 because the hang path never calls the client.)
 
 
+class TestFirstEventTimeoutSizing:
+    """Pins #354: the first-event guard must not be a smaller, independent
+    literal than the Bedrock client's own documented silent-stretch
+    boundary, and must comfortably cover the real-world evidence that
+    surfaced the bug.
+
+    Before the fix, `_FIRST_EVENT_TIMEOUT_S` was a bare `10.0` nothing
+    derived from anything else. A long-essay prompt (`max_tokens=4000`)
+    measured on live hardware took 20.7s to its first streamed event and
+    completed cleanly in 60.6-62.3s with zero exceptions when the identical
+    `boto3` `converse_stream` call was issued directly, outside this guard
+    — so every attempt through the gateway failed over, retried, and failed
+    over again on a call that was never actually broken.
+    """
+
+    def test_derived_from_the_bedrock_clients_read_timeout_not_a_separate_literal(self):
+        from mvp._bedrock_clients import READ_TIMEOUT_SECONDS
+        from mvp.routing.infrarouter import _FIRST_EVENT_TIMEOUT_S
+
+        assert _FIRST_EVENT_TIMEOUT_S == READ_TIMEOUT_SECONDS, (
+            "the first-event guard must be derived from "
+            "_bedrock_clients.READ_TIMEOUT_SECONDS (the client's own "
+            "documented boundary for 'the longest plausible silent stretch "
+            "before a first token'), not a second, independently chosen "
+            "number that can silently drift shorter than what Bedrock "
+            "itself is explicitly allowed to take."
+        )
+
+    def test_covers_the_measured_real_world_evidence_with_margin(self):
+        from mvp.routing.infrarouter import _FIRST_EVENT_TIMEOUT_S
+
+        # #354, live hardware, 2026-12-22 — see the class docstring.
+        measured_first_event_latency_s = 20.7
+        assert _FIRST_EVENT_TIMEOUT_S >= 3 * measured_first_event_latency_s, (
+            f"_FIRST_EVENT_TIMEOUT_S ({_FIRST_EVENT_TIMEOUT_S}s) leaves "
+            "less than a 3x margin over the real-world first-event "
+            f"latency ({measured_first_event_latency_s}s) that caused "
+            "#354 — a request whose legitimate first token arrives "
+            "anywhere near that latency will fail over, retry, and fail "
+            "over again."
+        )
+
+
 class TestFirstEventCommit:
     def test_mid_stream_failure_no_retry(self):
         """500-mid-stream: after first event committed, error propagates,

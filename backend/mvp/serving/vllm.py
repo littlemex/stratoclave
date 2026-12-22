@@ -92,13 +92,16 @@ class VllmClientError(Exception):
     because retrying or failing over an invalid request cannot help."""
 
 
-# Connect fast, read-timeout UNDER the router's 10s first-event backstop
-# (infrarouter._FIRST_EVENT_TIMEOUT_S) so a 200-that-never-chunks endpoint is
-# reaped by httpx's own read timeout shortly after the router has already failed
-# the attempt over — the reader thread is blocked in the socket read and only
-# checks its stop signal between frames, so the socket read timeout (not the
-# stop flag) is the real leak bound. Keeping it < 10s means the thread + pooled
-# connection are released promptly rather than pinned for tens of seconds.
+# Connect fast, with a read timeout kept a small, fixed number of seconds —
+# well UNDER the router's first-event backstop (infrarouter._FIRST_EVENT_
+# TIMEOUT_S, sized for Bedrock's own documented worst case, not vLLM's) —
+# so a 200-that-never-chunks endpoint is reaped by httpx's own read timeout
+# long before the router's guard would ever need to fire. The reader thread
+# is blocked in the socket read and only checks its stop signal between
+# frames, so the socket read timeout (not the stop flag) is the real leak
+# bound: keeping this short means the thread + pooled connection are
+# released promptly rather than pinned for tens of seconds, regardless of
+# how large the router's own guard is.
 _CONNECT_TIMEOUT_S = 2.0
 _READ_TIMEOUT_S = 8.0
 
