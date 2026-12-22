@@ -475,23 +475,20 @@ export class NetworkStack extends cdk.Stack {
         description: `Security group for ${props.prefix} internal NLB (API Gateway VPC Link ingress)`,
         allowAllOutbound: false,
       });
-      // Confirmed on real hardware (scbpav1, 2026-12-22): every request
-      // through this path failed with a 504 "Network error communicating
-      // with endpoint" — API Gateway's own error for a VPC Link it cannot
-      // reach — because `lib/api-gateway-ingress-stack.ts` passes this SG
-      // as the NLB's `securityGroups`, which turns on AWS's
-      // "security groups for Network Load Balancers" enforcement, and this
-      // SG had no ingress rule at all: every inbound connection attempt,
-      // from the VPC Link's own ENIs included, was dropped before the NLB
-      // ever evaluated its listener. The VPC Link's ENIs are a
-      // PrivateLink-style attachment inside this VPC (see that file's own
-      // doc comment on why), so admitting this VPC's CIDR on the listener
-      // port is the narrowest rule that actually lets them through.
-      this.apiGatewayNlbSecurityGroup.addIngressRule(
-        ec2.Peer.ipv4(this.vpc.vpcCidrBlock),
-        ec2.Port.tcp(80),
-        'Allow HTTP from the API Gateway VPC Link ENIs inside this VPC',
-      );
+      // No ingress rule here on purpose. The first attempt at this fix
+      // added one admitting this VPC's CIDR on :80 — plausible, but
+      // confirmed on real hardware (scbpav1, 2026-12-22) to change
+      // nothing: every request still failed with a 504 "Network error
+      // communicating with endpoint". `lib/api-gateway-ingress-stack.ts`
+      // passes this SG as the NLB's `securityGroups`, which by default
+      // also enforces it on PrivateLink traffic — and a classic (v1) REST
+      // API VpcLink's traffic arrives as PrivateLink traffic whose actual
+      // client IP (per AWS's own ELB doc on NLB security groups) is not
+      // discoverable or allowlistable by this stack. The real fix is
+      // `enforceSecurityGroupInboundRulesOnPrivateLinkTraffic: false` on
+      // that NLB (see its own comment), which makes this SG irrelevant to
+      // PrivateLink traffic entirely — admission for this path is the
+      // internal ALB's own security group, below.
       this.apiGatewayNlbSecurityGroup.addEgressRule(
         this.internalAlbSecurityGroup,
         ec2.Port.tcp(80),

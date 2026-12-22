@@ -110,11 +110,30 @@ export class ApiGatewayIngressStack extends cdk.Stack {
     // Gateway's VPC Link, never reachable from the internet or from
     // anything else in this VPC (see NetworkStack's
     // `apiGatewayNlbSecurityGroup` doc for the SG rules this references).
+    //
+    // `enforceSecurityGroupInboundRulesOnPrivateLinkTraffic: false` is
+    // required, not optional, for a classic (v1) REST API VpcLink target.
+    // Confirmed on real hardware (scbpav1): with this left at its CDK
+    // default (`true`), every request through `apigw` failed with a 504
+    // "Network error communicating with endpoint" — AWS's own doc for
+    // this exact setup ("Set up a Network Load Balancer for API Gateway
+    // private integrations (legacy)") says to clear "Enforce inbound
+    // rules on PrivateLink traffic" — and ELB's own doc on NLB security
+    // groups explains why: with enforcement ON, the security group must
+    // match "the private IP address of the client, not the endpoint
+    // interface", and that client is API Gateway's own VPC Link
+    // internals, not an address this stack can discover or allowlist.
+    // With enforcement OFF, PrivateLink traffic bypasses this SG
+    // entirely and the actual admission control stays exactly where
+    // NetworkStack already puts it: the internal ALB's own security
+    // group, admitting only `apiGatewayNlbSecurityGroup` — a rule this
+    // change does not touch.
     this.nlb = new elbv2.NetworkLoadBalancer(this, 'Nlb', {
       vpc: props.vpc,
       internetFacing: false,
       loadBalancerName: `${prefix}-apigw-nlb`,
       securityGroups: [props.nlbSecurityGroup],
+      enforceSecurityGroupInboundRulesOnPrivateLinkTraffic: false,
       deletionProtection: props.deletionProtection ?? false,
       vpcSubnets: props.vpc.selectSubnets({ subnetType: ec2.SubnetType.PRIVATE_ISOLATED }),
     });

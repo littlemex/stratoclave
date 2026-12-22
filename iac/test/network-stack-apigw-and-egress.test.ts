@@ -44,25 +44,13 @@ describe('NetworkStack: apigw NLB security group and ecsEgressMode', () => {
       expect(stack.apiGatewayNlbSecurityGroup).toBeDefined();
     });
 
-    test('the apigw NLB security group admits the VPC Link on :80 (real-hardware regression: lib/api-gateway-ingress-stack.ts passes this SG as the NLBs own securityGroups, which enforces it on inbound too; with no ingress rule at all, every request through apigw failed with a 504 "Network error communicating with endpoint")', () => {
-      const { template } = synth({ cloudfrontOrigin: 'apigw' });
-      const sgs = template.findResources('AWS::EC2::SecurityGroup', {
-        Properties: Match.objectLike({
-          GroupDescription: Match.stringLikeRegexp('internal NLB \\(API Gateway'),
-        }),
-      });
-      const ids = Object.keys(sgs);
-      expect(ids).toHaveLength(1);
-      // A CIDR peer (`ec2.Peer.ipv4(...)`) inlines into the owning SG
-      // resource's own `SecurityGroupIngress` property, same as every
-      // other CIDR-peer rule in this file — unlike the SG-reference
-      // egress rule to the internal ALB just below, which never inlines.
-      const ingress = sgs[ids[0]].Properties.SecurityGroupIngress ?? [];
-      const admitsVpcCidrOn80 = ingress.some(
-        (rule: any) => rule.FromPort === 80 && rule.ToPort === 80 && rule.CidrIp !== undefined,
-      );
-      expect(admitsVpcCidrOn80).toBe(true);
-    });
+    // The apigw NLB security group deliberately has NO ingress rule — see
+    // network-stack.ts's comment on `apiGatewayNlbSecurityGroup`. The
+    // real fix for API Gateway's VPC Link traffic reaching this NLB is
+    // `enforceSecurityGroupInboundRulesOnPrivateLinkTraffic: false` on
+    // the NLB itself, tested in apigw-entry.test.ts (it is this file's
+    // sibling, `lib/api-gateway-ingress-stack.ts`, that owns the NLB
+    // construction, not NetworkStack).
 
     test('the apigw NLB security group egresses to the internal ALB on :80 only, not allowAllOutbound', () => {
       const { template } = synth({ cloudfrontOrigin: 'apigw' });

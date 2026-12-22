@@ -112,6 +112,19 @@ describe('STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw — synthesized templates', () => 
         });
       });
 
+      // Real-hardware regression (scbpav1, 2026-12-22): left at CDK's
+      // default (enforced "on"), every request through apigw failed with
+      // a 504 "Network error communicating with endpoint" — a classic (v1)
+      // REST API VpcLink's traffic arrives as PrivateLink traffic whose
+      // client IP this stack cannot discover or allowlist, exactly the
+      // case AWS's own "Set up a Network Load Balancer for API Gateway
+      // private integrations (legacy)" doc says to turn this off for.
+      test('PrivateLink traffic (the API Gateway VPC Link) bypasses this NLB\u2019s own security-group enforcement', () => {
+        tpl.hasResourceProperties('AWS::ElasticLoadBalancingV2::LoadBalancer', {
+          EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic: 'off',
+        });
+      });
+
       test('a Regional REST API with response streaming (STREAM transfer mode) on both the root and {proxy+} methods', () => {
         tpl.hasResourceProperties('AWS::ApiGateway::RestApi', {
           EndpointConfiguration: { Types: ['REGIONAL'] },
