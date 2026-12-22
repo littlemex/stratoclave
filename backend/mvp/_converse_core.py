@@ -18,7 +18,19 @@ from core.logging import get_logger
 
 from . import _converse_types as t
 
-logger = get_logger(__name__)
+# `get_logger(__name__)` is called at the one call site below, not cached
+# in a module-level `logger` global (#355): structlog's
+# `cache_logger_on_first_use` resolves and permanently caches a lazy
+# proxy's processor chain onto that SAME proxy object the first time it
+# actually logs something. A module-level proxy is a singleton for the
+# life of the process, so whichever test file pytest happens to collect
+# first and exercises this warning outside `structlog.testing.capture_logs()`
+# poisons the cache for every later test — `capture_logs()`'s processor
+# swap can no longer reach a chain that was already baked into that cached
+# instance. Fetching a fresh proxy at the point of use means each call
+# resolves against whatever configuration (including an active
+# `capture_logs()`) is live at that moment, with no cross-call state to
+# poison.
 
 # The one declaration of Bedrock's three reasoningContent legs (streaming
 # delta shape: `contentBlockDelta.delta.reasoningContent` carries these three
@@ -348,7 +360,7 @@ async def normalized_events(
                     # provider-vocabulary defect, one event name, so an
                     # operator's alarm/dashboard does not have to know which
                     # transport served a given request.
-                    logger.warning(
+                    get_logger(__name__).warning(
                         "unknown_reasoning_leg",
                         legs=sorted(unknown),
                     )

@@ -437,6 +437,57 @@ class TestUnknownReasoningLegWarnsOnceViaSetDifference:
         assert warnings == [], f"no unknown leg was present; got warnings {warnings!r}"
 
 
+class TestUnknownReasoningLegWarningSurvivesAnEarlierUncapturedCall:
+    """Pins #355: `capture_logs()` must intercept this warning regardless of
+    whether something ELSE already logged through this same module outside
+    any `capture_logs()` block earlier in the process.
+
+    The bug this guards against: `_converse_core.py` used to resolve
+    `get_logger(__name__)` once, at import time, into a module-level
+    `logger` global. structlog's `cache_logger_on_first_use` (set in
+    `core/logging.py`'s `setup_logging()`) permanently caches a lazy
+    proxy's resolved processor chain onto that SAME proxy object the first
+    time it actually logs anything — so whichever test file pytest
+    happened to collect first and triggered this warning outside
+    `capture_logs()` poisoned the shared module-level proxy for every
+    later test in the same process. That is exactly what made
+    `test_unknown_leg_alongside_a_known_leg_still_warns` and
+    `test_unknown_leg_warns_exactly_once_per_stream_even_if_repeated`
+    above order-dependent: they passed alone, but failed under the full
+    suite's default (alphabetical) collection order.
+
+    This test reproduces that priming effect directly, inside one test
+    function, instead of relying on cross-file collection order (which is
+    what made the original bug easy to miss) — so it fails on the old
+    module-level-cached logger and passes once the logger is fetched fresh
+    at the point of use.
+    """
+
+    def test_capture_logs_intercepts_after_an_earlier_uncaptured_warning(self):
+        from structlog.testing import capture_logs
+
+        def one_unknown_leg_stream():
+            return iter([
+                {"contentBlockDelta": {"delta": {"reasoningContent": {"cargoLeg": "priming"}}}},
+            ])
+
+        # Prime the module's logger exactly like an earlier-collected test
+        # file does today: log through it with no `capture_logs()` active.
+        _run(lambda: core.normalized_events(one_unknown_leg_stream()))
+
+        with capture_logs() as logs:
+            _run(lambda: core.normalized_events(one_unknown_leg_stream()))
+
+        warnings = [e for e in logs if e.get("log_level") == "warning"]
+        assert len(warnings) == 1, (
+            "capture_logs() failed to intercept a warning logged after an "
+            "earlier, uncaptured call through the same module's logger — "
+            f"got {warnings!r}. This is the exact failure mode #355 pins: "
+            "cache_logger_on_first_use baked the pre-capture_logs() "
+            "processor chain into a module-level `logger` global."
+        )
+
+
 # ---------------------------------------------------------------------------
 # `answerless_billed` — pure predicate, item 5 of the P1 handoff. Filed under
 # the answer-less-billed warning in router-requests/03-impl/HANDOFF.md's table (not C8.1..4), but declared in the SAME
