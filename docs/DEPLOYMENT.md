@@ -324,37 +324,64 @@ stated in [`docs/design/CONTRACTS.md`](design/CONTRACTS.md) under C5.1.
 
 ## Upgrade step: re-run discovery after a rate-card parser fix
 
-`mvp.discovery.reconcile`'s rate-card parser (`_build_card`, in
-`backend/mvp/discovery/reconcile.py`) can gain support for a pricing dimension it
-previously could not parse — #358 added several such dimensions. That parser only
-runs inside a reconciliation PASS, and a pass's `price_dimensions_unknown` blocker
-is stored on the discovery record as of whenever that pass ran, not recomputed on
-every read: a record last reconciled by OLDER code keeps its stale blocker even
-after the newer parser is deployed, and `admin_entitlements.py`'s grant gate
-(`_check_blockers`) refuses to grant an entitlement for any model family/scope
-whose record still carries one — even though the same model's probe, which
-re-derives its price independently at invocation time, already passes.
+**Symptom:** a model's probe passes cleanly (both invocations show `passed: true` at
+`POST /api/mvp/admin/discovery/candidates/<profile_id>/probe`), but granting it to a
+tenant (`PUT /api/mvp/admin/tenants/<tenant>/entitlements/<family>/<scope>`) still
+returns 400 with `price_dimensions_unknown` / `unparseable_rate_card_row`.
 
-Run a fresh pass with `--apply` once per upgrade that touches rate-card parsing,
-the same way as the idempotency-records backfill above:
+**Why:** `admin_entitlements.py`'s grant gate (`_check_blockers`) refuses a grant
+while any ACTIONABLE blocker (`mvp.discovery.reconcile.is_actionable_blocker`) sits
+on that model family/scope's own discovery record. That record is written once per
+reconciliation pass (`mvp.discovery.reconcile`'s `--apply`), not recomputed on read.
+A `price_dimensions_unknown` blocker means the pass that wrote the record could not
+parse some of the model's rate-card rows (`_build_card`, same file); if a later code
+change teaches the parser to read those rows (#358 is one example), a record written
+by the OLDER pass still carries the old blocker until a NEW pass overwrites it. The
+probe is unaffected either way — it re-derives price independently, at invocation
+time, rather than reading this stored record.
+
+**Fix:** run a fresh pass from a checkout of **the commit you just deployed** (not
+whatever your local working copy happens to be on — the record reflects whichever
+code ran the pass, not the fix you intend to apply):
 
 ```bash
+git checkout <the commit you deployed>
 cd backend
 python3 -m venv .venv && source .venv/bin/activate   # or reuse the venv from
 pip install -r requirements.txt                       # "Local development" below
-AWS_REGION=us-east-1 python3 -m mvp.discovery.reconcile --apply
+export AWS_PROFILE=<the profile you deployed with>
+export AWS_REGION=<the body region you deployed to>
+
+python3 -m mvp.discovery.reconcile                     # dry run first: confirm the
+                                                        # affected profile_id's
+                                                        # printed blocker is gone
+python3 -m mvp.discovery.reconcile --apply             # then store it
 ```
 
-This re-derives every discovered profile's blockers from the code that is now
-deployed and overwrites the stored record for each — safe to re-run, since each
-pass replaces a record rather than appending to it. Add `--strict --json` for a
-non-zero exit code and a machine-readable report instead of the human-readable
-one above, when scripting a check that should fail loudly on a real (not stale)
-blocker.
+The credentials need the same discovery permissions the backend's own ECS task role
+already has — `bedrock:ListInferenceProfiles`, `bedrock:GetFoundationModel`,
+`bedrock:ListFoundationModelAgreementOffers`, `sts:GetCallerIdentity` — plus
+read/write access to the discovered-record store (the table
+`DYNAMODB_USER_TENANTS_TABLE` names; default `<prefix>-user-tenants`, which matches
+the running deployment as long as you have not overridden `STRATOCLAVE_PREFIX`).
 
-Until this has run, a model family/scope whose blocker predates the fix stays
-refused for entitlement grants even though it already probes clean — this is a
-stale record, not a new defect, and is not fixed by activating the model again.
+A pass drops a blocker it no longer observes and carries `first_seen` forward for one
+it still does (`mvp.discovery.records.merge_blockers`) — so if the new parser can now
+read what tripped this blocker, re-running removes it outright, not merely its
+timestamp. If `price_dimensions_unknown` is still present for the same profile after
+running from the deployed commit, that is a CURRENT parser gap, not a stale record —
+a new finding, not a re-run away from clearing.
+
+**Caution:** `--apply` stores whatever THIS pass currently observes for every
+discovered profile, not only the one you are chasing — a truncated profile listing,
+an unreadable model, or a transient rate-card API failure during the same pass can
+just as easily leave a DIFFERENT profile with a new blocker it did not have before.
+Check the profile you care about directly
+(`GET /api/mvp/admin/discovery/records/<profile_id>`) before and after `--apply`,
+rather than assuming a clean exit means every profile came out clean. `--strict`'s
+exit code reflects the whole pass — including profiles you have no reason to touch
+right now — so it is a reasonable unattended-deploy gate, not a narrow "is this one
+model fixed yet" check.
 
 ---
 
