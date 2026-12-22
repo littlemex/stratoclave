@@ -692,6 +692,20 @@ pub async fn run(
     let config = MvpConfig::load()?;
     let tokens = load_tokens()?;
 
+    // Checked LOCALLY, before anything that would spend this token, so an
+    // expired session fails once instead of once per catalog listing fetch
+    // below (`catalog_for_invocation` makes one request per provider —
+    // Anthropic and OpenAI — each a separate 401 on an expired token,
+    // logged as its own `[WARN]` before the eventual key-mint `ERROR`).
+    // One check here replaces "2 WARN + 1 ERROR" with one ERROR that says
+    // the actual problem outright.
+    if tokens.is_expired() {
+        anyhow::bail!(
+            "Your Stratoclave session is no longer valid (expired). Run \
+             `stratoclave auth login` (or `auth sso`) and retry."
+        );
+    }
+
     let anthropic_base_url = format!("{}/v1", config.api_endpoint.trim_end_matches('/'));
     let openai_base_url = format!(
         "{}{}",

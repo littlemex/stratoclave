@@ -17,6 +17,26 @@ pub struct MvpTokens {
     pub email: String,
 }
 
+impl MvpTokens {
+    /// Whether `access_token` is expired (or expires within 60s), checked
+    /// LOCALLY against the clock on disk — no network round trip.
+    ///
+    /// Added so a caller that is about to make several network calls under
+    /// this token (`stratoclave opencode`'s model-catalog listing fetches,
+    /// one per provider, each a separate chance to fail) can fail once,
+    /// before any of them, instead of once PER call: every one of those
+    /// calls would otherwise return the SAME 401 for the SAME reason, each
+    /// logged as its own warning. Mirrors `auth::token::is_token_valid`'s
+    /// 60-second buffer for the legacy `SavedTokens` path.
+    pub fn is_expired(&self) -> bool {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(u64::MAX);
+        self.expires_at <= now + 60
+    }
+}
+
 fn token_path() -> Result<PathBuf> {
     let home = dirs::home_dir().context("Cannot resolve home directory")?;
     let dir = home.join(".stratoclave");
@@ -145,5 +165,50 @@ mod tests {
         let path = token_path().unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "token file must be mode 0600");
+    }
+
+    fn now_secs() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    // Regression: `stratoclave opencode` checked whether the session's token
+    // was still valid only by making network calls that USE it (the two
+    // model-catalog listing fetches, one per provider), so an already-expired
+    // session produced one 401-driven `[WARN]` per fetch before the eventual
+    // key-mint failure. `is_expired` makes this a local, zero-network check a
+    // caller can run first and fail once on, instead of once per call that
+    // would have hit the same wall for the same reason.
+    #[test]
+    fn is_expired_true_for_a_timestamp_already_in_the_past() {
+        let mut t = sample();
+        t.expires_at = now_secs().saturating_sub(3600);
+        assert!(t.is_expired());
+    }
+
+    #[test]
+    fn is_expired_false_for_a_timestamp_well_in_the_future() {
+        let mut t = sample();
+        t.expires_at = now_secs() + 3600;
+        assert!(!t.is_expired());
+    }
+
+    #[test]
+    fn is_expired_true_within_the_sixty_second_buffer() {
+        // Matches `auth::token::is_token_valid`'s buffer: a token that is
+        // technically still valid for a few more seconds is treated as
+        // expired, because it would not survive the round trip to Bedrock.
+        let mut t = sample();
+        t.expires_at = now_secs() + 30;
+        assert!(t.is_expired());
+    }
+
+    #[test]
+    fn is_expired_false_just_outside_the_buffer() {
+        let mut t = sample();
+        t.expires_at = now_secs() + 61;
+        assert!(!t.is_expired());
     }
 }
