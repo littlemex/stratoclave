@@ -1593,6 +1593,36 @@
   },
   "cl-d451f475a51b": {
    "first_seen": "docs/DEPLOYMENT.md, cross-stack export-transition fix (vpc-contract->vpc deadlock, NetworkStack's forced AlbSecurityGroup export)"
+  },
+  "cl-ccb3e0c16e87": {
+   "first_seen": "docs/DEPLOYMENT.md, API Gateway origin (BPA-safe) section (STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw, PR #353)"
+  },
+  "cl-cb1ae062afc2": {
+   "first_seen": "docs/DEPLOYMENT.md, API Gateway origin (BPA-safe) section (PR #353)"
+  },
+  "cl-3b935095c8ca": {
+   "first_seen": "docs/DEPLOYMENT.md, API Gateway origin (BPA-safe) section, origin-verify header/WAF bullet (PR #353)"
+  },
+  "cl-cf09f8556c83": {
+   "first_seen": "docs/DEPLOYMENT.md, API Gateway origin (BPA-safe) section, smaller-surface bullet (PR #353)"
+  },
+  "cl-5187c9a508cb": {
+   "first_seen": "docs/DEPLOYMENT.md, API Gateway origin (BPA-safe) section, migration ordering paragraph (PR #353)"
+  },
+  "cl-e047d7803661": {
+   "first_seen": "docs/DEPLOYMENT.md, Isolated ECS egress section, isolated mode bullet (PR #353)"
+  },
+  "cl-c2ba389da77b": {
+   "first_seen": "docs/DEPLOYMENT.md, Isolated ECS egress section (PR #353)"
+  },
+  "cl-c97fb3cebc7e": {
+   "first_seen": "docs/DEPLOYMENT.md, Troubleshooting section, BPA heading (PR #353)"
+  },
+  "cl-0af62b497181": {
+   "first_seen": "docs/DEPLOYMENT.md, Troubleshooting section, BPA entry (PR #353)"
+  },
+  "cl-bcfabff2c6e5": {
+   "first_seen": "docs/DEPLOYMENT.md, Troubleshooting section, BPA entry, deploy-all.sh pre-flight bullet (PR #353)"
   }
  },
  "retired": {
