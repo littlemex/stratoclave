@@ -1606,12 +1606,6 @@
   "cl-cf09f8556c83": {
    "first_seen": "docs/DEPLOYMENT.md, API Gateway origin (BPA-safe) section, smaller-surface bullet (PR #353)"
   },
-  "cl-5187c9a508cb": {
-   "first_seen": "docs/DEPLOYMENT.md, API Gateway origin (BPA-safe) section, migration ordering paragraph (PR #353)"
-  },
-  "cl-872f346633ce": {
-   "first_seen": "docs/DEPLOYMENT.md, Isolated ECS egress section, isolated mode bullet (PR #353)"
-  },
   "cl-d0afa3d84ffb": {
    "first_seen": "docs/DEPLOYMENT.md, Isolated ECS egress section, Cognito-is-the-one-exception subsection (PR #353)"
   },
@@ -1629,6 +1623,24 @@
   },
   "cl-bcfabff2c6e5": {
    "first_seen": "docs/DEPLOYMENT.md, Troubleshooting section, BPA entry, deploy-all.sh pre-flight bullet (PR #353)"
+  },
+  "cl-b240e0c01c67": {
+   "first_seen": "added making apigw+isolated the default BPA-safe configuration (#352): states vpc's terminal state never built a public ALB, so apigw's one-deploy replacement is not a sixth migration state"
+  },
+  "cl-333824d66943": {
+   "first_seen": "added making apigw+isolated the default BPA-safe configuration (#352): a deployment still at public/mid-migration now also resolves to apigw, which relies on vpc's own ALB-removal dance rather than repeating it"
+  },
+  "cl-b73e612fa4ed": {
+   "first_seen": "added making apigw+isolated the default BPA-safe configuration (#352): cross-references the VPC BPA pre-flight section"
+  },
+  "cl-31c4b9b72e0a": {
+   "first_seen": "reworded from cl-872f346633ce: the `isolated` egress bullet gained a \"(default, as of the fix for #352)\" prefix"
+  },
+  "cl-3753105bd497": {
+   "first_seen": "added making apigw+isolated the default BPA-safe configuration (#352): states what check_vpc_bpa_compatibility reads and when it runs"
+  },
+  "cl-acbdda0fc2c8": {
+   "first_seen": "added making apigw+isolated the default BPA-safe configuration (#352): states the block-bidirectional + Cognito NAT Gateway exception precisely, correcting the earlier overclaim that both BPA modes were fully covered"
   }
  },
  "retired": {
@@ -1856,6 +1868,16 @@
    "disposition": "reworded-to",
    "target": "cl-bda2936c24cc",
    "why": "/v1/messages now renders thinking and accepts it back in history, so the sentence that said multi-turn thinking with tools is unsupported was narrowed to the route where that is still true; the obligation moved rather than ended"
+  },
+  "cl-5187c9a508cb": {
+   "disposition": "reworded-to",
+   "target": "cl-333824d66943",
+   "why": "restructured docs/DEPLOYMENT.md's apigw-migration section into a 3-point list for the default-flip (#352); the core claim -- apigw never touches the ALB, so it does not repeat vpc's own migration dance -- survives verbatim inside cl-333824d66943's sentence"
+  },
+  "cl-872f346633ce": {
+   "disposition": "reworded-to",
+   "target": "cl-31c4b9b72e0a",
+   "why": "the `isolated` egress bullet gained a \"(default, as of the fix for #352)\" prefix when isolated became the silent default; the rest of the sentence, and the claim, is unchanged"
   }
  },
  "detector": {

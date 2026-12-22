@@ -2781,16 +2781,6 @@
    "anchor": "boundary:the design document states the condition in the sentence"
   },
   {
-   "id": "cl-5187c9a508cb",
-   "claim": "`apigw` never touches the ALB at all — the cross-stack-export deadlock that dance exists to avoid (`AlbStack` trying to delete the public ALB's exports in the same deploy where `FrontendStack`/ `EcsStack` stop importing them) applies just the same to a direct jump from `public` (or from a mid-migration state) straight to `apigw`, for the identical reason.",
-   "anchor": "descriptive:operational description of AWS/IaC mechanics (CloudFormation cross-stack export ordering, the vpc-contract migration step) or of this document's own structure; makes no claim about this gateway's own correctness"
-  },
-  {
-   "id": "cl-872f346633ce",
-   "claim": "- `isolated`: tasks move into the `PrivateIsolated` subnet group (the same one the internal ALB already uses), lose their public IPs, and the VPC gains interface endpoints for every AWS service this backend calls at runtime except Cognito, plus gateway endpoints for DynamoDB and S3.",
-   "anchor": "descriptive:operational description of AWS/IaC mechanics (VPC subnet groups, interface/gateway VPC endpoints) or of this document's own structure; makes no claim about this gateway's own correctness"
-  },
-  {
    "id": "cl-d0afa3d84ffb",
    "claim": "`lib/network-stack.ts` therefore gives Cognito's traffic its own NAT Gateway, one per AZ, used for nothing else — every other service in this list stays on its interface or gateway endpoint, and the AWS SDK's in-VPC routes to those endpoints stay more specific than the NAT Gateway's `0.0.0.0/0` route, so this changes nothing about how the other services are reached.",
    "anchor": "descriptive:operational description of AWS/IaC mechanics (NAT Gateway, VPC route specificity) or of this document's own structure; makes no claim about this gateway's own correctness"
@@ -2819,6 +2809,36 @@
    "id": "cl-bcfabff2c6e5",
    "claim": "`iac/scripts/deploy-all.sh` also checks this automatically before every deploy and refuses with the same guidance if the selected configuration would not survive it.",
    "anchor": "boundary:the design document states the condition in the sentence"
+  },
+  {
+   "id": "cl-b240e0c01c67",
+   "claim": "`vpc` never built a public ALB, so there is nothing for `apigw` to conflict with — this is a direct replacement of one CloudFront-to-ALB hop with another, not a sixth migration state.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (the vpc-terminal-state's own absence of a public ALB, and the migration-state count this implies); makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-333824d66943",
+   "claim": "**A deployment still at `public`, or partway through the four-step `vpc-expand` -> `vpc-switch` -> `vpc-contract` -> `vpc` dance above**: the SAME deploy, with the env still unset, now resolves to `apigw` too — but `apigw` never touches the ALB at all, so it does not get its own copy of that dance; it relies on `vpc`'s.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (the apigw migration path's reliance on vpc's own four-step ALB-removal dance rather than repeating it); makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-b73e612fa4ed",
+   "claim": "If VPC BPA is active in the account/region, `check_vpc_bpa_compatibility` in `iac/scripts/deploy-all.sh` refuses the deploy before touching any stack — see \"VPC Block Public Access pre-flight\" below.",
+   "anchor": "descriptive:operational description of the deploy script's own pre-flight mechanics, and of this document's cross-reference to the section stating the full rule; makes no claim about this gateway's own request-handling correctness"
+  },
+  {
+   "id": "cl-31c4b9b72e0a",
+   "claim": "- `isolated` (default, as of the fix for #352): tasks move into the `PrivateIsolated` subnet group (the same one the internal ALB already uses), lose their public IPs, and the VPC gains interface endpoints for every AWS service this backend calls at runtime except Cognito, plus gateway endpoints for DynamoDB and S3.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (VPC subnet groups, interface/gateway VPC endpoints); makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-3753105bd497",
+   "claim": "`iac/scripts/deploy-all.sh`'s `check_vpc_bpa_compatibility` reads the account/region's actual VPC BPA setting (`aws ec2 describe-vpc-block-public-access-options`) before touching any stack, and refuses a deploy whose chosen configuration cannot survive it:",
+   "anchor": "descriptive:operational description of the deploy script's own pre-flight mechanics (which AWS API it reads and when it runs relative to the stacks); makes no claim about this gateway's own request-handling correctness"
+  },
+  {
+   "id": "cl-acbdda0fc2c8",
+   "claim": "Under `block-bidirectional` specifically, this fixes every request EXCEPT bootstrap-admin and login — Cognito's dedicated NAT Gateway is itself blocked under that mode; see [Cognito is the one exception](#cognito-is-the-one-exception).",
+   "anchor": "boundary:the sentence names its own limit (\"EXCEPT bootstrap-admin and login\") and the one mode it does not cover, rather than claiming unconditional availability under VPC BPA; the cross-reference points at the section stating the full reasoning"
   }
  ]
 }
