@@ -41,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 import uuid
 from typing import Any, AsyncGenerator, Iterator, Optional
@@ -604,6 +605,161 @@ def _reject_server_side_tools(tools: Any) -> None:
     )
 
 
+# Bedrock Converse's `toolSpec.name` constraints: a length cap of 64
+# characters, OBSERVED DIRECTLY from its own ConverseStream
+# `ValidationException` ("tool name must be <= 64 characters") against the
+# real-machine reproduction above, and a character-set restriction to
+# `[a-zA-Z0-9_-]+`, per the documented `toolSpec.name` pattern constraint
+# (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ToolSpec.html)
+# — NOT independently observed against a live request the way the length
+# cap was. BOTH are narrower than Anthropic's own Messages API limit for the
+# same field (`^[a-zA-Z0-9_-]{1,128}$`, per
+# https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools,
+# which is already restricted to this character set, so only the length cap
+# differs in practice for a name Anthropic's own API would accept at all).
+# A name between 65 and 128 characters, in that shared character set, is
+# therefore valid Anthropic API input that this Bedrock-backed route cannot
+# actually carry.
+_BEDROCK_TOOL_NAME_MAX_LEN = 64
+_BEDROCK_TOOL_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
+def _tool_use_names_in_messages(messages: Any) -> list[str]:
+    """Every `name` from a `tool_use` content block across `messages` — i.e.
+    tool names that already appear in conversation HISTORY (a prior
+    assistant turn), not just the current `tools` declaration array.
+
+    Bedrock Converse applies the same `toolSpec.name` length and character
+    constraints to `toolUse.name` wherever it appears in `messages`, not only
+    to the declared `tools` list. A client can carry forward a `tool_use`
+    block from an earlier turn — in a resumed or continued conversation —
+    for a tool that has since been renamed or removed from its current
+    `tools` list; checking only `tools` would let that stale, oversized or
+    invalid name reach Bedrock unexamined and crash the request the same way
+    the original defect did.
+    """
+    names: list[str] = []
+    if not isinstance(messages, list):
+        return names
+    for msg in messages:
+        content = getattr(msg, "content", None) if not isinstance(msg, dict) else msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                name = block.get("name")
+                if isinstance(name, str):
+                    names.append(name)
+    return names
+
+
+def _reject_invalid_tool_names(tools: Any, messages: Any = None) -> None:
+    """Refuse a request carrying a tool name Bedrock's Converse API will not
+    accept — too long (over 64 characters) or outside its allowed character
+    set (`[a-zA-Z0-9_-]+`) — with a 400 naming the tool, the violation and
+    the limit, BEFORE the request ever reaches Bedrock. Checks both the
+    current `tools` declaration array and any `tool_use` block already
+    present in `messages` (conversation history) — see
+    `_tool_use_names_in_messages`.
+
+    Without this, Bedrock's own `ValidationException` ("tool name must be <= 64
+    characters", or the character-set one for a name with e.g. a `.` or a
+    space) came back as a bare upstream `api_error` — correct in the sense
+    that it IS the real error, but naming neither which of the caller's
+    tools was invalid nor that Anthropic's own API would have accepted the
+    same name (it allows up to 128 characters in the same character set),
+    which reads as "the gateway is broken" rather than "this one tool's name
+    needs to change for this route". A name this long is realistic, not a
+    crafted edge case: an MCP client that joins a server and tool name
+    together (e.g. `<mcp-server>_<tool>___<long-command-name>`) can exceed 64
+    characters without the user ever choosing a name themselves.
+
+    Renaming the tool instead (truncate before sending, restore on the way
+    back) was considered and rejected: Anthropic's own API never renames a
+    caller's tool, so doing it here would make this route's behavior diverge
+    further from the contract it mirrors, and a reversible rename has to
+    stay correct across every `tool_use`/`tool_result` block in a multi-turn
+    conversation, not just the first request — a truncation collision between
+    two differently-named tools would be silent data corruption, not a 400.
+    See https://github.com/littlemex/stratoclave/issues/366 for the full
+    comparison against Anthropic's own tool-name limit.
+    """
+    too_long: list[str] = []
+    invalid_chars: list[str] = []
+    seen: set[str] = set()
+    tool_names: set[str] = {t.get("name") for t in tools if isinstance(t, dict)}
+
+    def _check(name: Any) -> None:
+        if not isinstance(name, str) or name in seen:
+            return
+        seen.add(name)
+        if len(name) > _BEDROCK_TOOL_NAME_MAX_LEN:
+            too_long.append(name)
+        elif not _BEDROCK_TOOL_NAME_PATTERN.fullmatch(name):
+            invalid_chars.append(name)
+
+    for t in tools:
+        if isinstance(t, dict):
+            _check(t.get("name"))
+    history_only_names = set(_tool_use_names_in_messages(messages)) - tool_names
+    for name in _tool_use_names_in_messages(messages):
+        _check(name)
+
+    if not too_long and not invalid_chars:
+        return
+
+    parts = []
+    if too_long:
+        parts.append(
+            f"over {_BEDROCK_TOOL_NAME_MAX_LEN} characters: "
+            f"{', '.join(f'{n!r} ({len(n)} chars)' for n in too_long)}"
+        )
+    if invalid_chars:
+        parts.append(
+            f"containing a character outside [a-zA-Z0-9_-]: "
+            f"{', '.join(repr(n) for n in invalid_chars)}"
+        )
+    flagged = too_long + invalid_chars
+    history_only_flagged = [n for n in flagged if n in history_only_names]
+    if history_only_flagged:
+        # Renaming the tool in the client fixes nothing here: the invalid
+        # name is already baked into a PAST `tool_use` block, not the
+        # CURRENT `tools` declaration, so the client needs to be told that
+        # explicitly rather than given advice that only applies to the
+        # current-declaration case.
+        parts.append(
+            "found only in earlier conversation history (a prior `tool_use` "
+            f"block), not in this request's current `tools` list: "
+            f"{', '.join(repr(n) for n in history_only_flagged)} — renaming the "
+            "tool now will not fix this; start a new session instead"
+        )
+    raise HTTPException(
+        status_code=400,
+        detail={
+            "type": "tool_name_too_long" if too_long and not invalid_chars else "invalid_tool_name",
+            "tools": too_long + invalid_chars,
+            "max_length": _BEDROCK_TOOL_NAME_MAX_LEN,
+            "message": (
+                "This route proxies Bedrock's Converse API, which refuses a "
+                f"tool name over {_BEDROCK_TOOL_NAME_MAX_LEN} characters or "
+                "outside [a-zA-Z0-9_-] (Anthropic's own Messages API allows "
+                "up to 128 characters in the same character set, so this is "
+                "a Bedrock-specific limit, not an Anthropic one). Invalid: "
+                f"{'; '.join(parts)}. "
+                + (
+                    "Shorten or rename the tool in your client (for an MCP "
+                    "tool, this is often `<server>_<tool-name>` — a shorter "
+                    "server alias or tool name fixes it) and retry."
+                    if len(history_only_flagged) < len(flagged)
+                    else "A tool already renamed or removed on your side "
+                    "cannot be fixed by resending this request — start a "
+                    "new session instead."
+                )
+            ),
+        },
+    )
+
+
 def _build_bedrock_kwargs(
     body: AnthropicMessagesRequest, model_id: str
 ) -> dict[str, Any]:
@@ -636,6 +792,11 @@ def _build_bedrock_kwargs(
         kwargs["system"] = system
 
     tools = getattr(body, "tools", None)
+    # Checked even when the CURRENT request declares no `tools` at all: a
+    # resumed conversation can still carry a `tool_use` block, from an
+    # earlier turn, whose name Bedrock Converse will reject — see
+    # `_tool_use_names_in_messages`.
+    _reject_invalid_tool_names(tools or [], body.messages)
     if tools:
         _reject_server_side_tools(tools)
         tool_config: dict[str, Any] = {

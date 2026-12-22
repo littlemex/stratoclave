@@ -512,7 +512,7 @@ stratoclave opencode [--model MODEL_ID] -- [opencode-args...]
 
 | Flag | Description |
 |------|-------------|
-| `--model` | Override the starting model for this invocation (e.g. `openai.gpt-6.2-sol` or `us.anthropic.claude-opus-5-6-v1:0`). |
+| `--model` | Override the starting model for this invocation (e.g. `openai.gpt-6.2-sol` or `us.anthropic.claude-opus-4-7`). |
 | `-- <args>` | Everything after `--` is passed to the `opencode` binary verbatim (e.g. `run "..."`). |
 
 Unlike `claude` and `codex` — each locked to one wire format for the life of the process — opencode is multi-provider by design: a session can switch models interactively (`/models`). So the wrapper defines up to **two** providers in the generated config, and tries to mint a single ephemeral `sk-stratoclave-*` key covering **both** scopes (TTL 30 min, marked `ephemeral=true`), falling back to a single scope — and a single provider — if the role can only be granted one:
@@ -556,7 +556,7 @@ stratoclave opencode -- run "Reply: PONG"
 stratoclave opencode --model openai.gpt-6.2-sol -- run "Plan a refactor"
 ```
 
-opencode only offers a model it has been told about: with no `--model`/`--model-pin`, the wrapper declares the deployment's advertised Anthropic default (`default_model`) and OpenAI default (`default_codex_model`) — same two ids `stratoclave claude` and `stratoclave codex` already default to — and starts on the Anthropic one. `--model <id>` (or, absent that, `--model-pin <id>`) adds that id and makes it the starting model instead, so the session never starts on a provider whose pinned header names the other family. `GET /v1/models` and `GET /openai/v1/models` on your own deployment are the authority on every other name; selecting a THIRD, undeclared id via `/models` inside an opencode session requires relaunching with `--model` set to it — see [`OPENCODE_GUIDE.md`](./OPENCODE_GUIDE.md#choosing-a-model).
+opencode only offers a model it has been told about: with no `--model`/`--model-pin`, the wrapper declares the deployment's advertised Anthropic default (`default_model`) and OpenAI default (`default_codex_model`) — same two ids `stratoclave claude` and `stratoclave codex` already default to — and starts on the Anthropic one. `--model <id>` (or, absent that, `--model-pin <id>`) adds that id and makes it the starting model instead, so the session never starts on a provider whose pinned header names the other family. A bare id's provider is decided by calling `GET /v1/models` and `GET /openai/v1/models` on your own deployment FIRST (with your Cognito session, before any key is minted) and checking which listing actually contains it — not by guessing from the id's shape, so a fully-qualified `us.openai.*`/`us.anthropic.*` inference-profile id routes correctly, the same as a short alias. Only an id neither listing mentions falls back to a name-shape guess. Selecting a THIRD, undeclared id via `/models` inside an opencode session requires relaunching with `--model` set to it — see [`OPENCODE_GUIDE.md`](./OPENCODE_GUIDE.md#choosing-a-model).
 
 ---
 

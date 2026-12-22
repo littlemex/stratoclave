@@ -92,7 +92,7 @@ enum Commands {
     Opencode {
         /// Override the starting model (`provider/model` is resolved
         /// automatically; pass just the model id, e.g. "openai.gpt-6.2-sol"
-        /// or "us.anthropic.claude-opus-5-6-v1:0").
+        /// or "us.anthropic.claude-opus-4-7").
         #[arg(long)]
         model: Option<String>,
         /// Attribution group id (x-sc-group-id header), [A-Za-z0-9._:-]{1,64}.
