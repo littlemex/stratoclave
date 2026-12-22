@@ -2758,6 +2758,57 @@
    "id": "cl-06ec2c59da4b",
    "claim": "When on, a sign-in with temporary AWS credentials must carry the scope probe and STS must answer it as an unscoped session, so credentials scoped down with `sts:GetScopedCredentials` for a tool cannot sign in; a long-term IAM user key signs in without one. On by default outside a local environment; unset or empty means on there (unlike `STRATOCLAVE_STS_AUDIENCE_REQUIRED`, where empty means off). Set it to `false` (in `iac/cdk.json`'s `context`, so the next deploy keeps it) while a sign-in role still lacks `sts:GetScopedCredentials` (which `ReadOnlyAccess` does not include), and probe answers are then only logged. See [Refusing credentials scoped down for a tool](#refusing-credentials-scoped-down-for-a-tool). Read strictly, like `STRATOCLAVE_STS_AUDIENCE_REQUIRED`.",
    "anchor": "contract:C6.14@ab14dc89"
+  },
+  {
+   "id": "cl-ccb3e0c16e87",
+   "claim": "`STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw` replaces that hop with one BPA does not block at all:",
+   "anchor": "boundary:the design document states the condition in the sentence"
+  },
+  {
+   "id": "cl-cb1ae062afc2",
+   "claim": "Authorization still happens exactly where it always has — the FastAPI backend's own Cognito JWT / `sk-stratoclave-...` API key checks, running unmodified behind this hop.",
+   "anchor": "contract:C6.1@bd43747d",
+   "note": "C6.1 commits that every route's gate runs in this backend, regardless of how the request reached it; this sentence states that the apigw ingress path does not move, duplicate, or bypass that gate — it is the same FastAPI app, unmodified, behind a different network hop. No clause enumerates \"ingress mode\" as a variable, because C6.1 is already topology-independent: it names no transport."
+  },
+  {
+   "id": "cl-3b935095c8ca",
+   "claim": "- A shared-secret header (`STRATOCLAVE_ORIGIN_VERIFY_SECRET`, sent by CloudFront's custom origin config as `X-Stratoclave-Origin-Verify`, and checked by a regional WAF Web ACL in front of the REST API) keeps a direct hit on the REST API's own public `execute-api` URL — which bypasses CloudFront, and therefore its own WAF and any edge-side rate limiting — from reaching the VPC Link at all.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (API Gateway, WAF Web ACL, CloudFront custom origin) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-cf09f8556c83",
+   "claim": "- **A smaller surface than the REST API itself describes.** A handful of REST-API-specific limits now apply to every request that did not apply on `vpc`/`public`: a 10 MB request body cap (API Gateway's own limit, not adjustable), a `WWW-Authenticate` response header remapped by API Gateway rather than passed through verbatim, one extra `X-Forwarded-For` hop, no WebSocket support (not used by this backend today, but worth stating as a boundary of this mode specifically), and API-Gateway-shaped JSON error bodies for 413/429/504/403 responses rather than the backend's own error format.",
+   "anchor": "boundary:the design document states the condition in the sentence"
+  },
+  {
+   "id": "cl-5187c9a508cb",
+   "claim": "`apigw` never touches the ALB at all — the cross-stack-export deadlock that dance exists to avoid (`AlbStack` trying to delete the public ALB's exports in the same deploy where `FrontendStack`/ `EcsStack` stop importing them) applies just the same to a direct jump from `public` (or from a mid-migration state) straight to `apigw`, for the identical reason.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (CloudFormation cross-stack export ordering, the vpc-contract migration step) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-e047d7803661",
+   "claim": "- `isolated`: tasks move into the `PrivateIsolated` subnet group (the same one the internal ALB already uses), lose their public IPs, and the VPC gains interface endpoints for every AWS service this backend calls at runtime, plus gateway endpoints for DynamoDB and S3.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (VPC subnet groups, interface/gateway VPC endpoints) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-c2ba389da77b",
+   "claim": "`STRATOCLAVE_ECS_EGRESS=isolated` is therefore required under `block-ingress` as well, not only under `block-bidirectional` — `iac/scripts/deploy-all.sh`'s VPC BPA pre-flight refuses a deploy that leaves it at `public` under either mode.",
+   "anchor": "boundary:the design document states the condition in the sentence"
+  },
+  {
+   "id": "cl-c97fb3cebc7e",
+   "claim": "### Every request through CloudFront times out or errors after VPC Block Public Access was turned on",
+   "anchor": "descriptive:this document's own structure (a troubleshooting section heading, not a claim about this gateway's behaviour)"
+  },
+  {
+   "id": "cl-0af62b497181",
+   "claim": "VPC Block Public Access (BPA), in either mode, unconditionally blocks a CloudFront VPC origin and a public ALB — so this stops every `STRATOCLAVE_CLOUDFRONT_ORIGIN` value except `apigw`.",
+   "anchor": "boundary:the design document states the condition in the sentence"
+  },
+  {
+   "id": "cl-bcfabff2c6e5",
+   "claim": "`iac/scripts/deploy-all.sh` also checks this automatically before every deploy and refuses with the same guidance if the selected configuration would not survive it.",
+   "anchor": "boundary:the design document states the condition in the sentence"
   }
  ]
 }
