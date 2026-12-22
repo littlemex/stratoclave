@@ -19,10 +19,10 @@ pytest-cov==7.1.0
 # worker gets its own. Measured on 10 cores: 12m32s serial, 4m51s at -n 8, with identical
 # pass/skip/xfail counts across two runs and two distribution modes. `--dist loadfile` is
 # SLOWER (5m52s) because pinning a file to one worker traps the 90s test.
-pytest-xdist==3.8.0
+pytest-xdist==3.9.0
 
 # AWS SDK mock for backend tests
-moto[dynamodb,cognitoidp,sts]==5.2.5
+moto[dynamodb,cognitoidp,sts]==5.2.7
 # moto[cognitoidp] uses joserfc to sign its fake JWTs.
 # joserfc 1.6.3 fixed CVE-2026-27932 (CPU exhaustion via unbounded
 # PBES2 p2c parameter); 1.7.5 and 1.7.6 fixed CVE-2026-119283 and
@@ -31,15 +31,15 @@ moto[dynamodb,cognitoidp,sts]==5.2.5
 joserfc==1.8.0
 
 # Linting / formatting
-ruff==0.17.6
+ruff==0.17.8
 
 # Formal / property-based tests for the pooled-billing logic.
 # test_billing_formal_z3.py proves the concurrency invariants with an SMT
 # solver (all interleavings, not examples); test_billing_stateful.py fuzzes
 # the reserve/settle/release/reap/set-limit lifecycle with Hypothesis against
 # billing/ledger.py (the executable spec of the DynamoDB money logic).
-z3-solver==5.4.1.0
-hypothesis==6.170.17
+z3-solver==5.5.0.0
+hypothesis==6.177.1
 
 # Parses the machine-readable coverage.yaml each workshop scenario carries
 # (scenarios/_schema/coverage.py). Dev/CI only — the workshop tooling never
