@@ -542,7 +542,10 @@ fn extract_balanced_json(s: &str) -> Option<String> {
 /// guessing when that field is genuinely absent (e.g. a 404 has no `wall`).
 fn format_gateway_rejection(status: u16, body_json: &str) -> String {
     let parsed: Option<serde_json::Value> = serde_json::from_str(body_json).ok();
-    let detail = parsed.as_ref().and_then(|v| v.get("detail")).or(parsed.as_ref());
+    let detail = parsed
+        .as_ref()
+        .and_then(|v| v.get("detail"))
+        .or(parsed.as_ref());
     let get_str = |key: &str| detail.and_then(|d| d.get(key)).and_then(|v| v.as_str());
     let message = get_str("message");
     let wall = get_str("wall");
@@ -688,23 +691,39 @@ stream_idle_timeout_ms = 600000
     )
 }
 
+/// Strip a leading `us.openai.` or `openai.` prefix, leaving the bare model
+/// family name (e.g. `us.openai.gpt-6.3-astra` -> `gpt-6.3-astra`). Used so
+/// a lookup table keyed on the short family name also matches the
+/// fully-qualified inference-profile id form `GET /openai/v1/models` lists
+/// as an alias — since `ModelCatalog` (opencode_cmd.rs) now lets that full
+/// form reach here as a declared model id, a table that only recognized the
+/// short/`openai.`-prefixed forms would silently size a real model (e.g.
+/// `us.openai.gpt-6.3-astra`, 1,050,000 tokens) using the 200k/128k
+/// catch-all default instead of its real limit.
+pub(crate) fn bare_openai_family(model: &str) -> &str {
+    model
+        .strip_prefix("us.openai.")
+        .or_else(|| model.strip_prefix("openai."))
+        .unwrap_or(model)
+}
+
 /// Codex needs an explicit `model_context_window` for any model id
 /// that is not in its built-in catalog. The values here mirror the
 /// public spec for the GPT-5 family on Bedrock; non-matching ids fall
 /// back to a 200k window so codex still has a non-zero number to
 /// reason about (codex itself only uses this for prompt budgeting).
 pub(crate) fn codex_context_window_for(model: &str) -> u64 {
-    match model {
-        "openai.gpt-5.4" | "gpt-5.4" => 400_000,
-        "openai.gpt-5.5" | "gpt-5.5" => 400_000,
-        "openai.gpt-5.6-sol" | "gpt-5.6-sol" => 400_000,
-        "openai.gpt-5.6-terra" | "gpt-5.6-terra" => 400_000,
+    match bare_openai_family(model) {
+        "gpt-5.4" => 400_000,
+        "gpt-5.5" => 400_000,
+        "gpt-5.6-sol" => 400_000,
+        "gpt-5.6-terra" => 400_000,
         // AWS's own model card states 1,050,000 (max output 128,000), not the 400k the GPT-5.x
         // family uses: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html
-        "openai.gpt-6.2-sol" | "gpt-6.2-sol" => 1_050_000,
+        "gpt-6.2-sol" => 1_050_000,
         // Same 1,050,000 on its own card (max output 130,000):
         // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html
-        "openai.gpt-6.3-astra" | "gpt-6.3-astra" => 1_050_000,
+        "gpt-6.3-astra" => 1_050_000,
         _ => 200_000,
     }
 }
@@ -798,7 +817,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn temp_config_disables_project_root_markers() {
         let body = codex_config_body(
@@ -853,8 +871,12 @@ mod tests {
             // Four headers, each at ITS max: the tag shares the 64-char id bound, and the
             // point of the property is the total emitted size, so leaving it out would test a
             // smaller worst case than the one that ships.
-            let (g, w, p, tt) =
-                (gen(64, false), gen(64, false), gen(128, true), gen(64, false));
+            let (g, w, p, tt) = (
+                gen(64, false),
+                gen(64, false),
+                gen(128, true),
+                gen(64, false),
+            );
             let h = ScHeaders::validated(
                 Some(g.clone()),
                 Some(w.clone()),
@@ -945,6 +967,26 @@ mod tests {
         assert_eq!(codex_context_window_for("future-model"), 200_000);
     }
 
+    #[test]
+    fn context_window_table_matches_the_full_inference_profile_id_too() {
+        // `ModelCatalog` (opencode_cmd.rs) can now declare the fully-qualified
+        // `us.openai.*` profile id as a model, not just its short alias —
+        // this table must size it the same, not silently fall through to the
+        // 200k catch-all default (Major-9 finding).
+        assert_eq!(
+            codex_context_window_for("us.openai.gpt-6.2-sol"),
+            codex_context_window_for("gpt-6.2-sol")
+        );
+        assert_eq!(
+            codex_context_window_for("us.openai.gpt-6.3-astra"),
+            codex_context_window_for("gpt-6.3-astra")
+        );
+        assert_eq!(
+            codex_context_window_for("us.openai.gpt-6.3-astra"),
+            1_050_000
+        );
+    }
+
     /// The exact line codex-cli 0.141.0 printed against a live gateway 402
     /// (scquota, 2026-09-02, pool budget forced to $0.01 to reproduce). Pinned
     /// verbatim so a change in either codex's log format or our parser is
@@ -1018,7 +1060,10 @@ mod tests {
         // First fragment: marker + opening brace, JSON unbalanced. Nothing to
         // print yet — but (unlike the old behavior) nothing is discarded either.
         assert_eq!(handle_stderr_line(REAL_402_SPLIT[0], &mut pending), None);
-        assert!(pending.is_some(), "must start accumulating after fragment 1");
+        assert!(
+            pending.is_some(),
+            "must start accumulating after fragment 1"
+        );
         // Second fragment: still doesn't close (ends mid-object, before the
         // pricing_version/priced_at/closing-braces tail).
         assert_eq!(handle_stderr_line(REAL_402_SPLIT[1], &mut pending), None);
@@ -1055,7 +1100,8 @@ mod tests {
         // Requirement: 429 stays exempt from the whole mechanism, including
         // the multi-line path — a retryable status must never start (or be
         // mistaken for) an accumulation, on any fragment.
-        let line = r#"ERROR: unexpected status 429 Too Many Requests: {"detail":{"message":"slow down"#;
+        let line =
+            r#"ERROR: unexpected status 429 Too Many Requests: {"detail":{"message":"slow down"#;
         let mut pending = None;
         assert_eq!(handle_stderr_line(line, &mut pending), None);
         assert!(pending.is_none(), "429 must never start an accumulation");
