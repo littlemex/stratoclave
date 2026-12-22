@@ -999,9 +999,10 @@ gateway) that VPC BPA blocks regardless of which ingress mode is in use.
 - `isolated`: tasks move into the `PrivateIsolated` subnet group (the same
   one the internal ALB already uses), lose their public IPs, and the VPC
   gains interface endpoints for every AWS service this backend calls at
-  runtime, plus gateway endpoints for DynamoDB and S3. None of this depends
-  on an internet gateway or a NAT Gateway, so none of it is affected by VPC
-  BPA in either mode.
+  runtime except Cognito, plus gateway endpoints for DynamoDB and S3. That
+  traffic depends on neither an internet gateway nor a NAT Gateway, so none
+  of it is affected by VPC BPA in either mode. Cognito is a deliberate,
+  narrower exception — see below.
 
 ```bash
 export STRATOCLAVE_ECS_EGRESS=isolated
@@ -1017,25 +1018,59 @@ therefore required under `block-ingress` as well, not only under
 `block-bidirectional` — `iac/scripts/deploy-all.sh`'s VPC BPA pre-flight
 refuses a deploy that leaves it at `public` under either mode.
 
-The same real-machine pass also found `isolated` egress breaking every
-Cognito Admin API call the backend makes — bootstrap's own `AdminCreateUser`
-included, and, because the backend's own login path also calls
-`AdminInitiateAuth`, login too — the moment they went through the
-`cognito-idp` interface VPC endpoint this mode adds, with
-`InvalidParameterException: PrivateLink access is disabled for the user
-pool that has ManagedLogin configured`. Pinning only the Hosted UI domain's
-own branding (`UserPoolDomain`'s `managedLoginVersion`) to
-`CLASSIC_HOSTED_UI` was tried first and confirmed, on the same hardware,
-NOT to fix this by itself. The actual cause is the user pool's *feature
-plan*: CDK's own default for a brand-new pool, `FeaturePlan.ESSENTIALS`,
-enables the Managed Login sign-in infrastructure at the pool-tier level,
-independent of the domain's branding choice, and any `ESSENTIALS`/`PLUS`
-pool refuses Admin API calls made over PrivateLink. `lib/cognito-stack.ts`
-now pins `featurePlan: FeaturePlan.LITE` explicitly — this stack uses none
-of the Essentials/Plus-only features (`passwordHistorySize`, threat
-protection) — and keeps the domain pinned to `CLASSIC_HOSTED_UI` on top of
-that. An existing deployment on `ESSENTIALS`/`PLUS` needs the same change
-applied and redeployed before turning `isolated` egress on.
+### Cognito is the one exception
+
+The same real-machine pass found `isolated` egress breaking every Cognito
+API call the backend makes — not just the Admin-prefixed ones. Bootstrap's
+own `AdminCreateUser`, the backend's login path's `AdminInitiateAuth`, and
+even a plain (non-admin) `InitiateAuth` probed directly from inside the
+running ECS task all failed identically, with `InvalidParameterException:
+PrivateLink access is disabled for the user pool that has ManagedLogin
+configured`, the moment they went through the `cognito-idp` interface VPC
+endpoint this mode used to add.
+
+Two theories were tried and ruled out on that same hardware, in this order:
+
+1. Pinning only the Hosted UI domain's own branding
+   (`UserPoolDomain`'s `managedLoginVersion`) to `CLASSIC_HOSTED_UI` — no
+   effect, the identical error recurred after redeploying and forcing a
+   new ECS deployment.
+2. Pinning the user pool's *feature plan* (`UserPoolTier`) to `LITE`
+   instead of CDK's default `ESSENTIALS` for a new pool — also no effect,
+   the identical error recurred again.
+
+A third, more direct test settled it: `ecs execute-command` into the
+running backend task and call Cognito's API directly with boto3, once
+against the real pool (which has a domain) and once against a brand-new,
+domain-LESS throwaway pool created only for this comparison, both over the
+identical `cognito-idp` VPC endpoint, both at the same feature plan. The
+domain-less pool's `DescribeUserPool` succeeded; the real pool's
+`DescribeUserPool`, `ListUsers`, `AdminCreateUser` and plain `InitiateAuth`
+all failed with the same error. The trigger is simply **having a Hosted UI
+domain attached at all** — not the pool's feature plan, not the domain's
+branding version. Since this backend's own Hosted UI domain is required
+unconditionally (`/.well-known/stratoclave-config` needs `COGNITO_DOMAIN`
+regardless of entry mode — see [What this path does not
+provide](#what-this-path-does-not-provide)), there is no Cognito or CDK
+setting that lets `isolated` mode reach this pool's IDP API over
+PrivateLink.
+
+`lib/network-stack.ts` therefore gives Cognito's traffic its own NAT
+Gateway, one per AZ, used for nothing else — every other service in this
+list stays on its interface or gateway endpoint, and the AWS SDK's
+in-VPC routes to those endpoints stay more specific than the NAT
+Gateway's `0.0.0.0/0` route, so this changes nothing about how the other
+services are reached. It does narrow the BPA guarantee for exactly two
+backend code paths: bootstrap-admin and login, the only two that call
+Cognito's IDP API, survive `block-ingress` (NAT Gateway egress is on that
+mode's exemption list — the same fact the `public` bullet above already
+depends on) but do **not** survive `block-bidirectional` (which blocks NAT
+Gateway egress too), even under `isolated` mode. Every other backend code
+path — every `/v1/messages` and `/openai/v1/responses` call, and this
+backend's own egress to Bedrock, STS, DynamoDB, ECR and CloudWatch Logs —
+is unaffected by BPA in either mode, same as before. An existing
+deployment with a Cognito domain already attached needs no migration: the
+NAT Gateway is new infrastructure, not a change to the existing pool.
 
 ### Verifying a deployment
 

@@ -511,20 +511,23 @@ export class NetworkStack extends cdk.Stack {
       allowAllOutbound: false,
     });
     if (ecsEgressMode === 'isolated') {
-      // `'isolated'` (`lib/egress-config.ts`): ECS's own egress never
-      // reaches the internet gateway at all — every AWS API call this
-      // backend makes at runtime goes to an interface VPC endpoint (or, for
-      // DynamoDB/S3, a gateway endpoint) inside this same VPC, over ordinary
-      // intra-VPC routing. Narrower than the `'public'` rule above (THIS
-      // VPC's CIDR only, not the whole internet) — a strict tightening, not
-      // just a different shape, which is why this branch does not also need
-      // its own P0-9-style security writeup: the endpoints' own security
-      // group (`vpcEndpointSecurityGroup` below) is the thing that actually
-      // decides which AWS APIs are reachable, and it admits only this SG.
+      // `'isolated'` (`lib/egress-config.ts`): almost all of ECS's own
+      // egress never reaches an internet gateway or a NAT Gateway at all —
+      // every AWS API call this backend makes at runtime except Cognito's
+      // goes to an interface VPC endpoint (or, for DynamoDB/S3, a gateway
+      // endpoint) inside this same VPC, over ordinary intra-VPC routing.
+      // Narrower than the `'public'` rule above (THIS VPC's CIDR, not the
+      // whole internet) for that traffic — a strict tightening, not just a
+      // different shape, which is why this branch does not also need its
+      // own P0-9-style security writeup for those services: the
+      // endpoints' own security group (`vpcEndpointSecurityGroup` below)
+      // is the thing that actually decides which AWS APIs are reachable,
+      // and it admits only this SG. Cognito is the one exception, further
+      // down this branch, with its own NAT Gateway and its own rule.
       this.ecsSecurityGroup.addEgressRule(
         ec2.Peer.ipv4(this.vpc.vpcCidrBlock),
         ec2.Port.tcp(443),
-        'HTTPS to in-VPC interface endpoints only (Bedrock, STS, Cognito, ECR, CloudWatch, SSM, Secrets Manager, Price List)',
+        'HTTPS to in-VPC interface endpoints only (Bedrock, STS, ECR, CloudWatch, SSM, Secrets Manager, Price List) — Cognito has its own rule below, it is not reachable this way',
       );
       this.ecsSecurityGroup.addEgressRule(
         ec2.Peer.ipv4(this.vpc.vpcCidrBlock),
@@ -556,11 +559,24 @@ export class NetworkStack extends cdk.Stack {
       // own "not supported in this region" error loudly rather than
       // silently degrading a cost-calculation feature that is not on the
       // request hot path.
+      // `cognito-idp` is deliberately NOT in this map. Confirmed on real
+      // hardware (`scbpav1`, 2026-12-22): once a user pool has ANY Hosted
+      // UI domain attached — which `lib/cognito-stack.ts` always creates,
+      // every entry mode, because `/.well-known/stratoclave-config` needs
+      // `COGNITO_DOMAIN` unconditionally — Cognito refuses EVERY
+      // `cognito-idp` API call made through that pool's own interface VPC
+      // endpoint, admin and non-admin alike, with `InvalidParameterException:
+      // PrivateLink access is disabled for the user pool that has
+      // ManagedLogin configured`. Neither the pool's `featurePlan` nor the
+      // domain's `managedLoginVersion` changes this (both tried, both ruled
+      // out — see `lib/cognito-stack.ts`'s comment on `addDomain`). An
+      // interface endpoint for this service would therefore be a resource
+      // that exists only to fail every call sent through it. Cognito's own
+      // traffic gets a dedicated NAT Gateway path below instead.
       const interfaceServices: Record<string, ec2.InterfaceVpcEndpointAwsService> = {
         BedrockRuntime: ec2.InterfaceVpcEndpointAwsService.BEDROCK_RUNTIME,
         Bedrock: ec2.InterfaceVpcEndpointAwsService.BEDROCK,
         Sts: ec2.InterfaceVpcEndpointAwsService.STS,
-        CognitoIdp: ec2.InterfaceVpcEndpointAwsService.COGNITO_IDP,
         EcrApi: ec2.InterfaceVpcEndpointAwsService.ECR,
         EcrDkr: ec2.InterfaceVpcEndpointAwsService.ECR_DOCKER,
         Logs: ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS,
@@ -661,6 +677,57 @@ export class NetworkStack extends cdk.Stack {
         ec2.Peer.prefixList(dynamoDbPrefixListId),
         ec2.Port.tcp(443),
         'HTTPS to the DynamoDB gateway endpoint',
+      );
+
+      // Cognito's IDP API cannot be served over PrivateLink for this pool
+      // (see the comment on `interfaceServices` above and
+      // `lib/cognito-stack.ts`) — the only escape left is the same path
+      // `ecsEgressMode: 'public'` already relies on for everything: a
+      // route to the internet, through a NAT Gateway rather than a public
+      // IP on the task itself. Cognito does not publish a managed prefix
+      // list the way S3/DynamoDB do, so this cannot be scoped tighter than
+      // "the internet" the way the two egress rules above are — this is
+      // the one deliberate, documented exception to "isolated mode's own
+      // egress never reaches an internet gateway or a NAT Gateway", not an
+      // oversight. It changes the BPA story for exactly this traffic:
+      // `block-ingress` still allows it (NAT Gateway egress is on that
+      // mode's exemption list, the same fact `lib/egress-config.ts`'s
+      // 'public' branch already depends on), but `block-bidirectional`
+      // would not — meaning bootstrap-admin and login (the only two
+      // backend code paths that call Cognito's IDP API) do not survive
+      // `block-bidirectional` under `isolated` mode, even though every
+      // other service this stack calls still does. One NAT Gateway per AZ
+      // that already hosts a `PrivateIsolated` subnet, each with its own
+      // Elastic IP — this is new, byte-for-byte opt-in cost
+      // (`ecsEgressMode: 'isolated'` only), not something every BPA-safe
+      // deployment pays for.
+      const cognitoNatGatewayIds: string[] = this.vpc.publicSubnets.map(
+        (publicSubnet, i) => {
+          const eip = new ec2.CfnEIP(this, `CognitoNatEip${i}`, {
+            domain: 'vpc',
+            tags: [{ key: 'Name', value: `${props.prefix}-cognito-nat-eip-${i}` }],
+          });
+          const natGateway = new ec2.CfnNatGateway(this, `CognitoNatGateway${i}`, {
+            subnetId: publicSubnet.subnetId,
+            allocationId: eip.attrAllocationId,
+            tags: [{ key: 'Name', value: `${props.prefix}-cognito-nat-${i}` }],
+          });
+          return natGateway.ref;
+        },
+      );
+      this.vpc.isolatedSubnets.forEach((isolatedSubnet, i) => {
+        new ec2.CfnRoute(this, `CognitoNatRoute${i}`, {
+          routeTableId: isolatedSubnet.routeTable.routeTableId,
+          destinationCidrBlock: '0.0.0.0/0',
+          natGatewayId: cognitoNatGatewayIds[i % cognitoNatGatewayIds.length],
+        });
+      });
+      this.ecsSecurityGroup.addEgressRule(
+        ec2.Peer.anyIpv4(),
+        ec2.Port.tcp(443),
+        'HTTPS to Cognito over the dedicated NAT Gateway above — the one ' +
+          'exception to this mode\'s "in-VPC endpoints only" rule, because ' +
+          'Cognito refuses PrivateLink for this pool (see the comment above).',
       );
     } else {
       this.ecsSecurityGroup.addEgressRule(

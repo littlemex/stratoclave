@@ -27,9 +27,22 @@
  *   - `isolated`: ECS tasks move into the VPC's existing `PRIVATE_ISOLATED`
  *     subnets (the same ones the internal ALB already uses — no new subnet
  *     type), lose their public IPs, and the VPC gains interface endpoints
- *     for every AWS service the backend calls at runtime plus gateway
- *     endpoints for DynamoDB and S3. None of this depends on an internet
- *     gateway or a NAT Gateway, so it is unaffected by BPA in either mode.
+ *     for every AWS service the backend calls at runtime (Bedrock, STS,
+ *     ECR, CloudWatch Logs, SSM, Secrets Manager, Price List) plus gateway
+ *     endpoints for DynamoDB and S3. That traffic depends on neither an
+ *     internet gateway nor a NAT Gateway, so it is unaffected by BPA in
+ *     either mode. Cognito's IDP API is the one deliberate exception:
+ *     confirmed on real hardware (`lib/network-stack.ts`'s
+ *     `ecsEgressMode === 'isolated'` branch, `lib/cognito-stack.ts`) that
+ *     Cognito refuses every `cognito-idp` call over PrivateLink once the
+ *     pool has a Hosted UI domain — which this backend always creates — so
+ *     that one service gets a NAT Gateway dedicated to it instead. Only
+ *     the two backend code paths that call it (bootstrap-admin, login) are
+ *     therefore unaffected by `block-ingress` but NOT by
+ *     `block-bidirectional` even in `isolated` mode; everything else this
+ *     backend does (every `/v1/messages`, `/openai/v1/responses` call, and
+ *     its own egress to Bedrock/STS/DynamoDB/ECR/Logs) is unaffected by
+ *     BPA in either mode, same as the rest of this bullet.
  */
 
 export type EcsEgressMode = 'public' | 'isolated';

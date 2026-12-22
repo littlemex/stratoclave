@@ -2786,9 +2786,19 @@
    "anchor": "descriptive:operational description of AWS/IaC mechanics (CloudFormation cross-stack export ordering, the vpc-contract migration step) or of this document's own structure; makes no claim about this gateway's own correctness"
   },
   {
-   "id": "cl-e047d7803661",
-   "claim": "- `isolated`: tasks move into the `PrivateIsolated` subnet group (the same one the internal ALB already uses), lose their public IPs, and the VPC gains interface endpoints for every AWS service this backend calls at runtime, plus gateway endpoints for DynamoDB and S3.",
+   "id": "cl-872f346633ce",
+   "claim": "- `isolated`: tasks move into the `PrivateIsolated` subnet group (the same one the internal ALB already uses), lose their public IPs, and the VPC gains interface endpoints for every AWS service this backend calls at runtime except Cognito, plus gateway endpoints for DynamoDB and S3.",
    "anchor": "descriptive:operational description of AWS/IaC mechanics (VPC subnet groups, interface/gateway VPC endpoints) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-d0afa3d84ffb",
+   "claim": "`lib/network-stack.ts` therefore gives Cognito's traffic its own NAT Gateway, one per AZ, used for nothing else — every other service in this list stays on its interface or gateway endpoint, and the AWS SDK's in-VPC routes to those endpoints stay more specific than the NAT Gateway's `0.0.0.0/0` route, so this changes nothing about how the other services are reached.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (NAT Gateway, VPC route specificity) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-6bddccdb3c68",
+   "claim": "It does narrow the BPA guarantee for exactly two backend code paths: bootstrap-admin and login, the only two that call Cognito's IDP API, survive `block-ingress` (NAT Gateway egress is on that mode's exemption list — the same fact the `public` bullet above already depends on) but do **not** survive `block-bidirectional` (which blocks NAT Gateway egress too), even under `isolated` mode.",
+   "anchor": "boundary:the design document states the condition in the sentence"
   },
   {
    "id": "cl-c2ba389da77b",

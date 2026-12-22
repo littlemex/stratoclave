@@ -95,7 +95,7 @@ describe('NetworkStack: apigw NLB security group and ecsEgressMode', () => {
       template.resourceCountIs('AWS::EC2::VPCEndpoint', 0);
     });
 
-    test('"isolated": ecsAssignPublicIp is false, ecsSecurityGroup egress narrows to the VPC CIDR (not 0.0.0.0/0)', () => {
+    test('"isolated": ecsAssignPublicIp is false, ecsSecurityGroup egress narrows to the VPC CIDR plus one deliberate 0.0.0.0/0 exception for Cognito (not a general internet rule)', () => {
       const { stack, template } = synth({ ecsEgressMode: 'isolated' });
       expect(stack.ecsAssignPublicIp).toBe(false);
 
@@ -107,26 +107,59 @@ describe('NetworkStack: apigw NLB security group and ecsEgressMode', () => {
       const ids = Object.keys(sgs);
       expect(ids).toHaveLength(1);
       const egress = sgs[ids[0]].Properties.SecurityGroupEgress ?? [];
-      const allowsAllIpv4 = egress.some(
-        (rule: any) => rule.CidrIp === '0.0.0.0/0' && rule.IpProtocol !== undefined,
+      // Cognito refuses PrivateLink for this pool (see cognito-stack.ts),
+      // so its traffic gets exactly one narrow exception: 0.0.0.0/0 on
+      // :443 only, routed out through the dedicated NAT Gateway below, not
+      // a blanket internet-egress rule. UDP/53 (DNS) stays VPC-CIDR-only —
+      // Cognito's own DNS resolution does not need this exception.
+      const allowsAllIpv4Tcp443 = egress.some(
+        (rule: any) =>
+          rule.CidrIp === '0.0.0.0/0' && rule.IpProtocol === 'tcp' && rule.FromPort === 443,
       );
-      expect(allowsAllIpv4).toBe(false);
+      expect(allowsAllIpv4Tcp443).toBe(true);
+      const allowsAllIpv4Udp = egress.some(
+        (rule: any) => rule.CidrIp === '0.0.0.0/0' && rule.IpProtocol === 'udp',
+      );
+      expect(allowsAllIpv4Udp).toBe(false);
     });
 
-    test('"isolated": interface endpoints for every runtime AWS service, plus DynamoDB + S3 gateway endpoints', () => {
+    test('"isolated": interface endpoints for every runtime AWS service except Cognito (which cannot be reached over PrivateLink for this pool), plus DynamoDB + S3 gateway endpoints', () => {
       const { template } = synth({ ecsEgressMode: 'isolated' });
-      // 12 interface endpoints (BedrockRuntime, Bedrock, Sts, CognitoIdp,
-      // EcrApi, EcrDkr, Logs, Ssm, SsmMessages, Ec2Messages, SecretsManager,
-      // PricingApi) + 2 gateway endpoints (DynamoDB, S3) = 14 total.
-      template.resourceCountIs('AWS::EC2::VPCEndpoint', 14);
+      // 11 interface endpoints (BedrockRuntime, Bedrock, Sts, EcrApi,
+      // EcrDkr, Logs, Ssm, SsmMessages, Ec2Messages, SecretsManager,
+      // PricingApi — deliberately NOT CognitoIdp, see network-stack.ts's
+      // comment on `interfaceServices`) + 2 gateway endpoints (DynamoDB,
+      // S3) = 13 total.
+      template.resourceCountIs('AWS::EC2::VPCEndpoint', 13);
       const interfaceEndpoints = template.findResources('AWS::EC2::VPCEndpoint', {
         Properties: Match.objectLike({ VpcEndpointType: 'Interface' }),
       });
-      expect(Object.keys(interfaceEndpoints)).toHaveLength(12);
+      expect(Object.keys(interfaceEndpoints)).toHaveLength(11);
+      const noCognitoEndpoint = Object.values(interfaceEndpoints).every(
+        (r: any) =>
+          !JSON.stringify(r.Properties.ServiceName).toLowerCase().includes('cognito'),
+      );
+      expect(noCognitoEndpoint).toBe(true);
       const gatewayEndpoints = template.findResources('AWS::EC2::VPCEndpoint', {
         Properties: Match.objectLike({ VpcEndpointType: 'Gateway' }),
       });
       expect(Object.keys(gatewayEndpoints)).toHaveLength(2);
+    });
+
+    test('"isolated": a NAT Gateway dedicated to Cognito exists per AZ, with a 0.0.0.0/0 route from the isolated subnets to it (real-hardware fix: PrivateLink refuses this pool\'s IDP API once it has a Hosted UI domain, every other service stays endpoint-only)', () => {
+      const { template } = synth({ ecsEgressMode: 'isolated' });
+      template.resourceCountIs('AWS::EC2::NatGateway', 2);
+      template.resourceCountIs('AWS::EC2::EIP', 2);
+      const routes = template.findResources('AWS::EC2::Route', {
+        Properties: Match.objectLike({ DestinationCidrBlock: '0.0.0.0/0' }),
+      });
+      const natRoutes = Object.values(routes).filter((r: any) => r.Properties.NatGatewayId);
+      expect(natRoutes).toHaveLength(2);
+    });
+
+    test('"public": no NAT Gateway at all (unchanged — only "isolated" mode\'s Cognito exception needs one)', () => {
+      const { template } = synth({ ecsEgressMode: 'public' });
+      template.resourceCountIs('AWS::EC2::NatGateway', 0);
     });
 
     test('"isolated": ecsSecurityGroup also egresses to the S3 and DynamoDB gateway endpoints\' prefix lists on :443 (real-hardware regression: without this, ECR image-layer pulls — served from S3 — time out, and the ECS task never starts)', () => {
@@ -188,6 +221,6 @@ describe('NetworkStack: apigw NLB security group and ecsEgressMode', () => {
     const { stack, template } = synth({ cloudfrontOrigin: 'apigw', ecsEgressMode: 'isolated' });
     expect(stack.apiGatewayNlbSecurityGroup).toBeDefined();
     expect(stack.ecsAssignPublicIp).toBe(false);
-    template.resourceCountIs('AWS::EC2::VPCEndpoint', 14);
+    template.resourceCountIs('AWS::EC2::VPCEndpoint', 13);
   });
 });

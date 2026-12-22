@@ -1609,8 +1609,14 @@
   "cl-5187c9a508cb": {
    "first_seen": "docs/DEPLOYMENT.md, API Gateway origin (BPA-safe) section, migration ordering paragraph (PR #353)"
   },
-  "cl-e047d7803661": {
+  "cl-872f346633ce": {
    "first_seen": "docs/DEPLOYMENT.md, Isolated ECS egress section, isolated mode bullet (PR #353)"
+  },
+  "cl-d0afa3d84ffb": {
+   "first_seen": "docs/DEPLOYMENT.md, Isolated ECS egress section, Cognito-is-the-one-exception subsection (PR #353)"
+  },
+  "cl-6bddccdb3c68": {
+   "first_seen": "docs/DEPLOYMENT.md, Isolated ECS egress section, Cognito-is-the-one-exception subsection (PR #353)"
   },
   "cl-c2ba389da77b": {
    "first_seen": "docs/DEPLOYMENT.md, Isolated ECS egress section (PR #353)"

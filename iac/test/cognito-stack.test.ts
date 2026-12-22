@@ -67,30 +67,4 @@ describe('CognitoStack', () => {
     template.hasOutput('OidcIssuerUrl', {});
   });
 
-  // COG-06: the user pool is pinned to the LITE feature plan (P0).
-  // Confirmed on real hardware: CDK's own default for a brand-new pool,
-  // `FeaturePlan.ESSENTIALS`, enables Managed Login sign-in
-  // infrastructure at the pool-tier level and fails every Admin API call
-  // (AdminCreateUser, AdminInitiateAuth) once it goes through the
-  // `cognito-idp` interface VPC endpoint (`ecsEgressMode: 'isolated'`),
-  // with "PrivateLink access is disabled for the user pool that has
-  // ManagedLogin configured." Pinning only the Hosted UI domain's own
-  // branding did NOT fix this on its own (see the next test) — only
-  // `UserPoolTier: 'LITE'` did, confirmed on the same hardware.
-  test('the user pool is pinned to the LITE feature plan, not Essentials/Plus', () => {
-    template.hasResourceProperties('AWS::Cognito::UserPool', {
-      UserPoolTier: 'LITE',
-    });
-  });
-
-  // COG-07: the Hosted UI domain is pinned to CLASSIC_HOSTED_UI (P1),
-  // kept alongside COG-06 rather than relying on whatever branding AWS
-  // defaults a brand-new domain to. `ManagedLoginVersion: 1` is
-  // `CLASSIC_HOSTED_UI` (`aws-cdk-lib`'s `ManagedLoginVersion` enum; `2` is
-  // `NEWER_MANAGED_LOGIN`).
-  test('the Hosted UI domain is pinned to CLASSIC_HOSTED_UI, not ManagedLogin', () => {
-    template.hasResourceProperties('AWS::Cognito::UserPoolDomain', {
-      ManagedLoginVersion: 1,
-    });
-  });
 });
