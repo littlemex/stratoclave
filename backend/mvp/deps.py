@@ -26,7 +26,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
@@ -42,6 +42,7 @@ from jwt.exceptions import PyJWTError
 
 from dynamo import (
     ApiKeysRepository,
+    IdleTimeoutCheckUnavailable,
     REUSE_LEEWAY_SECONDS,
     UsersRepository,
     hash_api_key,
@@ -462,6 +463,45 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         if expires_at <= now_iso:
             raise _reject("expired")
 
+    # Idle timeout (separate from the absolute expires_at above): rejects a key
+    # that has gone unused for longer than idle_timeout_minutes, even though its
+    # absolute expiry is still far off. Opt-in via idle_timeout_minutes on the
+    # key record; a key without it takes the unchanged path below.
+    #
+    # Computed HERE -- before the PENDING block -- but NOT enforced yet for a
+    # PENDING candidate: enforcing it immediately, ahead of that block's own
+    # abandoned/reuse classification, would let an idle-but-abandoned
+    # candidate exit via the opaque "idle_timeout" 401 before reuse detection
+    # ever ran, silently swallowing a kill #349 intends. Enforcing it only
+    # AFTER promote_pending() would be worse: the review round that found
+    # this (2026-12-22) traced a request where `idle_timeout_minutes` was
+    # shorter than `PENDING_WINDOW_MINUTES` (60) -- the candidate's own idle
+    # clock runs from its `created_at` (mint time), since a PENDING row is
+    # never used before this, its first presentation, so its *effective*
+    # confirmation window is `min(60, idle_timeout_minutes)` minutes, not the
+    # full 60. A candidate presented for the first time just past that
+    # shorter window would otherwise get PROMOTED (killing the old tip, which
+    # may have been in active use the whole time) and only THEN rejected as
+    # idle on the very same request -- destroying the one live credential
+    # Decision B's whole confirm-on-first-use design exists to never destroy.
+    # So: classify reuse/abandonment first (below), reject idle next, and
+    # only call promote_pending() last -- for both the PENDING and the
+    # already-ACTIVE path.
+    idle_timeout_minutes = item.get("idle_timeout_minutes")
+    idle_deadline_iso: Optional[str] = None
+    is_idle = False
+    if idle_timeout_minutes is not None:
+        # `is not None`, not truthiness: a stored 0 (which `create()` and the
+        # request models both refuse to mint, but a future direct write
+        # could still produce) must fail closed — a 0-minute idle timeout
+        # rejecting immediately — rather than be silently read as "disabled".
+        idle_timeout_minutes = int(idle_timeout_minutes)  # Decimal-safe (DynamoDB numeric)
+        idle_deadline_iso = (
+            datetime.now(timezone.utc) - timedelta(minutes=idle_timeout_minutes)
+        ).isoformat()
+        last_seen = item.get("last_used_at") or item.get("created_at")
+        is_idle = bool(last_seen and last_seen <= idle_deadline_iso)
+
     if item.get("state") == "pending":
         # Decision B: either this is the PENDING candidate's first
         # successful authentication (every check above already passed),
@@ -499,6 +539,15 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
                 raise _reject("superseded_retry")
             _kill_lineage(repo, item, reason="superseded_key_reused_after_tip_moved")
             raise _reject("revoked")
+        # Idle timeout, enforced here -- AFTER the abandoned/reuse
+        # classification above, so an idle-and-abandoned candidate still
+        # gets the reuse-detection kill it would otherwise have silently
+        # skipped, and BEFORE promote_pending() below, so an idle candidate
+        # is never promoted at all (see the long comment where `is_idle` was
+        # computed, above this block, for why promoting-then-rejecting would
+        # destroy the lineage's only live credential).
+        if is_idle:
+            raise _reject("idle_timeout")
         # This is the PENDING candidate's first successful authentication
         # -- promote it to the ACTIVE tip now, before building the
         # response. Best-effort: a failed/raced promotion does not fail
@@ -510,6 +559,11 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
             repo.promote_pending(key_hash, lineage_id)
         except Exception:
             _log.exception("api_key_promote_pending_failed")
+    elif is_idle:
+        # Not a PENDING candidate (either a plain ACTIVE key, or a legacy
+        # row with no `state` at all) -- nothing to classify first, so the
+        # same rejection applies directly.
+        raise _reject("idle_timeout")
 
     owner_id = str(item.get("user_id") or "")
     scopes_raw = item.get("scopes") or []
@@ -562,8 +616,40 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         [roles_raw] if isinstance(roles_raw, str) else [str(r) for r in roles_raw]
     )
 
-    # Update last_used_at (failures are silently ignored).
-    repo.touch_last_used(key_hash)
+    # Update last_used_at. For a key with no idle_timeout_minutes this is still
+    # the original unconditional, best-effort touch on the same call pattern as
+    # before (touch_last_used itself now also treats a transport-level fault as
+    # "the touch didn't happen" rather than letting it propagate — a strictly
+    # more forgiving failure mode, not a behaviour change this key type relies
+    # on). For a
+    # key that opted in, the touch and a re-check of revoked_at/expires_at (NOT
+    # idleness — the read-time check above already settled that, and the
+    # write-time one can only agree, see touch_last_used_checked) happen in
+    # one atomic conditional write instead. A ConditionalCheckFailedException
+    # there must never be treated as a reason to fall back (it IS the
+    # rejection), while an unavailable check (both the write and its fallback
+    # read failed) must answer neither "valid" nor "invalid" — raised here as
+    # a 503 rather than folded into the opaque 401, which would otherwise
+    # falsely claim the key was checked.
+    if idle_timeout_minutes is not None:
+        try:
+            admitted = repo.touch_last_used_checked(
+                key_hash, has_expiry=bool(expires_at), idle_deadline=idle_deadline_iso
+            )
+        except IdleTimeoutCheckUnavailable as e:
+            _log.warning("api_key_idle_timeout_check_unavailable", extra={"error": str(e)})
+            raise HTTPException(
+                status_code=503, detail="Could not verify API key, retry"
+            ) from e
+        if not admitted:
+            # Not an idle-specific race (last_used_at only advances, so the
+            # read-time idle check above and this write-time one always agree
+            # on idleness) — this is `revoked_at`/`expires_at` changing
+            # between the read above and this write, narrowed only for a key
+            # that opted into idle timeout. See touch_last_used_checked.
+            raise _reject("revoked_or_expired_between_read_and_touch")
+    else:
+        repo.touch_last_used(key_hash)
 
     not_after = item.get("not_after")
     if not_after:
