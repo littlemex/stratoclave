@@ -715,6 +715,17 @@ export class EcsStack extends cdk.Stack {
           'dynamodb:BatchGetItem',
           'dynamodb:BatchWriteItem',
           'dynamodb:ConditionCheckItem',
+          // Issue #351 (a.md point 7, 2026-12-23 review of PR #377):
+          // `TransactWriteItems` is a DISTINCT IAM action from the
+          // item-level actions above -- holding GetItem/PutItem/
+          // UpdateItem does not imply it. `#349`'s own `rotate()` /
+          // `promote_pending()` already call `dynamo.transact_write_items`
+          // directly (bypassing the resource-level `self._table`), and
+          // `create_derived()` (this PR) does too; without this action
+          // every one of those calls would fail closed with
+          // AccessDeniedException at runtime, a gap this review caught
+          // before any of them had been exercised against this policy.
+          'dynamodb:TransactWriteItems',
         ],
         resources: dynamoResources,
       }),

@@ -213,7 +213,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import random
 import secrets
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -385,6 +387,21 @@ class ApiKeyNotFoundError(Exception):
     """Raised when the specified key does not exist or is out of scope."""
 
 
+class ApiKeyDerivationConflict(Exception):
+    """Issue #351 (a.md point 2, 2026-12-23 review of PR #377):
+    `create_derived()`'s transaction exhausted its bounded retry budget
+    against ambiguous DynamoDB contention (`TransactionConflict`, or any
+    other `TransactionCanceledException` reason that is NOT a confirmed
+    `ConditionalCheckFailed` on the parent) on the SAME parent row --
+    exactly the shape repeated parallel subagent derivation from one
+    job-controller-held key produces. Deliberately a DIFFERENT exception
+    from `ApiKeyNotFoundError`: the parent may well still be alive, the
+    write just could not land; the route maps this to 503 (retry the
+    whole request) rather than the opaque 401 a confirmed-dead parent
+    gets (a caller must not discard a still-valid credential because of
+    a transient write conflict)."""
+
+
 class IdleTimeoutCheckUnavailable(Exception):
     """`touch_last_used_checked` could not get an answer at all: the conditional
     write failed with a transient DynamoDB fault, and the best-effort fallback
@@ -518,7 +535,7 @@ class ApiKeysRepository:
                 "Keys": [{"key_hash": h} for h in chunk],
                 "ConsistentRead": consistent,
             }
-            for _ in range(5):
+            for attempt in range(5):
                 resp = resource.batch_get_item(RequestItems={tbl_name: pending})
                 for found in resp.get("Responses", {}).get(tbl_name, []):
                     out[str(found["key_hash"])] = found
@@ -526,6 +543,17 @@ class ApiKeysRepository:
                 if not unprocessed:
                     break
                 pending = unprocessed
+                if attempt < 4:
+                    # a.md point 4 (2026-12-23 review of PR #377):
+                    # exponential backoff with jitter instead of an
+                    # immediate back-to-back retry -- under sustained
+                    # throttling, 5 retries with no delay at all can
+                    # exhaust the budget fast enough to treat a real
+                    # ancestor as "unverifiable" (the fail-closed 401
+                    # this method's own docstring already documents as
+                    # the deliberate outcome of exhaustion) when a short
+                    # wait would have let it resolve.
+                    time.sleep(min(0.05 * (2**attempt), 1.0) + random.uniform(0, 0.05))
         return out
 
     def list_by_user(
@@ -1006,23 +1034,52 @@ class ApiKeysRepository:
                 }
             },
         ]
-        try:
-            dynamo.transact_write_items(TransactItems=transact_items)
-        except ClientError as e:
-            code = e.response.get("Error", {}).get("Code", "")
-            if code == "TransactionCanceledException":
-                reasons = e.response.get("CancellationReasons", [])
-                # Same split `rotate()` / `promote_pending()` already make:
-                # an EMPTY or ambiguous (throttle/TransactionConflict)
-                # `CancellationReasons` must surface as a retryable error,
-                # never be misread as "the parent is dead."
-                if reasons and all(
-                    r.get("Code") in (None, "None", "ConditionalCheckFailed")
-                    for r in reasons
-                ):
-                    raise ApiKeyNotFoundError(parent_key_hash)
-            raise
-        return item, plain
+        # a.md point 2 (2026-12-23 review of PR #377): parallel subagent
+        # derivation hammers the SAME parent row's `Update` item, so
+        # `TransactionConflict` here is the EXPECTED shape of the target
+        # workload, not a rare edge case -- bounded, jittered retries
+        # before giving up, same idiom `batch_get_by_hashes()` uses for
+        # read-side throttling. Exhausting the budget raises
+        # `ApiKeyDerivationConflict` (mapped to 503 by the route), a
+        # DIFFERENT exception from `ApiKeyNotFoundError` (401): a 401
+        # tells a caller its credential is dead, a 503 tells it to retry
+        # the same request with the same credential.
+        last_exc: Optional[ClientError] = None
+        for attempt in range(5):
+            try:
+                dynamo.transact_write_items(TransactItems=transact_items)
+                return item, plain
+            except ClientError as e:
+                code = e.response.get("Error", {}).get("Code", "")
+                if code == "TransactionCanceledException":
+                    reasons = e.response.get("CancellationReasons", [])
+                    # a.md point 2 ("inspect reasons[0] specifically, since
+                    # a child Put failure is currently reported as a dead
+                    # parent"): `reasons[0]` names item (1) above, the
+                    # PARENT's own `Update` -- only THAT item's code
+                    # decides "the parent is dead." A child-row `Put`
+                    # collision (`reasons[1]`, the astronomically unlikely
+                    # key_hash collision) must never be folded into the
+                    # same verdict; it falls through to the ambiguous/
+                    # retryable path below like any other cancellation
+                    # this method did not specifically recognize.
+                    parent_reason = reasons[0].get("Code") if reasons else None
+                    if parent_reason == "ConditionalCheckFailed":
+                        raise ApiKeyNotFoundError(parent_key_hash) from e
+                last_exc = e
+                if attempt < 4:
+                    # Exponential backoff with jitter (a.md point 4's own
+                    # request, applied here too): 50ms, 100ms, 200ms,
+                    # 400ms plus up to 50ms of jitter, capped well under
+                    # any client-facing timeout.
+                    time.sleep(min(0.05 * (2**attempt), 1.0) + random.uniform(0, 0.05))
+                    continue
+                raise ApiKeyDerivationConflict(
+                    f"could not derive a child of {parent_key_hash}: {e}"
+                ) from e
+        raise ApiKeyDerivationConflict(  # pragma: no cover -- loop always returns or raises above
+            f"could not derive a child of {parent_key_hash}: {last_exc}"
+        ) from last_exc
 
     def revoke(self, key_hash: str, *, actor_user_id: str) -> dict[str, Any]:
         """Soft-delete the key. Succeeds idempotently if already revoked."""
@@ -1406,6 +1463,34 @@ class ApiKeysRepository:
         not treat it as a successful promotion. Never swallows an
         ambiguous transient-vs-refused `TransactionCanceledException` for
         the same reason `rotate()` doesn't.
+
+        Issue #351 interaction (a.md finding D, 2026-12-23 review of
+        PR #377), DECIDED: this sets `revoked_at` on the OLD tip, which
+        `mvp/deps.py`'s ancestor-chain check (Issue #351) treats
+        identically to any other revocation -- so the instant a parent's
+        rotation PROMOTES (i.e. the new secret is actually used once, not
+        merely minted), EVERY descendant pinned to that old `key_hash` via
+        `ancestor_hashes` stops authenticating on its very next request,
+        even though nothing about the parent's own authority changed.
+        This is DELIBERATE, not an oversight: a descendant that is NOT
+        re-pinned to the new tip has no way to prove its chain of custody
+        back to a key that still exists, and the alternative (leaving
+        `ancestor_hashes` pointed at a `key_hash` DynamoDB no longer
+        considers the lineage's tip) would require either rewriting every
+        live descendant's `ancestor_hashes` at promotion time -- an
+        unbounded fan-out write this table has never done for ANY
+        revocation-shaped event (see this module's docstring on lazy,
+        checked-again-next-request revocation) -- or inventing a second
+        notion of "still valid predecessor," widening the ancestor check's
+        attack surface for a case #351 did not need to support. Collateral
+        revocation is the SAFE choice (fail closed), never a security
+        escalation; it is an availability tradeoff a caller that derives
+        children of a key it ALSO rotates must plan around -- e.g. by
+        keeping derived children short-lived relative to how often the
+        parent lineage rotates, or by not holding `apikeys:refresh-self`
+        on a key it also uses as a derivation root. See
+        `test_api_key_derive.py::test_parent_rotation_promotion_revokes_derived_children`
+        for the exercised behavior.
         """
         pending_item = self.get_by_hash(pending_key_hash)
         if pending_item is None or pending_item.get("state") != "pending":

@@ -274,9 +274,17 @@ class TestScopeSubsetEnforcement:
         )
         assert resp.status_code == 422
 
-    def test_scopes_none_inherits_the_parents_own_scopes_verbatim(
+    def test_scopes_none_inherits_the_parents_own_scopes_minus_derive_self(
         self, api_keys_repo, users_repo, monkeypatch
     ):
+        """a.md finding A (2026-12-23 review of PR #377): plain
+        inheritance (`scopes: None`) must still produce a LEAF when
+        `derive_self` is not requested -- `apikeys:derive-self` is
+        stripped even though the parent holds it, because handing it down
+        is `derive_self`'s job alone, never a side effect of inheriting
+        "everything the parent has." (This test previously asserted the
+        OPPOSITE -- that `apikeys:derive-self` WAS inherited verbatim --
+        which a.md flagged as locking the bug in.)"""
         soon = _iso(datetime.now(timezone.utc) + timedelta(days=1))
         item, _ = _mint_root(
             api_keys_repo,
@@ -293,7 +301,122 @@ class TestScopeSubsetEnforcement:
             "/api/mvp/me/api-keys/derive", json={"expires_in_minutes": 10}
         )
         assert resp.status_code == 201
+        assert set(resp.json()["scopes"]) == {"messages:send", "usage:read-self"}
+
+    def test_scopes_none_with_derive_self_true_inherits_derive_self_too(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        """The counterpart to the test above: requesting `derive_self:
+        true` alongside plain inheritance DOES keep `apikeys:derive-self`
+        -- the flag is what authorizes handing it down, not the mere fact
+        the parent happens to hold it."""
+        soon = _iso(datetime.now(timezone.utc) + timedelta(days=1))
+        item, _ = _mint_root(
+            api_keys_repo,
+            users_repo,
+            expires_at=soon,
+            scopes=["messages:send", "usage:read-self", "apikeys:derive-self"],
+            derivations_remaining=1,
+        )
+        caller = _api_key_user(item, key_scopes=list(item["scopes"]))
+        client = _derive_client(
+            monkeypatch, caller, None, {"apikeys:derive-self"}
+        )
+
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={"expires_in_minutes": 10, "derive_self": True},
+        )
+        assert resp.status_code == 201
         assert set(resp.json()["scopes"]) == set(item["scopes"])
+
+    def test_an_inherited_wildcard_covering_derive_self_is_expanded_without_it(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        """a.md finding A ("expand wildcards that cover it into concrete
+        scopes without it"): a parent whose OWN scopes include a wildcard
+        that happens to cover `apikeys:derive-self` (e.g. `apikeys:*`)
+        must not hand that capability to a leaf child via plain
+        inheritance either -- the wildcard is expanded into every OTHER
+        concrete scope it covers, not dropped wholesale."""
+        soon = _iso(datetime.now(timezone.utc) + timedelta(days=1))
+        item, _ = _mint_root(
+            api_keys_repo,
+            users_repo,
+            expires_at=soon,
+            scopes=["apikeys:*"],
+        )
+        caller = _api_key_user(item, key_scopes=list(item["scopes"]))
+        client = _derive_client(monkeypatch, caller, None, {"apikeys:*"})
+
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive", json={"expires_in_minutes": 10}
+        )
+        assert resp.status_code == 201
+        scopes = set(resp.json()["scopes"])
+        assert "apikeys:derive-self" not in scopes
+        # every OTHER concrete apikeys:* scope survived the expansion
+        assert "apikeys:create-self" in scopes
+        assert "apikeys:revoke-self" in scopes
+
+    def test_explicitly_requesting_derive_self_scope_without_the_flag_is_422(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        """a.md finding A ("reject it if explicitly requested"): an
+        EXPLICIT `scopes` list naming `apikeys:derive-self` without
+        `derive_self: true` is a request the caller cannot have satisfied
+        this way, and is refused outright rather than silently dropped."""
+        soon = _iso(datetime.now(timezone.utc) + timedelta(days=1))
+        item, _ = _mint_root(
+            api_keys_repo,
+            users_repo,
+            expires_at=soon,
+            scopes=["messages:send", "apikeys:derive-self"],
+        )
+        caller = _api_key_user(item, key_scopes=list(item["scopes"]))
+        client = _derive_client(
+            monkeypatch, caller, None, {"apikeys:derive-self"}
+        )
+
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "scopes": ["messages:send", "apikeys:derive-self"],
+                "expires_in_minutes": 10,
+            },
+        )
+        assert resp.status_code == 422
+
+    def test_derive_self_true_with_explicit_scopes_omitting_it_still_grants_it(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        """a.md finding A ("ensure the child actually holds the scope"):
+        `derive_self: true` with an explicit `scopes` list that forgot to
+        name `apikeys:derive-self` must not mint a child holding a useless
+        `derivations_remaining` counter it can never spend."""
+        soon = _iso(datetime.now(timezone.utc) + timedelta(days=1))
+        item, _ = _mint_root(
+            api_keys_repo,
+            users_repo,
+            expires_at=soon,
+            scopes=["messages:send", "apikeys:derive-self"],
+            derivations_remaining=1,
+        )
+        caller = _api_key_user(item, key_scopes=list(item["scopes"]))
+        client = _derive_client(
+            monkeypatch, caller, None, {"apikeys:derive-self"}
+        )
+
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "scopes": ["messages:send"],
+                "expires_in_minutes": 10,
+                "derive_self": True,
+            },
+        )
+        assert resp.status_code == 201
+        assert "apikeys:derive-self" in set(resp.json()["scopes"])
 
     def test_explicit_empty_scopes_list_is_refused_not_silently_widened(
         self, api_keys_repo, users_repo, monkeypatch
@@ -857,3 +980,346 @@ class TestRotationCarriesDerivationMetadataForward:
         with pytest.raises(HTTPException):
             from mvp.deps import _authenticate_api_key
             _authenticate_api_key(rotated_plain)
+
+
+class TestParentRotationPromotionRevokesDerivedChildren:
+    """a.md finding D (2026-12-23 review of PR #377), DECIDED and
+    documented on `ApiKeysRepository.promote_pending()`: a PARENT's own
+    rotation, once PROMOTED (its new secret actually used once, not
+    merely minted), sets `revoked_at` on the old tip -- and every
+    descendant pinned to that old `key_hash` via `ancestor_hashes` dies
+    on its very next request as a result. This is the deliberately safe
+    (fail-closed, availability-costing, never privilege-escalating)
+    choice (see `decisions/stratoclave-key-ttl.md`'s operator-facing
+    caveat on this); this test exercises and locks it in."""
+
+    def test_parent_rotation_promotion_revokes_derived_children(
+        self, api_keys_repo, users_repo
+    ):
+        soon = _iso(datetime.now(timezone.utc) + timedelta(days=1))
+        root, _ = _mint_root(
+            api_keys_repo,
+            users_repo,
+            expires_at=soon,
+            scopes=["messages:send", "apikeys:refresh-self", "apikeys:derive-self"],
+            derivations_remaining=1,
+        )
+        child, child_plain = api_keys_repo.create_derived(
+            user_id=root["user_id"],
+            name="child",
+            scopes=["messages:send"],
+            expires_at=root.get("expires_at"),
+            created_by=root["user_id"],
+            parent_key_hash=root["key_hash"],
+            ancestor_hashes=[root["key_hash"]],
+            derivation_depth=1,
+            derivations_remaining=0,
+        )
+
+        # Sanity: the child is alive before the parent ever rotates.
+        _authenticate(child_plain)
+
+        # The parent rotates -- mints a PENDING replacement. The old tip,
+        # which the child's `ancestor_hashes` still names, is untouched
+        # so far (Decision B: overlap, not an instant swap).
+        _, root_pending, root_new_plain = api_keys_repo.rotate(root["key_hash"])
+        assert root_pending["rotated_from"] == root["key_hash"]
+
+        # Still alive: rotate() alone does not touch the old tip.
+        _authenticate(child_plain)
+
+        # First use of the NEW secret promotes it -- this is the instant
+        # that sets revoked_at on the OLD tip.
+        _authenticate(root_new_plain)
+
+        with pytest.raises(HTTPException) as exc:
+            _authenticate(child_plain)
+        assert exc.value.status_code == 401
+
+
+class TestWildcardAncestorEffectiveScope:
+    """a.md finding B (2026-12-23 review of PR #377): the ancestor-chain
+    effective-scope computation must use the SAME `_grants` matching rule
+    every other scope check in this codebase uses, not a literal set
+    intersection -- an ancestor holding a same-resource wildcard HOLDS
+    the narrower concrete scopes it covers."""
+
+    def test_a_concrete_child_scope_survives_a_wildcard_ancestor(
+        self, api_keys_repo, users_repo
+    ):
+        soon = _iso(datetime.now(timezone.utc) + timedelta(days=1))
+        root, _ = _mint_root(
+            api_keys_repo,
+            users_repo,
+            expires_at=soon,
+            scopes=["apikeys:*"],
+        )
+        child, child_plain = api_keys_repo.create_derived(
+            user_id=root["user_id"],
+            name="child",
+            scopes=["apikeys:read-self"],
+            expires_at=root.get("expires_at"),
+            created_by=root["user_id"],
+            parent_key_hash=root["key_hash"],
+            ancestor_hashes=[root["key_hash"]],
+            derivation_depth=1,
+            derivations_remaining=0,
+        )
+
+        user = _authenticate(child_plain)
+        # A literal set intersection ({"apikeys:read-self"} & {"apikeys:*"})
+        # would wrongly come out empty; `_grants("apikeys:*",
+        # "apikeys:read-self")` correctly holds it.
+        assert user.key_scopes == ["apikeys:read-self"]
+
+
+class TestMalformedAncestryFailsClosed:
+    """a.md finding C (2026-12-23 review of PR #377): a corrupt
+    `ancestor_hashes`/`parent_key_hash` shape must be rejected, never
+    silently coerced down to "no ancestors, so no restriction"."""
+
+    def test_a_non_list_ancestor_hashes_is_rejected(
+        self, api_keys_repo, users_repo
+    ):
+        item, plain = _mint_root(api_keys_repo, users_repo)
+        api_keys_repo._table.update_item(
+            Key={"key_hash": item["key_hash"]},
+            UpdateExpression="SET ancestor_hashes = :v, parent_key_hash = :p",
+            ExpressionAttributeValues={
+                ":v": "not-a-list",
+                ":p": "some-parent-hash",
+            },
+        )
+        with pytest.raises(HTTPException) as exc:
+            _authenticate(plain)
+        assert exc.value.status_code == 401
+
+    def test_ancestor_hashes_not_ending_in_parent_key_hash_is_rejected(
+        self, api_keys_repo, users_repo
+    ):
+        """`create_derived()` always makes `ancestor_hashes` end in the
+        row's own `parent_key_hash` -- a row where that invariant doesn't
+        hold is corrupt, not a legitimate legacy shape."""
+        item, plain = _mint_root(api_keys_repo, users_repo)
+        api_keys_repo._table.update_item(
+            Key={"key_hash": item["key_hash"]},
+            UpdateExpression="SET ancestor_hashes = :v, parent_key_hash = :p",
+            ExpressionAttributeValues={
+                ":v": ["some-other-hash"],
+                ":p": "some-parent-hash",
+            },
+        )
+        with pytest.raises(HTTPException) as exc:
+            _authenticate(plain)
+        assert exc.value.status_code == 401
+
+    def test_parent_key_hash_without_any_ancestor_hashes_is_rejected(
+        self, api_keys_repo, users_repo
+    ):
+        item, plain = _mint_root(api_keys_repo, users_repo)
+        api_keys_repo._table.update_item(
+            Key={"key_hash": item["key_hash"]},
+            UpdateExpression="SET parent_key_hash = :p",
+            ExpressionAttributeValues={":p": "some-parent-hash"},
+        )
+        with pytest.raises(HTTPException) as exc:
+            _authenticate(plain)
+        assert exc.value.status_code == 401
+
+    def test_ancestor_hashes_without_parent_key_hash_is_rejected(
+        self, api_keys_repo, users_repo
+    ):
+        """The reverse shape: `ancestor_hashes` set but `parent_key_hash`
+        absent -- `create_derived()` always sets both together, so this
+        is equally corrupt."""
+        item, plain = _mint_root(api_keys_repo, users_repo)
+        api_keys_repo._table.update_item(
+            Key={"key_hash": item["key_hash"]},
+            UpdateExpression="SET ancestor_hashes = :v",
+            ExpressionAttributeValues={":v": ["some-hash"]},
+        )
+        with pytest.raises(HTTPException) as exc:
+            _authenticate(plain)
+        assert exc.value.status_code == 401
+
+    def test_a_legacy_row_with_neither_field_still_authenticates(
+        self, api_keys_repo, users_repo
+    ):
+        """Absence of BOTH fields is the legitimate legacy case -- a key
+        minted by either of the two pre-#351 routes, which never set
+        either attribute."""
+        item, plain = _mint_root(api_keys_repo, users_repo)
+        user = _authenticate(plain)
+        assert user.user_id == item["user_id"]
+
+
+class TestIdleTimeoutDefaultsToParentAndIsCapped:
+    """a.md "Other findings" (idle-timeout bypass): a parent that opted
+    into an idle timeout must not be bypassable by deriving a child with
+    none at all -- default to the parent's value, and cap a looser
+    request at it."""
+
+    def _mint_root_with_idle_timeout(self, api_keys_repo, users_repo, minutes):
+        soon = _iso(datetime.now(timezone.utc) + timedelta(days=1))
+        users_repo.put_user(
+            user_id="u-idle",
+            email="u-idle@example.com",
+            auth_provider="cognito",
+            auth_provider_user_id="u-idle",
+            org_id="default-org",
+        )
+        return api_keys_repo.create(
+            user_id="u-idle",
+            name="root",
+            scopes=["messages:send", "apikeys:derive-self"],
+            expires_at=soon,
+            created_by="u-idle",
+            idle_timeout_minutes=minutes,
+        )
+
+    def test_a_child_that_requests_none_inherits_the_parents_idle_timeout(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        root, _ = self._mint_root_with_idle_timeout(api_keys_repo, users_repo, 30)
+        caller = _api_key_user(root, key_scopes=list(root["scopes"]))
+        client = _derive_client(
+            monkeypatch, caller, None, {"apikeys:derive-self"}
+        )
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive", json={"expires_in_minutes": 10}
+        )
+        assert resp.status_code == 201
+        child = api_keys_repo.get_by_hash(
+            api_keys_repo.find_by_user_and_key_id("u-idle", resp.json()["key_id"])[
+                "key_hash"
+            ]
+        )
+        assert child["idle_timeout_minutes"] == 30
+
+    def test_a_child_requesting_a_looser_idle_timeout_is_capped_at_the_parents(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        root, _ = self._mint_root_with_idle_timeout(api_keys_repo, users_repo, 15)
+        caller = _api_key_user(root, key_scopes=list(root["scopes"]))
+        client = _derive_client(
+            monkeypatch, caller, None, {"apikeys:derive-self"}
+        )
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={"expires_in_minutes": 10, "idle_timeout_minutes": 90},
+        )
+        assert resp.status_code == 201
+        child = api_keys_repo.get_by_hash(
+            api_keys_repo.find_by_user_and_key_id("u-idle", resp.json()["key_id"])[
+                "key_hash"
+            ]
+        )
+        assert child["idle_timeout_minutes"] == 15
+
+
+class TestDerivationConflictIsRetriedThen503(object):
+    """a.md point 2 (2026-12-23 review of PR #377): ambiguous DynamoDB
+    write contention on the shared parent row (`TransactionConflict`,
+    simulated the same way `TestCreateDerivedRepository` simulates a
+    confirmed dead parent) must be retried, and reported as a retryable
+    503 on exhaustion -- never a bare 500, and never folded into the
+    401 a confirmed-dead parent gets."""
+
+    def test_exhausted_retries_raise_a_distinct_conflict_error_not_not_found(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        from botocore.exceptions import ClientError
+
+        from dynamo import ApiKeyDerivationConflict
+
+        item, _ = _mint_root(api_keys_repo, users_repo)
+        calls = {"n": 0}
+
+        def _boom(*args, **kwargs):
+            calls["n"] += 1
+            raise ClientError(
+                {
+                    "Error": {"Code": "TransactionCanceledException", "Message": "x"},
+                    "CancellationReasons": [
+                        {"Code": "TransactionConflict"},
+                        {"Code": "None"},
+                    ],
+                },
+                "TransactWriteItems",
+            )
+
+        import boto3 as _boto3
+
+        monkeypatch.setattr(
+            _boto3,
+            "client",
+            lambda *a, **kw: type(
+                "FakeClient", (), {"transact_write_items": staticmethod(_boom)}
+            )(),
+        )
+        monkeypatch.setattr("dynamo.api_keys.time.sleep", lambda *_a, **_kw: None)
+
+        with pytest.raises(ApiKeyDerivationConflict):
+            api_keys_repo.create_derived(
+                user_id=item["user_id"],
+                name="child",
+                scopes=["messages:send"],
+                expires_at=None,
+                created_by=item["user_id"],
+                parent_key_hash=item["key_hash"],
+                ancestor_hashes=[item["key_hash"]],
+                derivation_depth=1,
+                derivations_remaining=0,
+            )
+        assert calls["n"] == 5
+
+    def test_a_child_put_collision_is_not_reported_as_a_dead_parent(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        """a.md point 2 ("inspect reasons[0] specifically, since a child
+        Put failure is currently reported as a dead parent"): only
+        `reasons[0]` (the PARENT's own Update) decides `ApiKeyNotFoundError`
+        -- a `ConditionalCheckFailed` on `reasons[1]` (the child Put, an
+        astronomically unlikely key_hash collision) must fall through to
+        the ambiguous/retryable path instead."""
+        from botocore.exceptions import ClientError
+
+        from dynamo import ApiKeyDerivationConflict
+
+        item, _ = _mint_root(api_keys_repo, users_repo)
+
+        def _boom(*args, **kwargs):
+            raise ClientError(
+                {
+                    "Error": {"Code": "TransactionCanceledException", "Message": "x"},
+                    "CancellationReasons": [
+                        {"Code": "None"},
+                        {"Code": "ConditionalCheckFailed"},
+                    ],
+                },
+                "TransactWriteItems",
+            )
+
+        import boto3 as _boto3
+
+        monkeypatch.setattr(
+            _boto3,
+            "client",
+            lambda *a, **kw: type(
+                "FakeClient", (), {"transact_write_items": staticmethod(_boom)}
+            )(),
+        )
+        monkeypatch.setattr("dynamo.api_keys.time.sleep", lambda *_a, **_kw: None)
+
+        with pytest.raises(ApiKeyDerivationConflict):
+            api_keys_repo.create_derived(
+                user_id=item["user_id"],
+                name="child",
+                scopes=["messages:send"],
+                expires_at=None,
+                created_by=item["user_id"],
+                parent_key_hash=item["key_hash"],
+                ancestor_hashes=[item["key_hash"]],
+                derivation_depth=1,
+                derivations_remaining=0,
+            )

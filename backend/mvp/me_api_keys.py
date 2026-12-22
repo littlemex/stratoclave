@@ -112,6 +112,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from core.rate_limit import check_rotation_rate_limit
 
 from dynamo import (
+    ApiKeyDerivationConflict,
     ApiKeyLimitExceededError,
     ApiKeyNotFoundError,
     ApiKeysRepository,
@@ -119,7 +120,15 @@ from dynamo import (
     api_key_to_public_dict,
 )
 
-from .authz import ALL_SCOPES, _permission_matches, has_permission, log_audit_event, require_permission
+from .authz import (
+    ALL_SCOPES,
+    _grants,
+    _permission_matches,
+    _split_resource,
+    has_permission,
+    log_audit_event,
+    require_permission,
+)
 from .deps import AuthenticatedUser
 
 
@@ -173,6 +182,13 @@ REFRESHABLE_KEY_DEFAULT_EXPIRES_DAYS = 30
 # at all (e.g. a long-lived, human-minted root key), matching the spirit of
 # `_LINEAGE_MAX_LIFETIME_DAYS_CEILING` (3650 days) in `dynamo/api_keys.py`.
 DERIVE_EXPIRES_IN_MINUTES_MAX = 3650 * 24 * 60
+
+# The one scope `derive_api_key()` treats specially (a.md finding A): it is
+# the ONLY thing `derive_self` gates, so it must never arrive on a child by
+# any path OTHER than that explicit flag -- not plain inheritance, not a
+# wildcard that happens to cover it, not an explicit request without the
+# flag set.
+DERIVE_SELF_SCOPE = "apikeys:derive-self"
 
 
 # ---------------------------------------------------------------
@@ -769,6 +785,31 @@ def derive_api_key(
     # child request, and the two must never be conflated (a.md Q1). ------
     if body.scopes is None:
         requested_scopes = list(parent_scopes)
+        if not body.derive_self:
+            # a.md finding A (2026-12-23 review of PR #377): plain
+            # inheritance must never silently hand the child
+            # `apikeys:derive-self` just because the parent happens to
+            # hold it -- directly, or via a wildcard that happens to
+            # cover it (e.g. an `apikeys:*` parent) -- when the caller did
+            # not ask for `derive_self=true`. A wildcard that covers it is
+            # EXPANDED into the concrete scopes it grants under the same
+            # resource, minus derive-self itself, rather than dropped
+            # wholesale (the child keeps every OTHER capability the
+            # wildcard granted).
+            narrowed_scopes: list[str] = []
+            for scope in requested_scopes:
+                if scope == DERIVE_SELF_SCOPE:
+                    continue
+                if scope.endswith(":*") and _grants(scope, DERIVE_SELF_SCOPE):
+                    resource = _split_resource(scope)
+                    narrowed_scopes.extend(
+                        s
+                        for s in ALL_SCOPES
+                        if _split_resource(s) == resource and s != DERIVE_SELF_SCOPE
+                    )
+                    continue
+                narrowed_scopes.append(scope)
+            requested_scopes = sorted(set(narrowed_scopes))
     else:
         requested_scopes = [s.strip() for s in body.scopes if isinstance(s, str) and s.strip()]
         for scope in requested_scopes:
@@ -798,6 +839,20 @@ def derive_api_key(
                         "role grants); cannot escalate via derivation"
                     ),
                 )
+        if DERIVE_SELF_SCOPE in requested_scopes and not body.derive_self:
+            # a.md finding A: an EXPLICIT request for derive-self without
+            # `derive_self=true` is rejected outright, not silently
+            # dropped -- the caller asked for something it cannot have
+            # this way and should be told, rather than getting a 201 for
+            # a child that quietly doesn't have what it asked for.
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"{DERIVE_SELF_SCOPE!r} requires derive_self=true; a plain "
+                    "scope request cannot grant the capability to derive "
+                    "further children"
+                ),
+            )
     if not requested_scopes:
         # Same invariant `ApiKeysRepository.create()` enforces for every
         # other key ("scopes must not be empty"): a genuinely scope-less
@@ -828,6 +883,17 @@ def derive_api_key(
                 detail="the calling key has no derivations_remaining left to hand down",
             )
         child_derivations_remaining = parent_derivations_remaining - 1
+        if DERIVE_SELF_SCOPE not in requested_scopes:
+            # a.md finding A ("ensure the child actually holds the scope"):
+            # `derive_self: true` is the caller's explicit statement that
+            # this child MUST be able to derive further children -- a
+            # `derivations_remaining` counter on a key that doesn't even
+            # hold `apikeys:derive-self` is a dead, useless grant (it could
+            # never pass its own `require_permission("apikeys:derive-self")`
+            # gate to spend that counter). Already proven safe two lines
+            # above: the parent itself holds the scope, so handing it down
+            # here is a narrowing, not an escalation.
+            requested_scopes = sorted(set(requested_scopes) | {DERIVE_SELF_SCOPE})
     else:
         child_derivations_remaining = 0
 
@@ -854,6 +920,24 @@ def derive_api_key(
     parent_ancestor_hashes = [str(h) for h in (parent.get("ancestor_hashes") or [])]
     child_ancestor_hashes = parent_ancestor_hashes + [user.api_key_hash]
 
+    # --- idle timeout: a parent that opted into one must not be
+    # bypassable by deriving a child with none at all (a.md "Other
+    # findings": "a parent with an idle timeout can mint a child without
+    # one ... default to the parent's value and cap requests at it"). A
+    # parent with NO idle timeout leaves the child's own request
+    # unconstrained -- there is nothing to cap against.
+    parent_idle_timeout_minutes = parent.get("idle_timeout_minutes")
+    if parent_idle_timeout_minutes is not None:
+        parent_idle_timeout_minutes = int(parent_idle_timeout_minutes)
+        if body.idle_timeout_minutes is None:
+            child_idle_timeout_minutes: Optional[int] = parent_idle_timeout_minutes
+        else:
+            child_idle_timeout_minutes = min(
+                body.idle_timeout_minutes, parent_idle_timeout_minutes
+            )
+    else:
+        child_idle_timeout_minutes = body.idle_timeout_minutes
+
     try:
         item, plaintext = repo.create_derived(
             user_id=user.user_id,
@@ -865,7 +949,7 @@ def derive_api_key(
             ancestor_hashes=child_ancestor_hashes,
             derivation_depth=len(child_ancestor_hashes),
             derivations_remaining=child_derivations_remaining,
-            idle_timeout_minutes=body.idle_timeout_minutes,
+            idle_timeout_minutes=child_idle_timeout_minutes,
         )
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
@@ -879,6 +963,17 @@ def derive_api_key(
         # "the key you presented turned out to be dead" path uses, not a
         # distinct error shape that would tell a caller WHICH check failed.
         raise HTTPException(status_code=401, detail="Invalid API key")
+    except ApiKeyDerivationConflict:
+        # a.md point 2 (2026-12-23 review): parallel subagent creation
+        # racing on the SAME parent row can exhaust `create_derived()`'s
+        # own bounded retries against `TransactionConflict` -- an
+        # ambiguous, retryable contention signal, never "the parent is
+        # dead" (that is `ApiKeyNotFoundError`, handled above, and stays a
+        # 401). 503 tells the caller to retry the whole request, not
+        # discard the credential it presented.
+        raise HTTPException(
+            status_code=503, detail="Could not derive API key, retry"
+        )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -892,7 +987,7 @@ def derive_api_key(
             "name": body.name,
             "scopes": requested_scopes,
             "expires_at": expires_at,
-            "idle_timeout_minutes": body.idle_timeout_minutes,
+            "idle_timeout_minutes": child_idle_timeout_minutes,
             "parent_key_id": parent.get("key_id"),
             "derivation_depth": item.get("derivation_depth"),
             "derive_self": body.derive_self,

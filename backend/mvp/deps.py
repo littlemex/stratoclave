@@ -48,6 +48,13 @@ from dynamo import (
     hash_api_key,
     is_api_key,
 )
+# Issue #351 (a.md finding B): the SAME scope-matching rule `mvp/authz.py`
+# uses for every other permission check, needed here to compute a derived
+# key's effective ancestor-intersected scopes correctly. Imported from the
+# leaf module directly (not from `mvp/authz.py`, which itself imports THIS
+# module for `AuthenticatedUser`/`get_current_user` -- importing authz.py
+# here would be circular).
+from .scope_match import _grants
 
 
 DEFAULT_ORG_ID = os.getenv("DEFAULT_ORG_ID", "default-org")
@@ -485,12 +492,36 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
     # logic below: a key whose ancestor is already dead must not be
     # promoted to ACTIVE, or have its idle clock evaluated, on its way to
     # being rejected anyway.
-    ancestor_hashes_raw = item.get("ancestor_hashes") or []
-    ancestor_hashes: list[str] = (
-        [str(h) for h in ancestor_hashes_raw if isinstance(h, str)]
-        if isinstance(ancestor_hashes_raw, list)
-        else []
-    )
+    # a.md finding C (2026-12-23 review of PR #377): a non-list
+    # `ancestor_hashes`, or any non-string/empty entry in it, used to be
+    # silently coerced down to `[]` -- reading a CORRUPT row (a bad write,
+    # a schema bug, a future code path that mishandles the attribute) as
+    # "no ancestors, so no restriction" is exactly the fail-OPEN shape a.md
+    # warned about for a missing ancestor; a malformed one must fail
+    # exactly as closed. Likewise, `create_derived()` always sets
+    # `parent_key_hash` and a non-empty `ancestor_hashes` ending in that
+    # same hash TOGETHER (never one without the other) -- a row with one
+    # but not the other, or whose `ancestor_hashes` doesn't actually end in
+    # its own `parent_key_hash`, is equally corrupt. The only legitimate
+    # case with BOTH fields absent is a legacy key minted by either of the
+    # two existing (non-derive) routes, which never set either attribute.
+    parent_key_hash_attr = item.get("parent_key_hash")
+    ancestor_hashes_raw = item.get("ancestor_hashes")
+    if ancestor_hashes_raw is None:
+        ancestor_hashes_raw = []
+    if not isinstance(ancestor_hashes_raw, list) or not all(
+        isinstance(h, str) and h for h in ancestor_hashes_raw
+    ):
+        raise _reject("ancestor_hashes_malformed")
+    ancestor_hashes: list[str] = [str(h) for h in ancestor_hashes_raw]
+    if parent_key_hash_attr is not None:
+        if not isinstance(parent_key_hash_attr, str) or not parent_key_hash_attr:
+            raise _reject("ancestor_hashes_malformed")
+        if not ancestor_hashes or ancestor_hashes[-1] != parent_key_hash_attr:
+            raise _reject("ancestor_hashes_malformed")
+    elif ancestor_hashes:
+        raise _reject("ancestor_hashes_malformed")
+
     ancestors_by_hash: dict[str, dict] = {}
     if ancestor_hashes:
         ancestors_by_hash = repo.batch_get_by_hashes(ancestor_hashes, consistent=True)
@@ -719,22 +750,44 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
     effective_scopes = scopes
     effective_expires_at = expires_at
     if ancestor_hashes:
-        effective_scope_set = set(scopes)
+        # a.md finding B (2026-12-23 review of PR #377): a literal Python
+        # `set` intersection is the WRONG match rule here -- it is not what
+        # "does the ancestor hold this" means anywhere else in this
+        # codebase. `_grants`/`_permission_matches` (role checks, mint-time
+        # scope checks in `derive_api_key()` itself) all treat a
+        # same-resource `:*` wildcard, or a read-breadth implication edge,
+        # as HOLDING the narrower concrete permission -- a literal set
+        # intersection does not, so an ancestor that holds `apikeys:*`
+        # would otherwise zero out a legitimate child scoped to the
+        # concrete `apikeys:read-self` (a functional bug, not an
+        # escalation, but still a bug: `_grants` NEVER broadens, so using
+        # it here cannot widen anything the old literal-intersection code
+        # path denied correctly). Keep a scope iff EVERY ancestor's own
+        # scope list `_grants` it.
+        ancestor_scope_sets: list[list[str]] = []
         for ancestor_hash in ancestor_hashes:
             ancestor_item = ancestors_by_hash[ancestor_hash]
             ancestor_scopes_raw = ancestor_item.get("scopes") or []
-            ancestor_scope_set = (
-                {str(s) for s in ancestor_scopes_raw}
+            ancestor_scope_sets.append(
+                [str(s) for s in ancestor_scopes_raw]
                 if isinstance(ancestor_scopes_raw, list)
-                else set()
+                else []
             )
-            effective_scope_set &= ancestor_scope_set
             ancestor_expires_at = ancestor_item.get("expires_at")
             if ancestor_expires_at and (
                 effective_expires_at is None or ancestor_expires_at < effective_expires_at
             ):
                 effective_expires_at = ancestor_expires_at
-        effective_scopes = sorted(effective_scope_set)
+        effective_scopes = sorted(
+            {
+                scope
+                for scope in scopes
+                if all(
+                    any(_grants(held, scope) for held in ancestor_scopes)
+                    for ancestor_scopes in ancestor_scope_sets
+                )
+            }
+        )
 
     return AuthenticatedUser(
         user_id=owner_id,
