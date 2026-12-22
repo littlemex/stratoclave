@@ -69,7 +69,12 @@ describe('cdk synth (real bin/iac.ts) — every context-gated stack, cdk-nag mus
           'ledgerProjector=true',
           'certificateScheduler=true',
         ],
-        { LAMBDA_IMAGE_TAG: 'lambda-nag-synth-test' },
+        // This test is about the scheduled-Lambda stacks, not the
+        // CloudFront origin -- pinned to the pre-#352 `vpc` origin so it
+        // does not also need STRATOCLAVE_ORIGIN_VERIFY_SECRET for the new
+        // silent `apigw` default. The three origin-specific cases below
+        // already cover apigw/isolated on their own.
+        { LAMBDA_IMAGE_TAG: 'lambda-nag-synth-test', STRATOCLAVE_CLOUDFRONT_ORIGIN: 'vpc' },
       );
       const errorLines = result.output
         .split('\n')
@@ -83,7 +88,9 @@ describe('cdk synth (real bin/iac.ts) — every context-gated stack, cdk-nag mus
   test(
     'quota-reconciler / quota-grants refuse to synth without an explicit LAMBDA_IMAGE_TAG',
     () => {
-      const result = synth(['quotaReconciler=true', 'quotaGrants=true']);
+      const result = synth(['quotaReconciler=true', 'quotaGrants=true'], {
+        STRATOCLAVE_CLOUDFRONT_ORIGIN: 'vpc',
+      });
       expect(result.failed).toBe(true);
       expect(result.output).toMatch(/LAMBDA_IMAGE_TAG must be set/);
     },
@@ -93,7 +100,10 @@ describe('cdk synth (real bin/iac.ts) — every context-gated stack, cdk-nag mus
   test(
     "quota-reconciler refuses to synth when LAMBDA_IMAGE_TAG collides with the backend's IMAGE_TAG",
     () => {
-      const result = synth(['quotaReconciler=true'], { LAMBDA_IMAGE_TAG: 'latest' });
+      const result = synth(['quotaReconciler=true'], {
+        LAMBDA_IMAGE_TAG: 'latest',
+        STRATOCLAVE_CLOUDFRONT_ORIGIN: 'vpc',
+      });
       expect(result.failed).toBe(true);
       expect(result.output).toMatch(/must not equal the ECS backend's IMAGE_TAG/);
     },
@@ -142,6 +152,39 @@ describe('cdk synth (real bin/iac.ts) — every context-gated stack, cdk-nag mus
     'STRATOCLAVE_CLOUDFRONT_ORIGIN=vpc-expand: synth succeeds with zero AwsSolutions errors (two ALBs at once)',
     () => {
       const result = synth([], { STRATOCLAVE_CLOUDFRONT_ORIGIN: 'vpc-expand' });
+      const errorLines = result.output
+        .split('\n')
+        .filter((line) => line.includes('[Error at') && line.includes('AwsSolutions-'));
+      expect(errorLines).toEqual([]);
+      expect(result.failed).toBe(false);
+    },
+    120_000,
+  );
+
+  test(
+    'STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw: synth succeeds with zero AwsSolutions errors (REST API + VPC Link + dedicated NLB)',
+    () => {
+      const result = synth([], {
+        STRATOCLAVE_CLOUDFRONT_ORIGIN: 'apigw',
+        STRATOCLAVE_ORIGIN_VERIFY_SECRET: 'a'.repeat(32),
+      });
+      const errorLines = result.output
+        .split('\n')
+        .filter((line) => line.includes('[Error at') && line.includes('AwsSolutions-'));
+      expect(errorLines).toEqual([]);
+      expect(result.failed).toBe(false);
+    },
+    120_000,
+  );
+
+  test(
+    'STRATOCLAVE_ECS_EGRESS=isolated (combined with the apigw ingress): synth succeeds with zero AwsSolutions errors (interface + gateway VPC endpoints)',
+    () => {
+      const result = synth([], {
+        STRATOCLAVE_CLOUDFRONT_ORIGIN: 'apigw',
+        STRATOCLAVE_ORIGIN_VERIFY_SECRET: 'a'.repeat(32),
+        STRATOCLAVE_ECS_EGRESS: 'isolated',
+      });
       const errorLines = result.output
         .split('\n')
         .filter((line) => line.includes('[Error at') && line.includes('AwsSolutions-'));

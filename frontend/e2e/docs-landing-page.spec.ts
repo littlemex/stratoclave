@@ -31,6 +31,7 @@ const JA_NAMES = new Set([
   'hero.v.bedrock',
   'vs.eyebrow',
   'arch.alb',
+  'arch.apigw',
   'arch.br',
   'arch.cf',
   'arch.cg',

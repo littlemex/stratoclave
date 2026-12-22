@@ -17,6 +17,29 @@ export interface EcsStackProps extends cdk.StackProps {
   vpc: ec2.IVpc;
   securityGroup: ec2.ISecurityGroup;
   repository: ecr.IRepository;
+
+  /**
+   * Where the Fargate service's tasks run — `lib/network-stack.ts`'s
+   * `ecsVpcSubnets`, resolved once there from `STRATOCLAVE_ECS_EGRESS`
+   * (`lib/egress-config.ts`) so this stack and NetworkStack's own VPC
+   * endpoints / security-group rules can never disagree about which subnet
+   * group ECS tasks actually land in.
+   *
+   * @default `{ subnetType: ec2.SubnetType.PUBLIC }` — exactly today's
+   * behaviour, and what every test in `iac/test/` that constructs this
+   * stack directly (without going through `bin/iac.ts`) still gets.
+   */
+  vpcSubnets?: ec2.SubnetSelection;
+  /**
+   * `lib/network-stack.ts`'s `ecsAssignPublicIp` — `true` under
+   * `STRATOCLAVE_ECS_EGRESS=public` (today, unchanged), `false` under
+   * `=isolated` (tasks in `PRIVATE_ISOLATED` subnets have no public IP to
+   * assign in the first place; Fargate refuses `assignPublicIp: true` on a
+   * subnet with no route to an internet gateway).
+   *
+   * @default true — exactly today's behaviour.
+   */
+  assignPublicIp?: boolean;
   /**
    * Concrete rather than `IApplicationTargetGroup`: request-count scaling needs
    * the group's own resource label to build the ALB metric dimension, which an
@@ -1255,8 +1278,8 @@ export class EcsStack extends cdk.Stack {
       cluster: this.cluster,
       taskDefinition: this.taskDefinition,
       desiredCount: props.desiredCount ?? 1,
-      assignPublicIp: true, // placed directly in the Public Subnet
-      vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
+      assignPublicIp: props.assignPublicIp ?? true,
+      vpcSubnets: props.vpcSubnets ?? { subnetType: ec2.SubnetType.PUBLIC },
       securityGroups: [props.securityGroup],
       serviceName: `${prefix}-backend`,
       // P1-C: default off. Callers must opt in explicitly.

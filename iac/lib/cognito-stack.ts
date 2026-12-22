@@ -84,6 +84,31 @@ export class CognitoStack extends cdk.Stack {
       removalPolicy: isProd ? cdk.RemovalPolicy.RETAIN : cdk.RemovalPolicy.DESTROY,
     });
 
+    // Confirmed on real hardware (a `scbpav1` disposable deploy,
+    // 2026-12-22, `ecsEgressMode: 'isolated'`): once ANY Hosted UI domain
+    // is attached to a user pool, Cognito refuses EVERY `cognito-idp` API
+    // call made through that pool's own interface VPC endpoint — not just
+    // Admin-prefixed ones, the plain (non-admin) `InitiateAuth` fails
+    // identically — with `InvalidParameterException: PrivateLink access is
+    // disabled for the user pool that has ManagedLogin configured`. Two
+    // theories were tried and ruled out by this same real hardware: pinning
+    // `managedLoginVersion` to `CLASSIC_HOSTED_UI` here, and pinning the
+    // pool's `featurePlan` to `LITE` above (neither property exists on this
+    // stack's current code — both were reverted after a controlled,
+    // two-sided proof: a throwaway domain-LESS pool, same tier, same
+    // branding setting, succeeded over the identical VPC endpoint; the real
+    // `scbpav1` pool, with a domain, failed regardless of either setting).
+    // The trigger is simply "this pool has a domain", not its tier or its
+    // branding. Since the Hosted UI domain itself is required unconditionally
+    // (`/.well-known/stratoclave-config` needs `COGNITO_DOMAIN` regardless of
+    // entry mode — see docs/DEPLOYMENT.md), there is no CDK/Cognito setting
+    // on this resource that fixes `isolated` egress for Cognito calls. The
+    // actual fix lives in `lib/network-stack.ts`: a NAT Gateway dedicated to
+    // Cognito traffic only, since PrivateLink cannot serve it. See that
+    // file's `ecsEgressMode === 'isolated'` branch and docs/DEPLOYMENT.md's
+    // "Isolated ECS egress" section for the full boundary this draws
+    // (bootstrap-admin and login do not survive `block-bidirectional`, even
+    // though every other call in isolated mode does).
     this.userPoolDomain = this.userPool.addDomain('Domain', {
       cognitoDomain: { domainPrefix: this.domainPrefix },
     });

@@ -14,6 +14,24 @@
  * CLI unable to resolve anything beyond what the caller explicitly passes,
  * so an explicit `CDK_DEFAULT_ACCOUNT` is the value every downstream
  * `this.account` resolves to.
+ *
+ * `STRATOCLAVE_ECS_EGRESS` defaults here to `public` — the shape every
+ * caller of this helper was written against before the fix for #352 made
+ * `isolated` the SILENT default (`lib/egress-config.ts`'s
+ * `resolveEcsEgressMode`). Unlike `STRATOCLAVE_CLOUDFRONT_ORIGIN` (whose
+ * default is entry-mode-aware and already resolves correctly per caller —
+ * `public` under `STRATOCLAVE_ENTRY=private`, `vpc` under `both`, `apigw`
+ * otherwise — so it is deliberately NOT overridden here), the egress
+ * default is NOT entry-mode-aware: it is the same `isolated` regardless of
+ * entry mode, which silently changes the ECS subnet group, security-group
+ * rule counts, and VPC-endpoint custom resources for every caller of this
+ * helper that does not set it, even ones testing something else entirely
+ * (an entry mode, a migration step, documented env-var wiring, a scaling
+ * policy, ...) against resource counts/snapshots pinned long before
+ * `isolated` existed. The few files that intentionally exercise `isolated`
+ * (`nag-synth.test.ts`, `default-entry-byte-identical.test.ts`) pass it
+ * through `extra`, which is spread last and overrides this default exactly
+ * like every other key here.
  */
 export function hermeticSynthEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
@@ -30,6 +48,7 @@ export function hermeticSynthEnv(extra: Record<string, string> = {}): NodeJS.Pro
     AWS_ACCESS_KEY_ID: 'hermetic-synth-no-credentials',
     AWS_SECRET_ACCESS_KEY: 'fakefakefakefakefakefakefakefakefakefake',
     AWS_EC2_METADATA_DISABLED: 'true',
+    STRATOCLAVE_ECS_EGRESS: 'public',
     ...extra,
   };
 }

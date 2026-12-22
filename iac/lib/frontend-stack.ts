@@ -18,6 +18,14 @@ import type { CloudfrontOriginMode } from './entry-config';
 const PUBLIC_ALB_ORIGIN_ID = 'ALBOrigin';
 /** The origin id every ALB behaviour targets once CloudFront talks to the ALB through a VPC origin. */
 const VPC_ALB_ORIGIN_ID = 'ALBVpcOrigin';
+/**
+ * The origin id every ALB behaviour targets under `cloudfrontOrigin: 'apigw'`
+ * — a plain custom origin pointed at `lib/api-gateway-ingress-stack.ts`'s
+ * REST API regional domain, NOT a `AWS::CloudFront::VpcOrigin`. See that
+ * prop's doc for why this mode exists at all (VPC BPA blocks CloudFront VPC
+ * origins unconditionally).
+ */
+const API_GATEWAY_ORIGIN_ID = 'ALBApiGatewayOrigin';
 
 export interface FrontendStackProps extends cdk.StackProps {
   prefix: string;
@@ -41,7 +49,21 @@ export interface FrontendStackProps extends cdk.StackProps {
    */
   internalAlb?: elbv2.IApplicationLoadBalancer;
   /**
-   * `STRATOCLAVE_CLOUDFRONT_ORIGIN` (see `lib/entry-config.ts`). @default 'vpc'
+   * `lib/api-gateway-ingress-stack.ts`'s `originDomainName` — required, and
+   * only meaningful, when `cloudfrontOrigin === 'apigw'`.
+   */
+  apiGatewayOriginDomainName?: string;
+  /** `lib/api-gateway-ingress-stack.ts`'s `originPath` (`/<stageName>`). Required alongside `apiGatewayOriginDomainName`. */
+  apiGatewayOriginPath?: string;
+  /**
+   * `STRATOCLAVE_ORIGIN_VERIFY_SECRET` — sent as the `X-Stratoclave-Origin-Verify`
+   * origin-request header on the `apigw` origin only. Required alongside
+   * `apiGatewayOriginDomainName`; see `lib/api-gateway-ingress-stack.ts`'s
+   * `originVerifySecret` doc for what checks it.
+   */
+  originVerifySecret?: string;
+  /**
+   * `STRATOCLAVE_CLOUDFRONT_ORIGIN` (see `lib/entry-config.ts`). @default 'apigw'
    *
    *   - `'public'`: one origin (`ALBOrigin`, http-only, by DNS name — exactly
    *     today), targeted by all four ALB behaviours.
@@ -93,13 +115,25 @@ export class FrontendStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: FrontendStackProps) {
     super(scope, id, props);
 
-    const { prefix, albDnsName, internalAlb, webAclArn } = props;
+    const {
+      prefix,
+      albDnsName,
+      internalAlb,
+      webAclArn,
+      apiGatewayOriginDomainName,
+      apiGatewayOriginPath,
+      originVerifySecret,
+    } = props;
     const cloudfrontOrigin = props.cloudfrontOrigin ?? 'vpc';
     const needsPublicOrigin =
       cloudfrontOrigin === 'public' ||
       cloudfrontOrigin === 'vpc-expand' ||
       cloudfrontOrigin === 'vpc-switch';
-    const needsVpcOrigin = cloudfrontOrigin !== 'public';
+    const needsApiGatewayOrigin = cloudfrontOrigin === 'apigw';
+    // `apigw` never declares a `AWS::CloudFront::VpcOrigin` at all — its
+    // origin is a plain custom origin pointed at the REST API's regional
+    // domain (see `API_GATEWAY_ORIGIN_ID`'s doc).
+    const needsVpcOrigin = cloudfrontOrigin !== 'public' && !needsApiGatewayOrigin;
     // The origin every ALB behaviour's `targetOriginId` points at.
     // 'vpc-switch', 'vpc-contract' and 'vpc' all route to the VPC origin;
     // 'public' and 'vpc-expand' still route to the public ALB by DNS name
@@ -109,11 +143,13 @@ export class FrontendStack extends cdk.Stack {
     // constant only matters for the three states that still target
     // `ALBOrigin` vs. the three that target `ALBVpcOrigin`; which origin
     // objects actually EXIST in the template is `needsPublicOrigin`/
-    // `needsVpcOrigin`'s job, not this one's.
-    const activeAlbOriginId =
-      cloudfrontOrigin === 'vpc-switch' ||
-      cloudfrontOrigin === 'vpc-contract' ||
-      cloudfrontOrigin === 'vpc'
+    // `needsVpcOrigin`'s job, not this one's. `apigw` is its own case,
+    // checked first.
+    const activeAlbOriginId = needsApiGatewayOrigin
+      ? API_GATEWAY_ORIGIN_ID
+      : cloudfrontOrigin === 'vpc-switch' ||
+          cloudfrontOrigin === 'vpc-contract' ||
+          cloudfrontOrigin === 'vpc'
         ? VPC_ALB_ORIGIN_ID
         : PUBLIC_ALB_ORIGIN_ID;
 
@@ -127,6 +163,13 @@ export class FrontendStack extends cdk.Stack {
       throw new Error(
         `FrontendStack: internalAlb is required when cloudfrontOrigin is "${cloudfrontOrigin}" ` +
           '(a CloudFront VPC origin pointed at it is declared in this mode).',
+      );
+    }
+    if (needsApiGatewayOrigin && (!apiGatewayOriginDomainName || !apiGatewayOriginPath || !originVerifySecret)) {
+      throw new Error(
+        'FrontendStack: apiGatewayOriginDomainName, apiGatewayOriginPath and originVerifySecret ' +
+          'are all required when cloudfrontOrigin is "apigw" (lib/api-gateway-ingress-stack.ts\'s ' +
+          'outputs and STRATOCLAVE_ORIGIN_VERIFY_SECRET).',
       );
     }
     // The CSP form-action below interpolates this.region into a literal header
@@ -299,6 +342,35 @@ export class FrontendStack extends cdk.Stack {
             keepaliveTimeout: cdk.Duration.seconds(ORIGIN_KEEPALIVE_TIMEOUT_SECONDS),
           }).bind(this, { originId: VPC_ALB_ORIGIN_ID }).originProperty
         : undefined;
+    // The API Gateway custom origin (`cloudfrontOrigin: 'apigw'`): a plain
+    // CloudFront custom origin (HTTPS only — the REST API's regional
+    // `execute-api` endpoint has no HTTP listener at all), carrying the
+    // shared-secret header `lib/api-gateway-ingress-stack.ts`'s WAF Web ACL
+    // checks before anything reaches the VPC Link. Same origin-side
+    // read/keepalive timeouts as the other two origin kinds, for the same
+    // reason (see `albOriginProperty`'s comment) — and the same 60 s ceiling
+    // the API Gateway response-streaming doc itself names as the way to
+    // raise CloudFront's idle timeout past the hard-coded VPC Link requests
+    // need beyond 30 s without a service-quota increase.
+    const apiGatewayOriginProperty: cloudfront.CfnDistribution.OriginProperty | undefined =
+      needsApiGatewayOrigin
+        ? {
+            id: API_GATEWAY_ORIGIN_ID,
+            domainName: apiGatewayOriginDomainName!,
+            originPath: apiGatewayOriginPath!,
+            customOriginConfig: {
+              httpsPort: 443,
+              originProtocolPolicy: 'https-only',
+              originSslProtocols: ['TLSv1.2'],
+              originReadTimeout: ORIGIN_READ_TIMEOUT_SECONDS,
+              originKeepaliveTimeout: ORIGIN_KEEPALIVE_TIMEOUT_SECONDS,
+            },
+            originCustomHeaders: [
+              { headerName: 'X-Stratoclave-Origin-Verify', headerValue: originVerifySecret! },
+            ],
+          }
+        : undefined;
+
     if (needsVpcOrigin && !vpcOriginProperty) {
       // Unreachable in practice (`OriginBase.bind` always returns
       // `originProperty` for a VPC origin — see
@@ -355,6 +427,7 @@ export class FrontendStack extends cdk.Stack {
           // JSON 502 rather than the CDN's HTML.
           ...(albOriginProperty ? [albOriginProperty] : []),
           ...(vpcOriginProperty ? [vpcOriginProperty] : []),
+          ...(apiGatewayOriginProperty ? [apiGatewayOriginProperty] : []),
         ],
         defaultCacheBehavior: {
           targetOriginId: 'S3Origin',

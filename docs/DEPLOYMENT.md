@@ -19,17 +19,19 @@ If you only want to use an existing Stratoclave deployment, you do not need this
 6. [Post-deploy: quota gated stacks](#post-deploy-quota-gated-stacks)
 7. [Regional constraints](#regional-constraints)
 8. [VPC origin](#vpc-origin)
-9. [Private entry (PrivateLink), headless](#private-entry-privatelink-headless)
-10. [Both: CloudFront and PrivateLink together](#both-cloudfront-and-privatelink-together)
-11. [Cost estimate](#cost-estimate)
-12. [Updates and re-deploys](#updates-and-re-deploys)
-13. [Local development](#local-development)
-14. [Binding AWS sign-in to this gateway](#binding-aws-sign-in-to-this-gateway)
-15. [Refusing credentials scoped down for a tool](#refusing-credentials-scoped-down-for-a-tool)
-16. [Rate limits on sign-in routes](#rate-limits-on-sign-in-routes)
-17. [Backend environment variables](#backend-environment-variables)
-18. [Teardown](#teardown)
-19. [Troubleshooting](#troubleshooting)
+9. [API Gateway origin (BPA-safe)](#api-gateway-origin-bpa-safe)
+10. [Isolated ECS egress](#isolated-ecs-egress)
+11. [Private entry (PrivateLink), headless](#private-entry-privatelink-headless)
+12. [Both: CloudFront and PrivateLink together](#both-cloudfront-and-privatelink-together)
+13. [Cost estimate](#cost-estimate)
+14. [Updates and re-deploys](#updates-and-re-deploys)
+15. [Local development](#local-development)
+16. [Binding AWS sign-in to this gateway](#binding-aws-sign-in-to-this-gateway)
+17. [Refusing credentials scoped down for a tool](#refusing-credentials-scoped-down-for-a-tool)
+18. [Rate limits on sign-in routes](#rate-limits-on-sign-in-routes)
+19. [Backend environment variables](#backend-environment-variables)
+20. [Teardown](#teardown)
+21. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -92,7 +94,7 @@ A successful `deploy-all.sh` run provisions **nine CloudFormation stacks** in de
 
 Several archived stacks (RDS, Redis, CodeBuild, Verified Permissions) live under `iac/lib/_archived/` and are **not** deployed by default. They are kept for reference. The previous `WafStack` archive has been superseded by the live CLOUDFRONT-scope WAF described above.
 
-The nine-stack table above is `STRATOCLAVE_ENTRY=cloudfront`, the default — with `STRATOCLAVE_CLOUDFRONT_ORIGIN` also at its default, `vpc`, `<Prefix>AlbStack` builds an internal (not internet-facing) ALB reached by CloudFront through a VPC origin; see [VPC origin](#vpc-origin). `STRATOCLAVE_ENTRY=private` builds a different, fresh deployment with no `WafStack` and no `FrontendStack` at all, and an internal `AlbStack`; in their place it adds a `<Prefix>PrivateLinkStack` (internal NLB + VPC endpoint service). See [Private entry (PrivateLink), headless](#private-entry-privatelink-headless). `STRATOCLAVE_ENTRY=both` builds every stack both of the above need, sharing one internal `AlbStack` between CloudFront and PrivateLink; see [Both](#both-cloudfront-and-privatelink-together).
+The nine-stack table above is `STRATOCLAVE_ENTRY=cloudfront`, the default — with `STRATOCLAVE_CLOUDFRONT_ORIGIN` also at its default, `apigw`, `<Prefix>AlbStack` builds only an internal (not internet-facing) ALB, reached by a dedicated `<Prefix>ApiGatewayIngressStack` rather than a CloudFront VPC origin; see [API Gateway origin (BPA-safe)](#api-gateway-origin-bpa-safe). An operator who explicitly sets `STRATOCLAVE_CLOUDFRONT_ORIGIN=vpc` gets the same internal ALB reached through a CloudFront VPC origin instead; see [VPC origin](#vpc-origin). `STRATOCLAVE_ENTRY=private` builds a different, fresh deployment with no `WafStack` and no `FrontendStack` at all, and an internal `AlbStack`; in their place it adds a `<Prefix>PrivateLinkStack` (internal NLB + VPC endpoint service). See [Private entry (PrivateLink), headless](#private-entry-privatelink-headless). `STRATOCLAVE_ENTRY=both` builds every stack both of the above need, sharing one internal `AlbStack` between CloudFront and PrivateLink; see [Both](#both-cloudfront-and-privatelink-together).
 
 ### Synth-time security checks (cdk-nag)
 
@@ -526,9 +528,15 @@ benign.
 ## VPC origin
 
 `STRATOCLAVE_CLOUDFRONT_ORIGIN` controls whether the ALB behind CloudFront
-has a public address at all. The default, `vpc`, means it does not: the ALB
-is internal, and CloudFront reaches it through a CloudFront VPC origin
-(`AWS::CloudFront::VpcOrigin`) rather than by the ALB's public DNS name.
+has a public address at all. `vpc` means it does not: the ALB is internal,
+and CloudFront reaches it through a CloudFront VPC origin
+(`AWS::CloudFront::VpcOrigin`) rather than by the ALB's public DNS name. As
+of the fix for #352, `vpc` is no longer the SILENT default — `apigw` is (see
+[API Gateway origin (BPA-safe)](#api-gateway-origin-bpa-safe)) — because a
+VPC origin is unconditionally blocked by AWS VPC Block Public Access, in
+either of its modes. `vpc` remains fully supported for an operator who sets
+it explicitly (e.g. an account with no VPC BPA exposure, or a VPC whose
+Availability Zones `apigw`/`vpc` origins do not support).
 
 ### What this gives
 
@@ -606,8 +614,9 @@ VPC origin or the isolated subnets it needs.
 
 ### Migrating an existing public deployment to a VPC origin
 
-A fresh deployment needs no migration: `STRATOCLAVE_CLOUDFRONT_ORIGIN=vpc`
-(the default) builds the internal ALB and the VPC origin directly.
+A fresh deployment needs no migration: `STRATOCLAVE_CLOUDFRONT_ORIGIN=vpc`,
+set explicitly (it is no longer the silent default — see [VPC
+origin](#vpc-origin)), builds the internal ALB and the VPC origin directly.
 
 An **existing** deployment whose ALB is internet-facing cannot jump to `vpc`
 in one deploy, for two independent reasons: the ALB's internet-facing/internal
@@ -827,6 +836,555 @@ aws elbv2 describe-load-balancers --region "$STRATOCLAVE_REGION" \
 
 An empty result confirms the public ALB from before the migration no
 longer exists.
+
+---
+
+## API Gateway origin (BPA-safe)
+
+AWS [VPC Block Public Access](https://docs.aws.amazon.com/vpc/latest/userguide/security-vpc-bpa-basics.html)
+(BPA), in either of its two modes (`block-ingress` or
+`block-bidirectional`), unconditionally blocks **both** a CloudFront VPC
+origin and a public ALB — see that page's "AWS service impact and support"
+table. Every value of `STRATOCLAVE_CLOUDFRONT_ORIGIN` covered above
+(`public`, `vpc-expand`, `vpc-switch`, `vpc-contract`, `vpc`) depends on one
+of the two, so a deployment on either of them stops serving traffic the
+moment BPA is turned on in its account and region — regardless of which
+`STRATOCLAVE_CLOUDFRONT_ORIGIN` value was in use. `STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw`
+replaces that hop with one BPA does not block at all:
+
+```
+CloudFront -> Regional REST API (response streaming) -> API Gateway VPC Link -> a dedicated internal NLB -> the same internal ALB
+```
+
+The internal ALB itself is unchanged — this is a different way of reaching
+it, not a different ALB. API Gateway's VPC Link ENIs are a PrivateLink-style
+attachment, not an internet gateway or NAT Gateway path, so they are outside
+everything BPA's blocked-service table names.
+
+### Why a REST API, not an HTTP API
+
+API Gateway HTTP APIs (v2) cap their integration timeout at a flat,
+non-adjustable 30 seconds, with no way to carry a longer-lived response.
+REST APIs (v1) gained **response payload streaming**
+(`responseTransferMode: STREAM` on a proxy integration), which raises that
+ceiling to 15 minutes specifically because the response is streamed rather
+than buffered. That is the only shape found, as of this writing, that is
+simultaneously outside VPC BPA's blocked list and able to carry a
+multi-minute SSE stream through to the backend unmodified.
+
+### What this gives
+
+- Every value of `STRATOCLAVE_CLOUDFRONT_ORIGIN` other than `apigw` stops
+  serving traffic under either VPC BPA mode. `apigw` keeps serving traffic
+  under both.
+- No change to the backend itself, its authentication, or its API surface.
+  Authorization still happens exactly where it always has — the FastAPI
+  backend's own Cognito JWT / `sk-stratoclave-...` API key checks, running
+  unmodified behind this hop.
+- A shared-secret header (`STRATOCLAVE_ORIGIN_VERIFY_SECRET`, sent by
+  CloudFront's custom origin config as `X-Stratoclave-Origin-Verify`, and
+  checked by a regional WAF Web ACL in front of the REST API) keeps a direct
+  hit on the REST API's own public `execute-api` URL — which bypasses
+  CloudFront, and therefore its own WAF and any edge-side rate limiting —
+  from reaching the VPC Link at all. This is not a replacement for the
+  backend's own authentication; it is the same pattern [AWS documents for
+  restricting access to a CloudFront custom
+  origin](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/forward-custom-headers.html),
+  applied one hop earlier than usual because this origin has no ALB
+  security group of its own that CloudFront's managed prefix list can be
+  admitted to.
+
+### What this does not give
+
+- **A smaller change than `vpc`.** This mode is a direct, one-deploy
+  replacement for `vpc` (see "Migrating to `apigw`" below) — it is not a
+  variant of `public`/`vpc-expand`/`vpc-switch`/`vpc-contract`, and those
+  four states' own migration dance does not apply to it.
+- **ECS egress under VPC BPA.** This section only closes the ingress half
+  (CloudFront to the backend). The backend's own outbound calls (Bedrock,
+  STS, Cognito, DynamoDB, ECR, CloudWatch Logs, SSM, the AWS Price List API)
+  are a separate, independent setting — see "Isolated ECS egress" below.
+  `STRATOCLAVE_ECS_EGRESS` also defaults to the BPA-safe value (`isolated`),
+  so a fresh deployment or an env-unchanged redeploy gets both halves fixed
+  together — but an operator who explicitly sets `STRATOCLAVE_ECS_EGRESS=public`
+  still leaves the backend's own egress broken under VPC BPA regardless of
+  `STRATOCLAVE_CLOUDFRONT_ORIGIN`.
+- **A smaller surface than the REST API itself describes.** A handful of
+  REST-API-specific limits now apply to every request that did not apply on
+  `vpc`/`public`: a 10 MB request body cap (API Gateway's own limit, not
+  adjustable), a `WWW-Authenticate` response header remapped by API Gateway
+  rather than passed through verbatim, one extra `X-Forwarded-For` hop, no
+  WebSocket support (not used by this backend today, but worth stating as a
+  boundary of this mode specifically), and API-Gateway-shaped JSON error
+  bodies for 413/429/504/403 responses rather than the backend's own error
+  format. A streaming response is also capped at 15 minutes total
+  (`responseTransferMode: STREAM`'s own ceiling) — a real behaviour change
+  from `vpc`/`public`, which have no such ceiling of their own on a single
+  request.
+- **Caching, binary media types, or request/response VTL mapping templates.**
+  All three are incompatible with `responseTransferMode: STREAM` and are not
+  used anywhere in this integration (`HTTP_PROXY`, passing the request and
+  response through unmodified).
+
+### Migrating to `apigw`
+
+`apigw` is the SILENT default for an unset `STRATOCLAVE_CLOUDFRONT_ORIGIN`
+as of the fix for #352 (it used to be `vpc`). Three starting points, three
+different outcomes on the next deploy with `STRATOCLAVE_CLOUDFRONT_ORIGIN`
+left untouched:
+
+1. **A fresh deployment, or one already at the `vpc` terminal state**
+   (reached either by having explicitly set `vpc` before, or by having
+   relied on the OLD silent default): resolves straight to `apigw`, in ONE
+   deploy, with no env change at all. `vpc` never built a public ALB, so
+   there is nothing for `apigw` to conflict with — this is a direct
+   replacement of one CloudFront-to-ALB hop with another, not a sixth
+   migration state. `iac/scripts/test-cloudfront-origin-migration-guard-wrapper.sh`'s
+   "origin=apigw once the live deployment has reached the 'vpc' terminal
+   state: allowed" case is the test that pins this exact transition.
+2. **A deployment still at `public`, or partway through the four-step
+   `vpc-expand` -> `vpc-switch` -> `vpc-contract` -> `vpc` dance above**: the
+   SAME deploy, with the env still unset, now resolves to `apigw` too — but
+   `apigw` never touches the ALB at all, so it does not get its own copy of
+   that dance; it relies on `vpc`'s. `iac/scripts/deploy-all.sh`'s
+   pre-flight (`cfo_migration_decision` in
+   `iac/scripts/lib/cloudfront-origin.sh`) detects the still-live public ALB
+   and REFUSES the deploy outright, with a message naming the four steps to
+   run first — the same refusal an explicit `STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw`
+   would get, pinned by
+   `iac/scripts/test-cloudfront-origin-migration-guard-wrapper.sh`'s
+   "origin=apigw ... refused" case. Nothing is torn down or left
+   half-migrated by this refusal; the deploy simply does not run.
+3. **An operator who wants to stay on `vpc` or `public` on purpose**
+   (no VPC BPA exposure in this account, or an AZ `apigw`/`vpc` do not
+   support — see "What this does not give" above): set
+   `STRATOCLAVE_CLOUDFRONT_ORIGIN` explicitly to that value. If VPC BPA is
+   active in the account/region, `check_vpc_bpa_compatibility` in
+   `iac/scripts/deploy-all.sh` refuses the deploy before touching any
+   stack — see "VPC Block Public Access pre-flight" below.
+
+```bash
+export STRATOCLAVE_PREFIX=stratoclave
+export STRATOCLAVE_REGION=us-east-1
+export STRATOCLAVE_ORIGIN_VERIFY_SECRET=$(openssl rand -hex 32)
+export STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw
+./iac/scripts/deploy-all.sh
+```
+
+`STRATOCLAVE_ORIGIN_VERIFY_SECRET` must be at least 32 characters; `cdk
+synth` refuses to build the stack without it. Store it the same way any
+other deploy-time secret for this app is stored — it is not written to the
+repository or to CloudFormation parameters in plaintext beyond the
+WAF rule and the CloudFront origin config that both need it.
+
+### Verifying a deployment
+
+Confirm the REST API, not a VPC origin, is what CloudFront's distribution
+targets, and that a streaming response survives the full round trip:
+
+```bash
+export STRATOCLAVE_PREFIX=stratoclave
+export STRATOCLAVE_REGION=us-east-1
+aws ssm get-parameter --region "$STRATOCLAVE_REGION" \
+  --name "/${STRATOCLAVE_PREFIX}/apigw-ingress/origin-domain-name" --query 'Parameter.Value' --output text
+
+curl -N -H "Authorization: Bearer $API_KEY" \
+  https://<cloudfront-domain>/v1/messages \
+  -d '{"model":"...","stream":true,"max_tokens":4096,"messages":[{"role":"user","content":"count slowly to 50"}]}' \
+  -H "content-type: application/json"
+```
+
+A direct hit on the REST API's own `execute-api` URL (skipping CloudFront
+entirely) must be refused by the WAF Web ACL, not reach the backend:
+
+```bash
+ORIGIN_DOMAIN=$(aws ssm get-parameter --region "$STRATOCLAVE_REGION" \
+  --name "/${STRATOCLAVE_PREFIX}/apigw-ingress/origin-domain-name" --query 'Parameter.Value' --output text)
+ORIGIN_PATH=$(aws ssm get-parameter --region "$STRATOCLAVE_REGION" \
+  --name "/${STRATOCLAVE_PREFIX}/apigw-ingress/origin-path" --query 'Parameter.Value' --output text)
+curl -i "https://${ORIGIN_DOMAIN}${ORIGIN_PATH}/health"
+```
+
+A `403` here (no `X-Stratoclave-Origin-Verify` header) is the expected and
+correct result.
+
+## Isolated ECS egress
+
+`STRATOCLAVE_ECS_EGRESS` controls where the backend's own ECS tasks run and
+how they reach the AWS services they call at runtime (Bedrock, STS,
+Cognito, DynamoDB, ECR, CloudWatch Logs, SSM, the AWS Price List API). This
+is independent of `STRATOCLAVE_CLOUDFRONT_ORIGIN` on purpose: `apigw` alone
+already restores inbound service under VPC BPA, but the backend's own
+egress is a separate network path (today, ECS tasks with public IPs and no
+NAT Gateway in front of them, routing directly to this account's internet
+gateway) that VPC BPA blocks regardless of which ingress mode is in use.
+
+- `public`: kept only for an operator who opts back into it explicitly —
+  tasks in the `Public` subnet group, `assignPublicIp: true`, no VPC
+  endpoints.
+- `isolated-expand`: the migration-only preparation step for an EXISTING
+  `public`-egress deployment — see [Migrating ECS egress from public to
+  isolated](#migrating-ecs-egress-from-public-to-isolated) below. Tasks
+  keep running in the `Public` subnet group, with the same public IP and
+  broad egress rule `public` mode has; this value adds the isolated subnet
+  group's VPC endpoints and a narrower security-group rule, both unused by
+  ECS's own traffic until the following `isolated` deploy actually moves
+  its placement. This step is not fully inert, though: the new interface
+  endpoints are created with `privateDnsEnabled: true`, which changes DNS
+  resolution for those AWS service hostnames for the WHOLE VPC the moment
+  they exist, including the still-Public-placed, still-running tasks —
+  safe by design (the endpoint's own security group, and the new narrow
+  rule, are both keyed to `ecsSecurityGroup`'s identity, not to subnet
+  placement, and the broad rule stays in place regardless), but a live
+  change to a running fleet, not "literally nothing happens."
+- `isolated` (default, as of the fix for #352): tasks move into the
+  `PrivateIsolated` subnet group (the same
+  one the internal ALB already uses), lose their public IPs, and the VPC
+  gains interface endpoints for every AWS service this backend calls at
+  runtime except Cognito, plus gateway endpoints for DynamoDB and S3. That
+  traffic depends on neither an internet gateway nor a NAT Gateway, so none
+  of it is affected by VPC BPA in either mode. Cognito is a deliberate,
+  narrower exception — see below.
+
+```bash
+export STRATOCLAVE_ECS_EGRESS=isolated
+```
+
+A real-machine EC2 test during this feature's own development found that a
+plain public-IP ENI with no NAT Gateway in front of it fails under VPC
+BPA's `block-ingress` mode too, not only `block-bidirectional`: AWS's own
+"outbound-initiated connections still work" carve-out under `block-ingress`
+names NAT Gateway and egress-only internet gateway traffic specifically,
+not a directly-attached public IP. `STRATOCLAVE_ECS_EGRESS=isolated` is
+therefore required under `block-ingress` as well, not only under
+`block-bidirectional` — `iac/scripts/deploy-all.sh`'s VPC BPA pre-flight
+refuses a deploy that leaves it at `public` under either mode.
+
+### Migrating ECS egress from public to isolated
+
+An EXISTING deployment currently running `STRATOCLAVE_ECS_EGRESS=public`
+is still steered through `isolated-expand` first rather than straight to
+`isolated` — but not because the direct jump is unsafe. It is not a
+CloudFormation cross-stack-export deadlock: `lib/network-stack.ts` forces
+a permanent export on the `Public` subnets' IDs once `isolated` is
+reached, which makes even a direct jump export-safe. It is also not an
+availability race on `ecsSecurityGroup`'s broad internet-egress rule: that
+rule is unconditional in EVERY `ecsEgressMode`, including `isolated` — it
+is never removed by this migration, in either direction (an earlier
+version of this fix tied its removal to ECS's placement and stranded the
+entire running fleet the moment `NetworkStack`'s update finished, ahead of
+`EcsStack`'s own separate rolling update even starting; that bug is what
+this unconditional rule now fixes). `isolated-expand` is kept as a
+RECOMMENDED verification step instead: prove the isolated subnet group's
+new VPC endpoints and narrower security-group rule actually carry real
+traffic, with ECS still safely placed in `Public` the whole time, before
+also trusting the placement move itself.
+
+`STRATOCLAVE_ECS_EGRESS=isolated-expand` is the fix — the egress half's
+own two-phase migration, the same idea as
+`STRATOCLAVE_CLOUDFRONT_ORIGIN`'s `vpc-expand`/`vpc-switch`/`vpc-contract`
+dance, but with only two states instead of four: ECS has exactly one
+`FargateService`, which can only be placed in one subnet group at a time —
+there is no equivalent of registering an ALB target group twice in
+parallel, so the split is between PREPARING the isolated path (additive
+only) and actually MOVING the running service into it:
+
+```bash
+# Step 1: prepare (ECS keeps running in the Public subnet group, with its
+# public IP and its broad egress rule — that rule is never removed by this
+# migration, in either step. DNS resolution for the new endpoints'
+# hostnames does change VPC-wide the moment they exist, including for
+# these still-Public-placed tasks, but is safe by design — see "Isolated
+# ECS egress" above)
+export STRATOCLAVE_ECS_EGRESS=isolated-expand
+./iac/scripts/deploy-all.sh
+# Confirm ECS is healthy before moving on — this step changed nothing
+# about where tasks run, only added new, as-yet-unused infrastructure
+# (the isolated subnet group's VPC endpoints and a narrower
+# security-group rule).
+aws ecs describe-services --cluster "${STRATOCLAVE_PREFIX}-cluster" \
+  --services "${STRATOCLAVE_PREFIX}-backend" --region "$STRATOCLAVE_REGION" \
+  --query 'services[0].{Running:runningCount,Desired:desiredCount}'
+
+# Step 2: move (ECS actually switches into the PrivateIsolated subnet
+# group and loses its public IP; the broad egress rule stays in place
+# unconditionally — it is inert for isolated-placed traffic, since
+# PrivateIsolated subnets have no internet-gateway route for it to act on,
+# but is still load-bearing for any task still draining out of the Public
+# subnet group mid-rollout. The Cognito-dedicated NAT Gateway is built in
+# this same step, since tasks need it from the moment they lose their
+# public IP)
+export STRATOCLAVE_ECS_EGRESS=isolated
+./iac/scripts/deploy-all.sh
+```
+
+`iac/scripts/deploy-all.sh` refuses a direct `public -> isolated` deploy
+on its own, before `cdk deploy` ever runs, by reading NetworkStack's live
+`EcsEgressMode` output and checking it against the requested value
+(`iac/scripts/lib/ecs-egress.sh`'s `eeg_migration_decision`). A stack that
+exists but reports no `EcsEgressMode` output at all — every deployment
+made before `STRATOCLAVE_ECS_EGRESS` existed — is treated as live `public`
+too, not as fresh, so this guard also catches that legacy case:
+
+```
+[ERROR] STRATOCLAVE_ECS_EGRESS=isolated is not recommended directly from a
+LIVE 'public' egress deployment ... Run STRATOCLAVE_ECS_EGRESS=isolated-expand
+first, as its own deploy, confirm ECS is healthy, then retry isolated.
+```
+
+If VPC Block Public Access is confirmed active in this account/region when
+that refusal would otherwise fire, `deploy-all.sh` lets the direct jump
+through instead: `isolated-expand` is itself refused outright under active
+BPA (see [VPC Block Public Access pre-flight](#vpc-block-public-access-pre-flight)
+below — ECS is still Public-placed under it, which BPA breaks the same way
+it breaks plain `public`), so the staged state is unreachable, and a live
+`public` fleet is already failing its own egress under BPA — nothing
+healthy is left to protect by staging in that case.
+
+A FRESH deployment (nothing live yet) has no running `public`-mode tasks
+to disrupt and may set `isolated` directly — the guard allows this, the
+same way a fresh deployment may set `STRATOCLAVE_CLOUDFRONT_ORIGIN=vpc` or
+`apigw` directly without the ALB migration's own expand/switch/contract
+steps.
+
+**Rolling all the way back.** `isolated-expand -> public` is a SAFE single
+deploy, not a harder case than the forward migration: ECS is never
+isolated-placed during `isolated-expand`, so there is no currently-running
+isolated-placed task for removing the (still-unused-by-ECS) VPC endpoints
+and narrow security-group rule to strand — `test/ecs-egress-migration.test.ts`
+proves this direction export-safe, and nothing on the availability axis
+depends on ECS's own placement here either. (The `PrivateIsolated` SUBNET
+GROUP itself — the actual subnets, as opposed to the endpoints inside
+them — survives this step whenever `STRATOCLAVE_CLOUDFRONT_ORIGIN` is
+anything other than `public`, i.e. the default `apigw`, since the internal
+ALB also needs it; only the endpoints are tied to `STRATOCLAVE_ECS_EGRESS`
+alone.)
+
+A direct `isolated -> public` jump is the real harder case — the mirror
+image of the forward migration's own risk: it would tear down the
+isolated subnet group's VPC endpoints, narrow security-group rule, AND the
+Cognito-dedicated NAT Gateway in the same `NetworkStack` deploy that moves
+ECS's placement back, stranding every task still isolated-placed
+mid-rollout for nearly all of its egress (not just Cognito) until its own
+Public-placed replacement takes over. `iac/scripts/deploy-all.sh` refuses
+this the same way it refuses the forward `public -> isolated` jump — roll
+back `isolated -> isolated-expand` first (ECS moves back to the `Public`
+subnet group without touching the isolated subnet group's endpoints or
+rule at all), confirm ECS is healthy on the public path again, and only
+then decide whether to drop `isolated-expand`'s endpoints with a separate,
+deliberate `public` deploy.
+
+That `isolated -> isolated-expand` step has one narrower gap of its own,
+left documented rather than guarded: the Cognito-dedicated NAT Gateway
+only exists while `STRATOCLAVE_ECS_EGRESS=isolated`, so it is torn down in
+this same `NetworkStack` deploy, ahead of `EcsStack`'s own rolling move of
+tasks back to `Public` placement. Any task still isolated-placed at that
+instant loses Cognito reachability specifically (bootstrap-admin and login
+only — the same two code paths `block-bidirectional` already affects, not
+the rest of this backend) for the remainder of that rollout. This is
+narrower than the risk the guard above exists to block (it is Cognito-only,
+not nearly-all-egress), which is why it is documented here rather than
+added as a third guarded transition.
+
+### Cognito is the one exception
+
+The same real-machine pass found `isolated` egress breaking every Cognito
+API call the backend makes — not just the Admin-prefixed ones. Bootstrap's
+own `AdminCreateUser`, the backend's login path's `AdminInitiateAuth`, and
+even a plain (non-admin) `InitiateAuth` probed directly from inside the
+running ECS task all failed identically, with `InvalidParameterException:
+PrivateLink access is disabled for the user pool that has ManagedLogin
+configured`, the moment they went through the `cognito-idp` interface VPC
+endpoint this mode used to add.
+
+Two theories were tried and ruled out on that same hardware, in this order:
+
+1. Pinning only the Hosted UI domain's own branding
+   (`UserPoolDomain`'s `managedLoginVersion`) to `CLASSIC_HOSTED_UI` — no
+   effect, the identical error recurred after redeploying and forcing a
+   new ECS deployment.
+2. Pinning the user pool's *feature plan* (`UserPoolTier`) to `LITE`
+   instead of CDK's default `ESSENTIALS` for a new pool — also no effect,
+   the identical error recurred again.
+
+A third, more direct test settled it: `ecs execute-command` into the
+running backend task and call Cognito's API directly with boto3, once
+against the real pool (which has a domain) and once against a brand-new,
+domain-LESS throwaway pool created only for this comparison, both over the
+identical `cognito-idp` VPC endpoint, both at the same feature plan. The
+domain-less pool's `DescribeUserPool` succeeded; the real pool's
+`DescribeUserPool`, `ListUsers`, `AdminCreateUser` and plain `InitiateAuth`
+all failed with the same error. The trigger is simply **having a Hosted UI
+domain attached at all** — not the pool's feature plan, not the domain's
+branding version. Since this backend's own Hosted UI domain is required
+unconditionally (`/.well-known/stratoclave-config` needs `COGNITO_DOMAIN`
+regardless of entry mode — see [What this path does not
+provide](#what-this-path-does-not-provide)), there is no Cognito or CDK
+setting that lets `isolated` mode reach this pool's IDP API over
+PrivateLink.
+
+`lib/network-stack.ts` therefore gives Cognito's traffic its own NAT
+Gateway, one per AZ, used for nothing else — every other service in this
+list stays on its interface or gateway endpoint, and the AWS SDK's
+in-VPC routes to those endpoints stay more specific than the NAT
+Gateway's `0.0.0.0/0` route, so this changes nothing about how the other
+services are reached. It does narrow the BPA guarantee for exactly two
+backend code paths: bootstrap-admin and login, the only two that call
+Cognito's IDP API, survive `block-ingress` (NAT Gateway egress is on that
+mode's exemption list — the same fact the `public` bullet above already
+depends on) but do **not** survive `block-bidirectional` (which blocks NAT
+Gateway egress too), even under `isolated` mode. Every other backend code
+path — every `/v1/messages` and `/openai/v1/responses` call, and this
+backend's own egress to Bedrock, STS, DynamoDB, ECR and CloudWatch Logs —
+is unaffected by BPA in either mode, same as before. An existing
+deployment with a Cognito domain already attached needs no migration: the
+NAT Gateway is new infrastructure, not a change to the existing pool.
+
+### Fixed monthly cost
+
+`isolated` adds new metered infrastructure that exists whether or not it
+carries any traffic: interface VPC endpoints charge by the hour, per AZ,
+regardless of use, and the dedicated Cognito NAT Gateway does too. This is
+in addition to data-processing charges (also real, but usage-based, not
+fixed, and therefore not in this table). Prices below are on-demand,
+`us-east-1`, pulled directly from the AWS Price List API on 2026-12-22 —
+verify against your own region before budgeting, since both figures vary by
+region:
+
+```bash
+# Interface VPC endpoint: $/hour, per AZ
+aws pricing get-products --region us-east-1 --service-code AmazonVPC \
+  --filters 'Type=TERM_MATCH,Field=location,Value=US East (N. Virginia)' \
+            'Type=TERM_MATCH,Field=endpointType,Value=PrivateLink' \
+            'Type=TERM_MATCH,Field=usagetype,Value=USE1-VpcEndpoint-Hours' \
+  --query 'PriceList' --output text
+# NAT Gateway: $/hour
+aws pricing get-products --region us-east-1 --service-code AmazonEC2 \
+  --filters 'Type=TERM_MATCH,Field=location,Value=US East (N. Virginia)' \
+            'Type=TERM_MATCH,Field=usagetype,Value=NatGateway-Hours' \
+  --query 'PriceList' --output text
+```
+
+| Resource | Rate | Count (this stack, `maxAzs=2`) | Monthly (730 hrs) |
+|---|---|---|---|
+| Interface VPC endpoint hour | $0.01 / endpoint-hour | 11 interface endpoints × 2 AZs = 22 | **≈$160.60** |
+| Cognito NAT Gateway hour | $0.045 / NAT-Gateway-hour | 1 per AZ × 2 AZs = 2 | **≈$65.70** |
+| S3 / DynamoDB gateway endpoints | $0 (gateway endpoints have no hourly charge) | 2 | $0 |
+| **Total fixed, `isolated` egress** | | | **≈$226.30/month** |
+
+The 11 interface endpoints are the ones `lib/network-stack.ts`'s
+`interfaceServices` map builds: `bedrock-runtime`, `bedrock`, `sts`, `ecr.api`,
+`ecr.dkr`, `logs`, `ssm`, `ssmmessages`, `ec2messages`,
+`secretsmanager`, and `pricing.api`. A deployment with `maxAzs` set higher
+than the default 2 pays this per extra AZ, for both rows — recompute before
+raising it on a cost-sensitive account. Data-processing charges ($0.01/GB
+through an interface endpoint tiering down to $0.004/GB past 5 PB/month;
+$0.045/GB through the NAT Gateway) are separate and scale with actual
+traffic, not with this table.
+
+### ECS downtime during the `public` <-> `isolated` switch
+
+Changing `STRATOCLAVE_ECS_EGRESS` changes the ECS service's `vpcSubnets`
+(and `assignPublicIp`), both task-definition-adjacent properties that force
+CloudFormation to replace the service's network configuration. ECS's own
+rolling deployment handles this the same way it handles any other in-place
+service update — it does not take the service offline in one step:
+
+1. CloudFormation updates the ECS service's network configuration.
+2. ECS launches NEW tasks, in the NEW subnet group (`PrivateIsolated` when
+   switching to `isolated`, `Public` when switching back), while the OLD
+   tasks keep serving traffic in the OLD subnet group.
+3. Once a new task passes its ALB target-group health check, ECS registers
+   it and begins draining (deregistering) an old one — governed by the
+   service's existing `minHealthyPercent`/`maxPercent` deployment
+   configuration, unchanged by this PR.
+4. The switch completes once every old task has drained; in-flight requests
+   to a draining task get the ALB's normal deregistration-delay grace
+   period, not a hard cut.
+
+Expect **no full outage**, but DO expect a brief window (one ALB health
+check interval plus one deregistration delay, typically well under a
+minute with this backend's default ALB target-group settings) where the
+service runs on a mix of old-subnet and new-subnet tasks simultaneously.
+
+`ecsSecurityGroup`'s broad internet-egress rule is unconditional in every
+`ecsEgressMode`, including `isolated` — `NetworkStack` never removes it as
+part of this switch, in either direction, so neither a direct `public ->
+isolated` jump NOR the staged `isolated-expand` path leaves an old,
+not-yet-drained task without egress during the mixed-placement window
+above. (An earlier version of this fix tied that rule's removal to ECS's
+placement and stranded every currently-running task the moment
+`NetworkStack`'s own update finished, ahead of the rolling deployment above
+even starting — not just the ones still mid-drain; the rule is kept
+unconditionally now specifically because of that.) `iac/scripts/deploy-all.sh`
+still refuses a direct `public -> isolated` jump on an EXISTING deployment
+— see [Migrating ECS egress from public to
+isolated](#migrating-ecs-egress-from-public-to-isolated) — but as a
+recommended staged-verification step, not because this mixed-placement
+window is unsafe on that path.
+
+The DIRECT reverse jump, `isolated -> public`, IS refused for a safety
+reason, not just a recommendation: it tears down the isolated subnet
+group's VPC endpoints, narrow security-group rule, AND the Cognito NAT
+Gateway in the same `NetworkStack` deploy that starts moving tasks back to
+`Public` placement, so any OLD task — still isolated-placed, not yet
+drained, from step 2 above — loses essentially all of its egress the
+moment those are gone, for however much of this window remains before ECS
+finishes replacing it. See [Rolling all the way
+back](#migrating-ecs-egress-from-public-to-isolated) for the guarded
+`isolated -> isolated-expand -> public` sequence this backend requires
+instead, and that sequence's own narrower, Cognito-only gap. A FRESH
+deployment has no old task of this kind to begin with and is unaffected by
+either direction's risk.
+
+### VPC Block Public Access pre-flight
+
+`iac/scripts/deploy-all.sh`'s `check_vpc_bpa_compatibility` reads the
+account/region's actual VPC BPA setting
+(`aws ec2 describe-vpc-block-public-access-options`) before touching any
+stack, and refuses a deploy whose chosen configuration cannot survive it:
+
+- VPC BPA on, `STRATOCLAVE_CLOUDFRONT_ORIGIN` explicitly `public`, `vpc`, or
+  any of the `vpc-*` migration states (`ENTRY` not `private`): refused —
+  both depend on a connectivity shape BPA blocks unconditionally. Use
+  `apigw`, or turn BPA off / exclude this VPC if that is acceptable.
+- VPC BPA on, `STRATOCLAVE_ECS_EGRESS` anything other than `isolated`
+  (`public` OR `isolated-expand`): refused — a real-machine test found a
+  plain public-IP ENI fails under BOTH BPA modes, and `isolated-expand`
+  still leaves ECS Public-placed with one, so it fails the same way. Use
+  `isolated`. This is also why [the egress migration guard above](#migrating-ecs-egress-from-public-to-isolated)
+  lets a direct `public -> isolated` jump through once BPA is confirmed
+  active, instead of refusing it until `isolated-expand` runs first:
+  `isolated-expand` is unreachable here, and a live `public` fleet is
+  already failing its own egress under BPA, so there is no safe
+  intermediate state to stop at and nothing healthy left for staging to
+  protect.
+- VPC BPA `block-bidirectional`, `STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw` AND
+  `STRATOCLAVE_ECS_EGRESS=isolated` (the default pairing): ALLOWED, with a
+  logged warning — this is the most correct configuration available, but
+  Cognito's dedicated NAT Gateway (see "Cognito is the one exception" above)
+  is itself blocked under `block-bidirectional`, so bootstrap-admin and
+  login specifically will not work until that mode is turned off or Cognito
+  gains a PrivateLink option this backend's pool can use. Every other
+  request this backend serves is unaffected.
+- VPC BPA `block-ingress`, same pairing: ALLOWED, no caveat — `block-ingress`
+  does not block NAT Gateway egress, so Cognito's dedicated NAT Gateway
+  keeps working too.
+
+### Verifying a deployment
+
+```bash
+export STRATOCLAVE_PREFIX=stratoclave
+export STRATOCLAVE_REGION=us-east-1
+aws ecs list-tasks --region "$STRATOCLAVE_REGION" --cluster "${STRATOCLAVE_PREFIX}-cluster" \
+  --query 'taskArns[0]' --output text | xargs -I{} \
+  aws ecs describe-tasks --region "$STRATOCLAVE_REGION" --cluster "${STRATOCLAVE_PREFIX}-cluster" --tasks {} \
+  --query 'tasks[0].attachments[0].details[?name==`networkInterfaceId`]'
+```
+
+Resolve the network interface id this prints with `aws ec2
+describe-network-interfaces` and confirm it has no
+`Association.PublicIp` field at all.
 
 ---
 
@@ -1610,7 +2168,9 @@ Injected automatically by `iac/bin/iac.ts` when you deploy; listed here so you c
 | `CORS_ORIGINS`                           | yes (no `localhost`)    | yes         | Must match the CloudFront domain in production. Dev/local backends can set `http://localhost:3003`. |
 | `DYNAMODB_SSO_NONCES_TABLE`              | optional                | yes (default `stratoclave-sso-nonces`) | Vouch-by-STS replay defence (`backend/dynamo/sso_nonces.py`). If the table is missing, the backend logs a warning and falls back to the ±5 minute skew check only. |
 | `STRATOCLAVE_ENTRY`                      | IaC-only                | n/a         | `cloudfront` (default), `private`, or `both` (see [Private entry](#private-entry-privatelink-headless) and [Both](#both-cloudfront-and-privatelink-together)). |
-| `STRATOCLAVE_CLOUDFRONT_ORIGIN`          | IaC-only                | n/a         | `vpc` (default), `public`, `vpc-expand`, or `vpc-switch`. Only meaningful under `STRATOCLAVE_ENTRY=cloudfront` (refused under `private`; forced to `vpc` under `both`). See [VPC origin](#vpc-origin). |
+| `STRATOCLAVE_CLOUDFRONT_ORIGIN`          | IaC-only                | n/a         | `apigw` (default, since the fix for #352), `vpc`, `public`, `vpc-expand`, `vpc-switch`, or `vpc-contract`. Only meaningful under `STRATOCLAVE_ENTRY=cloudfront` (refused under `private`; forced to `vpc` under `both`). See [API Gateway origin (BPA-safe)](#api-gateway-origin-bpa-safe) and [VPC origin](#vpc-origin). |
+| `STRATOCLAVE_ORIGIN_VERIFY_SECRET`       | required for `apigw`    | n/a         | A random string of at least 32 characters. Sent by CloudFront as the `X-Stratoclave-Origin-Verify` header and checked by a WAF Web ACL in front of the REST API; `cdk synth` refuses to build the stack without it. See [API Gateway origin (BPA-safe)](#api-gateway-origin-bpa-safe). |
+| `STRATOCLAVE_ECS_EGRESS`                 | IaC-only                | n/a         | `isolated` (default, since the fix for #352), `isolated-expand`, or `public`. Independent of `STRATOCLAVE_CLOUDFRONT_ORIGIN` — see [Isolated ECS egress](#isolated-ecs-egress) and [Migrating ECS egress from public to isolated](#migrating-ecs-egress-from-public-to-isolated). |
 | `STRATOCLAVE_PRIVATE_CERTIFICATE_ARN`    | required for `private`/`both` | n/a   | ACM certificate for the internal ALB's HTTPS :443 listener. |
 | `STRATOCLAVE_PRIVATE_DOMAIN`             | required for `private`/`both` | no    | The operator's domain name for the PrivateLink publication. Not itself set on the container; CDK composes `https://<this>` into `STRATOCLAVE_API_ENDPOINT` (`private`) or `STRATOCLAVE_API_ENDPOINT_PRIVATE` (`both`) instead. |
 | `STRATOCLAVE_PRIVATE_ALLOWED_PRINCIPALS` | required for `private`/`both` | n/a   | Comma-separated IAM principal ARNs allowed to request a connection to the endpoint service. Must be non-empty; a wildcard is refused at synth. |
@@ -1726,6 +2286,17 @@ Usually harmless on first start. The backend tries to seed `default-org` and the
 ### ALB returns 503 `Service Unavailable`
 
 No healthy targets. Either the ECS task has not come up yet (give it 2 to 3 minutes after `build-and-push.sh`) or its health check is failing; see the previous item.
+
+### Every request through CloudFront times out or errors after VPC Block Public Access was turned on
+
+VPC Block Public Access (BPA), in either mode, unconditionally blocks a CloudFront VPC origin and a public ALB — so this stops every `STRATOCLAVE_CLOUDFRONT_ORIGIN` value except `apigw`. Confirm the account/region's BPA setting:
+
+```bash
+aws ec2 describe-vpc-block-public-access-options --region "$STRATOCLAVE_REGION" \
+  --query 'VpcBlockPublicAccessOptions.InternetGatewayBlockMode'
+```
+
+If this returns `block-ingress` or `block-bidirectional`, deploy `STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw` and `STRATOCLAVE_ECS_EGRESS=isolated` — both are now the silent default, so an env-unchanged redeploy already requests this. On a **fresh** deployment (nothing live yet) this is a direct, one-deploy jump for both — see [API Gateway origin (BPA-safe)](#api-gateway-origin-bpa-safe) and [Isolated ECS egress](#isolated-ecs-egress). On an **existing** deployment currently running `STRATOCLAVE_ECS_EGRESS=public`, `iac/scripts/deploy-all.sh` refuses the direct jump to `isolated` and names the fix (`STRATOCLAVE_ECS_EGRESS=isolated-expand` first, as its own deploy) — see [Migrating ECS egress from public to isolated](#migrating-ecs-egress-from-public-to-isolated); `STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw` itself has no such restriction (see "Migrating to `apigw`"). Under `block-bidirectional` specifically, this fixes every request EXCEPT bootstrap-admin and login — Cognito's dedicated NAT Gateway is itself blocked under that mode; see [Cognito is the one exception](#cognito-is-the-one-exception).
 
 ### Frontend shows a red "Configuration Error: config.json missing" screen
 

@@ -1593,6 +1593,69 @@
   },
   "cl-d451f475a51b": {
    "first_seen": "docs/DEPLOYMENT.md, cross-stack export-transition fix (vpc-contract->vpc deadlock, NetworkStack's forced AlbSecurityGroup export)"
+  },
+  "cl-ccb3e0c16e87": {
+   "first_seen": "docs/DEPLOYMENT.md, API Gateway origin (BPA-safe) section (STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw, PR #353)"
+  },
+  "cl-cb1ae062afc2": {
+   "first_seen": "docs/DEPLOYMENT.md, API Gateway origin (BPA-safe) section (PR #353)"
+  },
+  "cl-3b935095c8ca": {
+   "first_seen": "docs/DEPLOYMENT.md, API Gateway origin (BPA-safe) section, origin-verify header/WAF bullet (PR #353)"
+  },
+  "cl-cf09f8556c83": {
+   "first_seen": "docs/DEPLOYMENT.md, API Gateway origin (BPA-safe) section, smaller-surface bullet (PR #353)"
+  },
+  "cl-d0afa3d84ffb": {
+   "first_seen": "docs/DEPLOYMENT.md, Isolated ECS egress section, Cognito-is-the-one-exception subsection (PR #353)"
+  },
+  "cl-6bddccdb3c68": {
+   "first_seen": "docs/DEPLOYMENT.md, Isolated ECS egress section, Cognito-is-the-one-exception subsection (PR #353)"
+  },
+  "cl-c2ba389da77b": {
+   "first_seen": "docs/DEPLOYMENT.md, Isolated ECS egress section (PR #353)"
+  },
+  "cl-c97fb3cebc7e": {
+   "first_seen": "docs/DEPLOYMENT.md, Troubleshooting section, BPA heading (PR #353)"
+  },
+  "cl-0af62b497181": {
+   "first_seen": "docs/DEPLOYMENT.md, Troubleshooting section, BPA entry (PR #353)"
+  },
+  "cl-b240e0c01c67": {
+   "first_seen": "added making apigw+isolated the default BPA-safe configuration (#352): states vpc's terminal state never built a public ALB, so apigw's one-deploy replacement is not a sixth migration state"
+  },
+  "cl-333824d66943": {
+   "first_seen": "added making apigw+isolated the default BPA-safe configuration (#352): a deployment still at public/mid-migration now also resolves to apigw, which relies on vpc's own ALB-removal dance rather than repeating it"
+  },
+  "cl-b73e612fa4ed": {
+   "first_seen": "added making apigw+isolated the default BPA-safe configuration (#352): cross-references the VPC BPA pre-flight section"
+  },
+  "cl-31c4b9b72e0a": {
+   "first_seen": "reworded from cl-872f346633ce: the `isolated` egress bullet gained a \"(default, as of the fix for #352)\" prefix"
+  },
+  "cl-3753105bd497": {
+   "first_seen": "added making apigw+isolated the default BPA-safe configuration (#352): states what check_vpc_bpa_compatibility reads and when it runs"
+  },
+  "cl-acbdda0fc2c8": {
+   "first_seen": "added making apigw+isolated the default BPA-safe configuration (#352): states the block-bidirectional + Cognito NAT Gateway exception precisely, correcting the earlier overclaim that both BPA modes were fully covered"
+  },
+  "cl-397b2d605de5": {
+   "first_seen": "docs/DEPLOYMENT.md, Migrating ECS egress from public to isolated section (PR #353): states the broad ecsSecurityGroup egress rule is unconditional in every ecsEgressMode, so the direct jump is not an availability race either"
+  },
+  "cl-95badbf7a697": {
+   "first_seen": "docs/DEPLOYMENT.md, Migrating ECS egress from public to isolated section (PR #353): states why the migration guard lets the direct public -> isolated jump through once VPC Block Public Access is confirmed active"
+  },
+  "cl-935593a89873": {
+   "first_seen": "docs/DEPLOYMENT.md, Rolling all the way back subsection (PR #353): states isolated-expand -> public is a safe single deploy, not a harder case than the forward migration"
+  },
+  "cl-9ba96fc4f330": {
+   "first_seen": "docs/DEPLOYMENT.md, Rolling all the way back subsection (PR #353): states a direct isolated -> public jump is the real harder case, the mirror image of the forward migration risk"
+  },
+  "cl-fe31dfd98900": {
+   "first_seen": "docs/DEPLOYMENT.md, Rolling all the way back subsection (PR #353): states the narrower, Cognito-only gap on isolated -> isolated-expand is documented rather than guarded"
+  },
+  "cl-a2a62b1d8e22": {
+   "first_seen": "docs/DEPLOYMENT.md, ECS downtime during the public <-> isolated switch section (PR #353): restates the broad egress rule is unconditional in every ecsEgressMode so the mixed-placement window never loses egress"
   }
  },
  "retired": {
@@ -1820,6 +1883,21 @@
    "disposition": "reworded-to",
    "target": "cl-bda2936c24cc",
    "why": "/v1/messages now renders thinking and accepts it back in history, so the sentence that said multi-turn thinking with tools is unsupported was narrowed to the route where that is still true; the obligation moved rather than ended"
+  },
+  "cl-5187c9a508cb": {
+   "disposition": "reworded-to",
+   "target": "cl-333824d66943",
+   "why": "restructured docs/DEPLOYMENT.md's apigw-migration section into a 3-point list for the default-flip (#352); the core claim -- apigw never touches the ALB, so it does not repeat vpc's own migration dance -- survives verbatim inside cl-333824d66943's sentence"
+  },
+  "cl-872f346633ce": {
+   "disposition": "reworded-to",
+   "target": "cl-31c4b9b72e0a",
+   "why": "the `isolated` egress bullet gained a \"(default, as of the fix for #352)\" prefix when isolated became the silent default; the rest of the sentence, and the claim, is unchanged"
+  },
+  "cl-bcfabff2c6e5": {
+   "disposition": "reworded-to",
+   "target": "cl-3753105bd497",
+   "why": "merging the VPC BPA pre-flight refusal bullets into one per-condition list (PR #353, STRATOCLAVE_ECS_EGRESS 2-phase migration) folded this general summary sentence into cl-3753105bd497, the more specific lead-in sentence that already states what check_vpc_bpa_compatibility reads and when it runs"
   }
  },
  "detector": {

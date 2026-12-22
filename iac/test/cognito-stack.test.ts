@@ -66,4 +66,5 @@ describe('CognitoStack', () => {
     template.hasOutput('CognitoDomain', {});
     template.hasOutput('OidcIssuerUrl', {});
   });
+
 });

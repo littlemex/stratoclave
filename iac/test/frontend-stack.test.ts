@@ -191,3 +191,52 @@ describe('FrontendStack (P1-2 security headers + P3 OAC)', () => {
     ).toThrow(/explicit region/);
   });
 });
+
+/**
+ * `cloudfrontOrigin: 'apigw'` requires `apiGatewayOriginDomainName`,
+ * `apiGatewayOriginPath`, and `originVerifySecret` all together — the
+ * constructor-level guard (distinct from `bin/iac.ts`'s own
+ * `STRATOCLAVE_ORIGIN_VERIFY_SECRET` length check, which `apigw-entry.test.ts`
+ * exercises via a real synth subprocess; this is the narrower, in-process
+ * check that this stack does not construct a broken CloudFront origin if a
+ * FUTURE caller ever builds it directly with one of the three missing).
+ */
+describe('FrontendStack: cloudfrontOrigin "apigw" requires its three origin props together', () => {
+  function build(overrides: Partial<Record<'apiGatewayOriginDomainName' | 'apiGatewayOriginPath' | 'originVerifySecret', string>>) {
+    const app = new cdk.App();
+    return () =>
+      new FrontendStack(app, 'ApigwFrontendStack', {
+        env: { account: '123456789012', region: 'us-east-1' },
+        prefix: 'stratoclave',
+        cloudfrontOrigin: 'apigw',
+        webAclArn:
+          'arn:aws:wafv2:us-east-1:123456789012:global/webacl/stratoclave-frontend-acl/abcd-1234',
+        apiGatewayOriginDomainName: 'abc123.execute-api.us-east-1.amazonaws.com',
+        apiGatewayOriginPath: '/prod',
+        originVerifySecret: 'a'.repeat(32),
+        ...overrides,
+      });
+  }
+
+  test('all three present: constructs without throwing', () => {
+    expect(build({})).not.toThrow();
+  });
+
+  test('missing apiGatewayOriginDomainName: throws', () => {
+    expect(build({ apiGatewayOriginDomainName: undefined as unknown as string })).toThrow(
+      /apiGatewayOriginDomainName, apiGatewayOriginPath and originVerifySecret are all required/,
+    );
+  });
+
+  test('missing apiGatewayOriginPath: throws', () => {
+    expect(build({ apiGatewayOriginPath: undefined as unknown as string })).toThrow(
+      /apiGatewayOriginDomainName, apiGatewayOriginPath and originVerifySecret are all required/,
+    );
+  });
+
+  test('missing originVerifySecret: throws', () => {
+    expect(build({ originVerifySecret: undefined as unknown as string })).toThrow(
+      /apiGatewayOriginDomainName, apiGatewayOriginPath and originVerifySecret are all required/,
+    );
+  });
+});

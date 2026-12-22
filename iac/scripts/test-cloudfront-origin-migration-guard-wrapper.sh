@@ -9,10 +9,11 @@
 #
 # The case that matters most: a live, never-migrated, internet-facing
 # deployment (no internal ALB yet, the distribution still declaring the public
-# ALBOrigin) with STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default "vpc") must be
-# refused before any stack is touched. The decision function alone cannot see
-# this; the wrapper has to read the live distribution even when no internal
-# ALB exists.
+# ALBOrigin), explicitly targeting "vpc" (or, since the fix for #352, the
+# SILENT default "apigw" resolves through the exact same live-ALB check —
+# see the "apigw" scenario below), must be refused before any stack is
+# touched. The decision function alone cannot see this; the wrapper has to
+# read the live distribution even when no internal ALB exists.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -61,14 +62,26 @@ FRONTEND_STACK="${PREFIX}-frontend"
 # $2 ALBOrigin count still in the distribution's origins ("0" or "1")
 # $3 distribution Status ("Deployed" by default)
 # $4 TargetOriginId of behaviour 0 ("ALBOrigin" by default, "ALBVpcOrigin" once vpc-switch ran)
+# $5 public ALB Scheme ("internet-facing" by default; "" simulates the real
+#    `vpc` terminal state, where lib/alb-stack.ts's own doc says the public
+#    ALB's CloudFormation resource is gone entirely, not merely unused —
+#    `describe-load-balancers` on a name that no longer exists returns
+#    nothing, which `aws_lookup_or_empty` turns into an empty string, the
+#    same "not migrating" signal a fresh deployment with no public ALB ever
+#    gives)
 write_stub_scenario() {
-  local internal_dns="$1" origin_count="$2" dist_status="${3:-Deployed}" target_origin="${4:-ALBOrigin}"
+  # `${5-internet-facing}` (no colon): default only when $5 is truly UNSET
+  # (fewer than 5 args passed), not when it is passed as an explicit empty
+  # string — `${5:-internet-facing}` would treat "" the same as unset and
+  # silently substitute "internet-facing" back in, defeating the one
+  # scenario (no public ALB left) that needs a genuinely empty value.
+  local internal_dns="$1" origin_count="$2" dist_status="${3:-Deployed}" target_origin="${4:-ALBOrigin}" alb_scheme="${5-internet-facing}"
   cat > "$STUB_DIR/aws" <<EOF
 #!/bin/bash
 a="\$*"
 case "\$a" in
   *"elbv2 describe-load-balancers"*)
-    echo "internet-facing"; exit 0 ;;
+    echo "$alb_scheme"; exit 0 ;;
   *"cloudformation describe-stacks"*"StackStatus"*)
     echo "UPDATE_COMPLETE"; exit 0 ;;
   *"cloudformation describe-stacks"*"InternalAlbDnsName"*)
@@ -105,6 +118,33 @@ case "$(cat /tmp/guard_err.$$)" in
   *"live internet-facing ALB exists"*) PASS=$((PASS + 1)) ;;
   *) FAIL=$((FAIL + 1)); echo "[FAIL] refusal message missing (got: $(cat /tmp/guard_err.$$))" ;;
 esac
+
+echo "=== origin=apigw (the SILENT default since #352) on the same never-migrated, live public deployment: refused ==="
+# Same live scenario as the "vpc" case above (no vpc-expand run yet, distribution
+# still declares ALBOrigin). An operator who simply omits
+# STRATOCLAVE_CLOUDFRONT_ORIGIN now resolves to "apigw" (cfo_default_origin),
+# not "vpc" — this must be refused for the exact same reason "vpc" is: AlbStack
+# would try to delete the public ALB's exports in the same deploy where
+# FrontendStack/EcsStack still import them.
+write_stub_scenario "" "1"
+RC="$(run_guard apigw)"
+assert_eq "origin=apigw refused before a never-migrated deployment's public ALB is touched" "1" "$RC"
+case "$(cat /tmp/guard_err.$$)" in
+  *"cannot be deployed directly while a live internet-facing public ALB"*) PASS=$((PASS + 1)) ;;
+  *) FAIL=$((FAIL + 1)); echo "[FAIL] refusal message missing (got: $(cat /tmp/guard_err.$$))" ;;
+esac
+
+echo "=== origin=apigw once the live deployment has reached the 'vpc' terminal state: allowed ==="
+# The REAL `vpc` terminal state (lib/alb-stack.ts: "'vpc': only the internal
+# ALB — the public one, its target group, [...] is removed"): the public
+# ALB's CloudFormation resource is gone, not merely unused, so
+# describe-load-balancers on its name returns nothing (alb_scheme=""). This
+# is the state an existing deployment reaches before its next
+# (env-unchanged) deploy silently resolves to "apigw" and succeeds in one
+# step.
+write_stub_scenario "internal-alb.example.com" "0" "Deployed" "ALBVpcOrigin" ""
+RC="$(run_guard apigw)"
+assert_eq "origin=apigw allowed once the live deployment has no public ALB left" "0" "$RC"
 
 echo "=== origin=vpc-expand on the same never-migrated deployment: always allowed ==="
 RC="$(run_guard vpc-expand)"

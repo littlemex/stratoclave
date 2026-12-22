@@ -2758,6 +2758,112 @@
    "id": "cl-06ec2c59da4b",
    "claim": "When on, a sign-in with temporary AWS credentials must carry the scope probe and STS must answer it as an unscoped session, so credentials scoped down with `sts:GetScopedCredentials` for a tool cannot sign in; a long-term IAM user key signs in without one. On by default outside a local environment; unset or empty means on there (unlike `STRATOCLAVE_STS_AUDIENCE_REQUIRED`, where empty means off). Set it to `false` (in `iac/cdk.json`'s `context`, so the next deploy keeps it) while a sign-in role still lacks `sts:GetScopedCredentials` (which `ReadOnlyAccess` does not include), and probe answers are then only logged. See [Refusing credentials scoped down for a tool](#refusing-credentials-scoped-down-for-a-tool). Read strictly, like `STRATOCLAVE_STS_AUDIENCE_REQUIRED`.",
    "anchor": "contract:C6.14@ab14dc89"
+  },
+  {
+   "id": "cl-ccb3e0c16e87",
+   "claim": "`STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw` replaces that hop with one BPA does not block at all:",
+   "anchor": "boundary:the design document states the condition in the sentence"
+  },
+  {
+   "id": "cl-cb1ae062afc2",
+   "claim": "Authorization still happens exactly where it always has — the FastAPI backend's own Cognito JWT / `sk-stratoclave-...` API key checks, running unmodified behind this hop.",
+   "anchor": "contract:C6.1@bd43747d",
+   "note": "C6.1 commits that every route's gate runs in this backend, regardless of how the request reached it; this sentence states that the apigw ingress path does not move, duplicate, or bypass that gate — it is the same FastAPI app, unmodified, behind a different network hop. No clause enumerates \"ingress mode\" as a variable, because C6.1 is already topology-independent: it names no transport."
+  },
+  {
+   "id": "cl-3b935095c8ca",
+   "claim": "- A shared-secret header (`STRATOCLAVE_ORIGIN_VERIFY_SECRET`, sent by CloudFront's custom origin config as `X-Stratoclave-Origin-Verify`, and checked by a regional WAF Web ACL in front of the REST API) keeps a direct hit on the REST API's own public `execute-api` URL — which bypasses CloudFront, and therefore its own WAF and any edge-side rate limiting — from reaching the VPC Link at all.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (API Gateway, WAF Web ACL, CloudFront custom origin) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-cf09f8556c83",
+   "claim": "- **A smaller surface than the REST API itself describes.** A handful of REST-API-specific limits now apply to every request that did not apply on `vpc`/`public`: a 10 MB request body cap (API Gateway's own limit, not adjustable), a `WWW-Authenticate` response header remapped by API Gateway rather than passed through verbatim, one extra `X-Forwarded-For` hop, no WebSocket support (not used by this backend today, but worth stating as a boundary of this mode specifically), and API-Gateway-shaped JSON error bodies for 413/429/504/403 responses rather than the backend's own error format.",
+   "anchor": "boundary:the design document states the condition in the sentence"
+  },
+  {
+   "id": "cl-d0afa3d84ffb",
+   "claim": "`lib/network-stack.ts` therefore gives Cognito's traffic its own NAT Gateway, one per AZ, used for nothing else — every other service in this list stays on its interface or gateway endpoint, and the AWS SDK's in-VPC routes to those endpoints stay more specific than the NAT Gateway's `0.0.0.0/0` route, so this changes nothing about how the other services are reached.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (NAT Gateway, VPC route specificity) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-6bddccdb3c68",
+   "claim": "It does narrow the BPA guarantee for exactly two backend code paths: bootstrap-admin and login, the only two that call Cognito's IDP API, survive `block-ingress` (NAT Gateway egress is on that mode's exemption list — the same fact the `public` bullet above already depends on) but do **not** survive `block-bidirectional` (which blocks NAT Gateway egress too), even under `isolated` mode.",
+   "anchor": "boundary:the design document states the condition in the sentence"
+  },
+  {
+   "id": "cl-c2ba389da77b",
+   "claim": "`STRATOCLAVE_ECS_EGRESS=isolated` is therefore required under `block-ingress` as well, not only under `block-bidirectional` — `iac/scripts/deploy-all.sh`'s VPC BPA pre-flight refuses a deploy that leaves it at `public` under either mode.",
+   "anchor": "boundary:the design document states the condition in the sentence"
+  },
+  {
+   "id": "cl-c97fb3cebc7e",
+   "claim": "### Every request through CloudFront times out or errors after VPC Block Public Access was turned on",
+   "anchor": "descriptive:this document's own structure (a troubleshooting section heading, not a claim about this gateway's behaviour)"
+  },
+  {
+   "id": "cl-0af62b497181",
+   "claim": "VPC Block Public Access (BPA), in either mode, unconditionally blocks a CloudFront VPC origin and a public ALB — so this stops every `STRATOCLAVE_CLOUDFRONT_ORIGIN` value except `apigw`.",
+   "anchor": "boundary:the design document states the condition in the sentence"
+  },
+  {
+   "id": "cl-397b2d605de5",
+   "claim": "It is also not an availability race on `ecsSecurityGroup`'s broad internet-egress rule: that rule is unconditional in EVERY `ecsEgressMode`, including `isolated` — it is never removed by this migration, in either direction (an earlier version of this fix tied its removal to ECS's placement and stranded the entire running fleet the moment `NetworkStack`'s update finished, ahead of `EcsStack`'s own separate rolling update even starting; that bug is what this unconditional rule now fixes).",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (PrivateLink, CDK synth, deploy procedure) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-95badbf7a697",
+   "claim": "If VPC Block Public Access is confirmed active in this account/region when that refusal would otherwise fire, `deploy-all.sh` lets the direct jump through instead: `isolated-expand` is itself refused outright under active BPA (see [VPC Block Public Access pre-flight](#vpc-block-public-access-pre-flight) below — ECS is still Public-placed under it, which BPA breaks the same way it breaks plain `public`), so the staged state is unreachable, and a live `public` fleet is already failing its own egress under BPA — nothing healthy is left to protect by staging in that case.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (PrivateLink, CDK synth, deploy procedure) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-935593a89873",
+   "claim": "**Rolling all the way back.** `isolated-expand -> public` is a SAFE single deploy, not a harder case than the forward migration: ECS is never isolated-placed during `isolated-expand`, so there is no currently-running isolated-placed task for removing the (still-unused-by-ECS) VPC endpoints and narrow security-group rule to strand — `test/ecs-egress-migration.test.ts` proves this direction export-safe, and nothing on the availability axis depends on ECS's own placement here either.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (PrivateLink, CDK synth, deploy procedure) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-9ba96fc4f330",
+   "claim": "A direct `isolated -> public` jump is the real harder case — the mirror image of the forward migration's own risk: it would tear down the isolated subnet group's VPC endpoints, narrow security-group rule, AND the Cognito-dedicated NAT Gateway in the same `NetworkStack` deploy that moves ECS's placement back, stranding every task still isolated-placed mid-rollout for nearly all of its egress (not just Cognito) until its own Public-placed replacement takes over.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (PrivateLink, CDK synth, deploy procedure) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-fe31dfd98900",
+   "claim": "This is narrower than the risk the guard above exists to block (it is Cognito-only, not nearly-all-egress), which is why it is documented here rather than added as a third guarded transition.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (PrivateLink, CDK synth, deploy procedure) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-a2a62b1d8e22",
+   "claim": "`ecsSecurityGroup`'s broad internet-egress rule is unconditional in every `ecsEgressMode`, including `isolated` — `NetworkStack` never removes it as part of this switch, in either direction, so neither a direct `public -> isolated` jump NOR the staged `isolated-expand` path leaves an old, not-yet-drained task without egress during the mixed-placement window above.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (PrivateLink, CDK synth, deploy procedure) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-b240e0c01c67",
+   "claim": "`vpc` never built a public ALB, so there is nothing for `apigw` to conflict with — this is a direct replacement of one CloudFront-to-ALB hop with another, not a sixth migration state.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (the vpc-terminal-state's own absence of a public ALB, and the migration-state count this implies); makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-333824d66943",
+   "claim": "**A deployment still at `public`, or partway through the four-step `vpc-expand` -> `vpc-switch` -> `vpc-contract` -> `vpc` dance above**: the SAME deploy, with the env still unset, now resolves to `apigw` too — but `apigw` never touches the ALB at all, so it does not get its own copy of that dance; it relies on `vpc`'s.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (the apigw migration path's reliance on vpc's own four-step ALB-removal dance rather than repeating it); makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-b73e612fa4ed",
+   "claim": "If VPC BPA is active in the account/region, `check_vpc_bpa_compatibility` in `iac/scripts/deploy-all.sh` refuses the deploy before touching any stack — see \"VPC Block Public Access pre-flight\" below.",
+   "anchor": "descriptive:operational description of the deploy script's own pre-flight mechanics, and of this document's cross-reference to the section stating the full rule; makes no claim about this gateway's own request-handling correctness"
+  },
+  {
+   "id": "cl-31c4b9b72e0a",
+   "claim": "- `isolated` (default, as of the fix for #352): tasks move into the `PrivateIsolated` subnet group (the same one the internal ALB already uses), lose their public IPs, and the VPC gains interface endpoints for every AWS service this backend calls at runtime except Cognito, plus gateway endpoints for DynamoDB and S3.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (VPC subnet groups, interface/gateway VPC endpoints); makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-3753105bd497",
+   "claim": "`iac/scripts/deploy-all.sh`'s `check_vpc_bpa_compatibility` reads the account/region's actual VPC BPA setting (`aws ec2 describe-vpc-block-public-access-options`) before touching any stack, and refuses a deploy whose chosen configuration cannot survive it:",
+   "anchor": "descriptive:operational description of the deploy script's own pre-flight mechanics (which AWS API it reads and when it runs relative to the stacks); makes no claim about this gateway's own request-handling correctness"
+  },
+  {
+   "id": "cl-acbdda0fc2c8",
+   "claim": "Under `block-bidirectional` specifically, this fixes every request EXCEPT bootstrap-admin and login — Cognito's dedicated NAT Gateway is itself blocked under that mode; see [Cognito is the one exception](#cognito-is-the-one-exception).",
+   "anchor": "boundary:the sentence names its own limit (\"EXCEPT bootstrap-admin and login\") and the one mode it does not cover, rather than claiming unconditional availability under VPC BPA; the cross-reference points at the section stating the full reasoning"
   }
  ]
 }
