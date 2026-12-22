@@ -66,8 +66,9 @@ Commands:
     sso                       Exchange an AWS SSO / STS session for a Stratoclave token.
     whoami                    Show the current session and credit summary.
     logout                    Clear local tokens.
-  claude [-- args...]         Launch claude (Claude Code) through the Stratoclave proxy.
-  codex  [-- args...]         Launch codex (OpenAI codex CLI) through the Stratoclave proxy.
+  claude    [-- args...]      Launch claude (Claude Code) through the Stratoclave proxy.
+  codex     [-- args...]      Launch codex (OpenAI codex CLI) through the Stratoclave proxy.
+  opencode  [-- args...]      Launch opencode (sst/opencode) through the Stratoclave proxy.
   ui open | url               Open the web console (or print the URL).
   usage
     show                      Your own usage summary and recent history.
@@ -498,6 +499,64 @@ is served on bedrock-runtime only (no Converse). To add a new model, append a
 
 For the full setup walk-through (including the Path B long-lived key flow
 for CI / remote agents), see [`CODEX_GUIDE.md`](./CODEX_GUIDE.md).
+
+---
+
+## `opencode`
+
+Launch the `opencode` binary (from [opencode](https://opencode.ai), `sst/opencode`) as a subprocess, with Stratoclave wiring pre-configured.
+
+```bash
+stratoclave opencode [--model MODEL_ID] -- [opencode-args...]
+```
+
+| Flag | Description |
+|------|-------------|
+| `--model` | Override the starting model for this invocation (e.g. `openai.gpt-6.2-sol` or `us.anthropic.claude-opus-5-6-v1:0`). |
+| `-- <args>` | Everything after `--` is passed to the `opencode` binary verbatim (e.g. `run "..."`). |
+
+Unlike `claude` and `codex` — each locked to one wire format for the life of the process — opencode is multi-provider by design: a session can switch models interactively (`/models`). So the wrapper defines up to **two** providers in the generated config, and tries to mint a single ephemeral `sk-stratoclave-*` key covering **both** scopes (TTL 30 min, marked `ephemeral=true`), falling back to a single scope — and a single provider — if the role can only be granted one:
+
+| Provider id | `npm` package | Target | Scope |
+|-------------|---------------|--------|-------|
+| `stratoclave-anthropic` | `@ai-sdk/anthropic` | `<endpoint>/v1` (Anthropic Messages) | `messages:send` |
+| `stratoclave-openai` | `@ai-sdk/openai` | `<endpoint>/openai/v1` (OpenAI Responses on Bedrock) | `responses:send` |
+
+The OpenAI-family provider uses `@ai-sdk/openai` under our own id, not
+opencode's well-known `openai` provider id: opencode always loads a built-in
+plugin that overrides network calls for that exact id when the user has a
+stored ChatGPT OAuth login, which would silently send traffic to ChatGPT
+instead of the gateway. Reaching the Responses API (instead of Chat
+Completions, which the gateway's OpenAI route does not serve) does not need
+that id anyway — `@ai-sdk/openai`'s own default model accessor already
+issues Responses-API requests. See
+[`OPENCODE_GUIDE.md`'s Internals section](./OPENCODE_GUIDE.md#internals-for-the-curious)
+for how this was verified.
+
+The config is injected via the `OPENCODE_CONFIG_CONTENT` environment variable — opencode loads it after any project/global `opencode.json`, so it wins, for the keys it sets, without the wrapper ever writing to disk. It also sets `enabled_providers` (to just the one or two ids above) and `small_model`, so a provider auto-loaded from an env var or `auth.json`, or a background task picking a different provider, cannot silently bypass the gateway. The subprocess sees:
+
+| Environment variable | Value |
+|----------------------|-------|
+| `OPENCODE_CONFIG_CONTENT` | A JSON document declaring the provider(s) above, their models (with `limit.context`/`limit.output` and `tool_call: true` set explicitly), `enabled_providers`, `small_model`, and the ephemeral key as `options.apiKey`. |
+
+The Cognito access token, AWS profile / region / credentials, `AWS_BEARER_TOKEN_BEDROCK`, and `OPENAI_API_KEY` are explicitly scrubbed from the child environment, same as `claude`/`codex`. On exit (success, failure, or Ctrl-C), the wrapper revokes the ephemeral key.
+
+This wrapper does not implement a credential refresh — exactly like `claude` and `codex` today — so a session that outlives the 30-minute TTL starts getting `401`s from the gateway on its next request; this is not silently swallowed (opencode surfaces the HTTP error), it is simply not specially rewritten the way `codex`'s misleading retry log is.
+
+### Examples
+
+```bash
+# Interactive TUI through Stratoclave
+stratoclave opencode
+
+# One-shot prompt
+stratoclave opencode -- run "Reply: PONG"
+
+# Start on an OpenAI-family model instead of the Anthropic default
+stratoclave opencode --model openai.gpt-6.2-sol -- run "Plan a refactor"
+```
+
+opencode only offers a model it has been told about: with no `--model`/`--model-pin`, the wrapper declares the deployment's advertised Anthropic default (`default_model`) and OpenAI default (`default_codex_model`) — same two ids `stratoclave claude` and `stratoclave codex` already default to — and starts on the Anthropic one. `--model <id>` (or, absent that, `--model-pin <id>`) adds that id and makes it the starting model instead, so the session never starts on a provider whose pinned header names the other family. `GET /v1/models` and `GET /openai/v1/models` on your own deployment are the authority on every other name; selecting a THIRD, undeclared id via `/models` inside an opencode session requires relaunching with `--model` set to it — see [`OPENCODE_GUIDE.md`](./OPENCODE_GUIDE.md#choosing-a-model).
 
 ---
 
