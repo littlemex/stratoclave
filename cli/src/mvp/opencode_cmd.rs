@@ -1775,9 +1775,12 @@ mod tests {
         // actually want: no other test may mutate `HOME` or
         // `STRATOCLAVE_API_ENDPOINT` while this one is using them.
         // `current_thread` (not the multi-threaded default `Runtime::new()`
-        // would build) also keeps this test to the one OS thread that holds
+        // would build) also keeps the TEST BODY on the one thread that holds
         // the lock, rather than spinning up a worker pool just to await a
-        // local mock server.
+        // local mock server (`wiremock`'s own server may still run on its
+        // own background thread; that is fine -- only this body's code needs
+        // to stay off any thread that might also touch `HOME`/
+        // `STRATOCLAVE_API_ENDPOINT`).
         #[test]
         fn run_bails_on_an_expired_session_before_any_network_call() {
             let _lock = crate::test_env::env_lock();

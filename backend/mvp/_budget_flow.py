@@ -48,15 +48,15 @@ class StreamAdapter(Protocol):
     def render_event(self, event: t.StreamEvent) -> Iterable[bytes]: ...
     def epilogue(self) -> Iterable[bytes]: ...
     # `error_type` defaults to "api_error" here ONLY as documentation of the
-    # value both wires used before this parameter existed -- a `Protocol`
-    # method body is never executed, so this default is not a runtime safety
-    # net. `run_stream` always calls `adapter.error_event(message,
-    # error_type)` with BOTH positional arguments, so every CONCRETE adapter
-    # (both wires, and every test double that implements this protocol) must
-    # itself accept a second parameter or this call raises `TypeError` from
-    # inside the `except` block below -- after the hold has been claimed but
-    # before settlement runs. Confirmed clean: every `def error_event` in
-    # this codebase accepts it (`grep -rn "def error_event"`).
+    # value both wires used before this parameter existed -- a concrete
+    # adapter's OWN signature governs what `run_stream`'s call actually
+    # does, not this Protocol's default. `run_stream` always calls
+    # `adapter.error_event(message, error_type)` with BOTH positional
+    # arguments, so every CONCRETE adapter (both wires, and every test
+    # double that implements this protocol) must itself accept a second
+    # parameter or this call raises `TypeError` from inside the `except`
+    # block below -- after the hold has been claimed but before settlement
+    # runs.
     def error_event(self, message: str, error_type: str = "api_error") -> Iterable[bytes]: ...
 
 
