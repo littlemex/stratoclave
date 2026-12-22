@@ -2806,9 +2806,34 @@
    "anchor": "boundary:the design document states the condition in the sentence"
   },
   {
-   "id": "cl-bcfabff2c6e5",
-   "claim": "`iac/scripts/deploy-all.sh` also checks this automatically before every deploy and refuses with the same guidance if the selected configuration would not survive it.",
-   "anchor": "boundary:the design document states the condition in the sentence"
+   "id": "cl-397b2d605de5",
+   "claim": "It is also not an availability race on `ecsSecurityGroup`'s broad internet-egress rule: that rule is unconditional in EVERY `ecsEgressMode`, including `isolated` — it is never removed by this migration, in either direction (an earlier version of this fix tied its removal to ECS's placement and stranded the entire running fleet the moment `NetworkStack`'s update finished, ahead of `EcsStack`'s own separate rolling update even starting; that bug is what this unconditional rule now fixes).",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (PrivateLink, CDK synth, deploy procedure) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-95badbf7a697",
+   "claim": "If VPC Block Public Access is confirmed active in this account/region when that refusal would otherwise fire, `deploy-all.sh` lets the direct jump through instead: `isolated-expand` is itself refused outright under active BPA (see [VPC Block Public Access pre-flight](#vpc-block-public-access-pre-flight) below — ECS is still Public-placed under it, which BPA breaks the same way it breaks plain `public`), so the staged state is unreachable, and a live `public` fleet is already failing its own egress under BPA — nothing healthy is left to protect by staging in that case.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (PrivateLink, CDK synth, deploy procedure) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-935593a89873",
+   "claim": "**Rolling all the way back.** `isolated-expand -> public` is a SAFE single deploy, not a harder case than the forward migration: ECS is never isolated-placed during `isolated-expand`, so there is no currently-running isolated-placed task for removing the (still-unused-by-ECS) VPC endpoints and narrow security-group rule to strand — `test/ecs-egress-migration.test.ts` proves this direction export-safe, and nothing on the availability axis depends on ECS's own placement here either.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (PrivateLink, CDK synth, deploy procedure) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-9ba96fc4f330",
+   "claim": "A direct `isolated -> public` jump is the real harder case — the mirror image of the forward migration's own risk: it would tear down the isolated subnet group's VPC endpoints, narrow security-group rule, AND the Cognito-dedicated NAT Gateway in the same `NetworkStack` deploy that moves ECS's placement back, stranding every task still isolated-placed mid-rollout for nearly all of its egress (not just Cognito) until its own Public-placed replacement takes over.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (PrivateLink, CDK synth, deploy procedure) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-fe31dfd98900",
+   "claim": "This is narrower than the risk the guard above exists to block (it is Cognito-only, not nearly-all-egress), which is why it is documented here rather than added as a third guarded transition.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (PrivateLink, CDK synth, deploy procedure) or of this document's own structure; makes no claim about this gateway's own correctness"
+  },
+  {
+   "id": "cl-a2a62b1d8e22",
+   "claim": "`ecsSecurityGroup`'s broad internet-egress rule is unconditional in every `ecsEgressMode`, including `isolated` — `NetworkStack` never removes it as part of this switch, in either direction, so neither a direct `public -> isolated` jump NOR the staged `isolated-expand` path leaves an old, not-yet-drained task without egress during the mixed-placement window above.",
+   "anchor": "descriptive:operational description of AWS/IaC mechanics (PrivateLink, CDK synth, deploy procedure) or of this document's own structure; makes no claim about this gateway's own correctness"
   },
   {
    "id": "cl-b240e0c01c67",
