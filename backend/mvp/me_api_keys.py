@@ -58,17 +58,19 @@ from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from core.rate_limit import check_rotation_rate_limit
+from core.rate_limit import check_derive_rate_limit, check_rotation_rate_limit
 
 from dynamo import (
     ApiKeyLimitExceededError,
     ApiKeyNotFoundError,
     ApiKeysRepository,
     MAX_ACTIVE_KEYS_PER_USER,
+    MAX_DERIVATION_DEPTH_CEILING,
     api_key_to_public_dict,
+    max_derivation_depth,
 )
 
-from .authz import has_permission, log_audit_event, require_permission
+from .authz import ALL_SCOPES, has_permission, log_audit_event, require_permission
 from .deps import AuthenticatedUser
 
 
@@ -131,6 +133,11 @@ class ApiKeySummary(BaseModel):
     last_used_at: Optional[str] = None
     idle_timeout_minutes: Optional[int] = None
     created_by: Optional[str] = None
+    # #351. Surfaced so a holder listing its own keys (or an admin listing
+    # a user's keys) can tell which ones can still derive a child, without
+    # this model ever carrying `parent_key_hash`/`ancestor_hashes`
+    # themselves (raw key_hash enumeration risk -- P0-2').
+    derivations_remaining: int = 0
 
 
 class ApiKeyList(BaseModel):
@@ -161,6 +168,15 @@ class CreateApiKeyRequest(BaseModel):
     # (default) = no idle timeout, the pre-existing behaviour. 0 is rejected
     # outright rather than read as "disabled" (ge=1).
     idle_timeout_minutes: Optional[int] = Field(default=None, ge=1, le=IDLE_TIMEOUT_MAX_MINUTES)
+    # #351: how many times THIS key may itself derive a narrower child via
+    # `POST /api/mvp/me/api-keys/derive`. 0 (default) is an ordinary leaf,
+    # unchanged pre-#351 behaviour. A positive value is refused in the
+    # handler unless `apikeys:derive-self` is among the RESOLVED `scopes`
+    # this key is being minted with (never silently granted) -- the Field
+    # bound here is only the outer sanity ceiling; the real, operator-tunable
+    # one is `dynamo.max_derivation_depth()`, checked in the handler because
+    # it can change at runtime via an env var this static Field cannot read.
+    derivations_remaining: int = Field(default=0, ge=0, le=MAX_DERIVATION_DEPTH_CEILING)
 
     @model_validator(mode="after")
     def _idle_timeout_requires_an_absolute_expiry(self) -> "CreateApiKeyRequest":
@@ -224,6 +240,75 @@ class RefreshApiKeyResponse(BaseModel):
     created_at: str
     previous_key_id: str
     state: str = "pending"
+
+
+class DeriveApiKeyRequest(BaseModel):
+    """Request body for `POST /api/mvp/me/api-keys/derive` (#351).
+
+    Deliberately non-defaulting (Issue #351's own wording): omitting `scopes`
+    inherits the parent's own scopes unchanged -- never "unrestricted" -- but
+    the caller MUST state a number for the expiry and for
+    `derivations_remaining`; there is no silent default for either, because
+    the whole point of derivation is to narrow, and a default here would
+    narrow to whatever the implementation happened to pick rather than what
+    the caller decided a given child task actually needs.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(default="", max_length=64)
+    # Omitted (None) = inherit the parent's own scopes, verbatim. Never
+    # defaults to something NARROWER or WIDER than the parent chose.
+    scopes: Optional[list[str]] = Field(default=None, max_length=32)
+    # Exactly one of these two must be given (see the validator below) --
+    # the caller states a number, the route only bounds it against the
+    # parent's own `expires_at`. `expires_in_minutes` exists specifically for
+    # an `ephemeral` child (a subagent's own short-lived task window);
+    # `expires_in_days` is the day-grained equivalent for a longer-lived,
+    # non-ephemeral child.
+    expires_in_minutes: Optional[int] = Field(default=None, ge=1, le=IDLE_TIMEOUT_MAX_MINUTES)
+    expires_in_days: Optional[int] = Field(default=None, ge=1, le=STATIC_KEY_MAX_EXPIRES_DAYS)
+    # Required (Issue #351's own wording): how many times the CHILD may
+    # itself derive a grandchild. Must be strictly less than the parent's
+    # own `derivations_remaining` (checked in the handler, against the
+    # parent's live value, not against this static Field bound alone).
+    derivations_remaining: int = Field(..., ge=0, le=MAX_DERIVATION_DEPTH_CEILING)
+    # Same meaning as `CreateApiKeyRequest.ephemeral` (P1-B): the child
+    # bypasses `MAX_ACTIVE_KEYS_PER_USER` and can never hold
+    # `apikeys:refresh-self` meaningfully (see `_resolve_scopes`-equivalent
+    # check below) -- the expected shape for a subagent's own narrow,
+    # short-lived child key, minted in volume without exhausting the
+    # parent user's active-key cap.
+    ephemeral: bool = Field(default=False)
+
+    @model_validator(mode="after")
+    def _exactly_one_expiry_unit(self) -> "DeriveApiKeyRequest":
+        have_minutes = self.expires_in_minutes is not None
+        have_days = self.expires_in_days is not None
+        if have_minutes == have_days:
+            raise ValueError(
+                "exactly one of expires_in_minutes or expires_in_days must be "
+                "given (derivation is deliberately non-defaulting: state a "
+                "number for how long this child should live)"
+            )
+        return self
+
+
+class DeriveApiKeyResponse(BaseModel):
+    """#351. Carries the new child's plaintext exactly once, the same
+    one-shot contract every other mint path on this router has."""
+
+    key_id: str
+    plaintext_key: str
+    name: str = ""
+    scopes: list[str]
+    expires_at: Optional[str] = None
+    created_at: str
+    derivations_remaining: int
+    # The PARENT's own masked key_id, so a holder of the child can tell
+    # which of its own several keys (if it holds more than one) it was
+    # derived from, without this response ever carrying a raw key_hash.
+    parent_key_id: str
 
 
 # ---------------------------------------------------------------
@@ -362,6 +447,26 @@ def create_my_api_key(
         expires_at = _resolve_expires_at(body.expires_in_days)
         if is_refreshable:
             rotation_ttl_days = body.expires_in_days
+
+    # #351: a key may only be minted ABLE to derive children if it is ALSO
+    # being minted with `apikeys:derive-self` among its own resolved scopes
+    # -- never a free capability a caller gets just by asking for a depth
+    # number. The Field bound on `derivations_remaining` is only the outer
+    # sanity ceiling; the real, operator-tunable one is checked here because
+    # it can change at runtime (an env var) this far below Pydantic.
+    if body.derivations_remaining > 0 and "apikeys:derive-self" not in scopes:
+        raise HTTPException(
+            status_code=422,
+            detail="derivations_remaining > 0 requires apikeys:derive-self "
+            "among this key's own scopes",
+        )
+    cap = max_derivation_depth()
+    if body.derivations_remaining > cap:
+        raise HTTPException(
+            status_code=422,
+            detail=f"derivations_remaining must be at most {cap}",
+        )
+
     repo = ApiKeysRepository()
     try:
         item, plaintext = repo.create(
@@ -373,6 +478,7 @@ def create_my_api_key(
             ephemeral=body.ephemeral,
             rotation_ttl_days=rotation_ttl_days,
             idle_timeout_minutes=body.idle_timeout_minutes,
+            derivations_remaining=body.derivations_remaining,
         )
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
@@ -394,6 +500,7 @@ def create_my_api_key(
             "expires_at": expires_at,
             "idle_timeout_minutes": body.idle_timeout_minutes,
             "on_behalf_of": user.user_id,
+            "derivations_remaining": body.derivations_remaining,
         },
     )
     return CreateApiKeyResponse(
@@ -608,6 +715,233 @@ def refresh_my_api_key(
         created_at=new_item["created_at"],
         state=new_item.get("state") or "pending",
         previous_key_id=previous_key_id,
+    )
+
+
+@router.post("/derive", response_model=DeriveApiKeyResponse, status_code=201)
+def derive_my_api_key(
+    body: DeriveApiKeyRequest,
+    user: AuthenticatedUser = Depends(require_permission("apikeys:derive-self")),
+) -> DeriveApiKeyResponse:
+    """#351: mint a CHILD key strictly narrower than the CALLING key.
+
+    This is the one deliberate exception among every route on this router:
+    every other mint path (`POST ""`, the admin `POST .../api-keys`) refuses
+    an `auth_kind == "api_key"` caller outright to prevent privilege
+    escalation. This route is for exactly that caller -- an agent holding
+    only its own `sk-stratoclave-*` key, with no Cognito session to fall
+    back to, that wants to hand a spawned subagent a key of its own, no
+    wider and no longer-lived than its own. A JWT (human Cognito) caller is
+    refused here just as deliberately, in the other direction: there is no
+    parent KEY to narrow from a human login, and `POST ""` above is already
+    that caller's path.
+
+    Reads the caller's own presented key via `ApiKeysRepository.get_by_hash(
+    user.api_key_hash)` (the "parent") and enforces, against that read:
+
+      1. **Depth.** The parent's own `derivations_remaining` must be a
+         positive integer -- zero (the default for every key not explicitly
+         minted able to derive) refuses with 403, not a 422: this is an
+         authority the parent key itself does not hold, the same shape as a
+         missing scope, not a malformed request.
+      2. **Scope.** Every requested scope (or, if omitted, the parent's own
+         scopes verbatim) must be a concrete member of `authz.ALL_SCOPES`
+         -- a wildcard is refused outright, a subset test against patterns
+         is not the same thing as a subset test against concrete values --
+         and must be held in the parent's own stored `scopes`. Fails closed
+         if the parent's `scopes` is missing or malformed.
+      3. **Expiry.** The resolved `expires_at` (from whichever of
+         `expires_in_minutes`/`expires_in_days` the caller gave) must be no
+         later than the parent's own `expires_at`; a parent with no expiry
+         at all still forces a finite child expiry, since derivation exists
+         specifically to narrow.
+      4. **Depth, again -- the CHILD's own value.** The requested
+         `derivations_remaining` must be strictly less than the parent's own
+         (never equal, never greater) -- the parent chooses to delegate
+         LESS than it holds, the same shape an IAM/STS session policy
+         narrows on each hop.
+
+    `ApiKeysRepository.derive()` then writes the child, conditioned (in the
+    same `TransactWriteItems`) on the parent still being unrevoked at write
+    time -- cheap defence in depth alongside the LAZY ancestor-chain check
+    `mvp/deps.py::_authenticate_api_key` enforces on every one of the
+    child's later requests (CONTRACTS.md C6.17). `derive()` returns `None`
+    (never raises) if that race is lost; this surfaces as 409, not the
+    opaque 401 the request path uses, because the CALLER's own auth already
+    succeeded moments earlier in this very request -- the parent died in the
+    gap between that and this write, a distinct, nameable race rather than
+    "your credential was never valid."
+
+    Rate-limited per CALLER (owner `user_id`, via `check_derive_rate_limit`
+    -- the same explicit-call shape `refresh_my_api_key` already uses for
+    `check_rotation_rate_limit`, not the `@limiter.limit` decorator) rather
+    than per-lineage: a compromised key with `derive-self` must not be able
+    to mint descendants in an unbounded loop even though each individual
+    child is narrow, and one owner may hold several parent keys deriving
+    children concurrently, so the bound that matters is per-owner mint
+    volume, not any one lineage's own churn.
+
+    Breadth: a derived key counts toward `MAX_ACTIVE_KEYS_PER_USER` the same
+    way an ordinary key does, unless also marked `ephemeral` -- no new
+    carve-out, `ApiKeysRepository.derive()` reuses `count_active()` exactly
+    as `create()` does.
+
+    Not implemented here, and explicitly out of scope for #351 (blocked on
+    #347): a per-key dollar ceiling (`budget_microusd`) that decrements
+    every ancestor's counter on each reservation. A derived key inherits no
+    money-ceiling narrowing beyond whatever the owner's and tenant's
+    existing quotas already give every key equally.
+    """
+    if user.auth_kind != "api_key" or not user.api_key_hash:
+        raise HTTPException(
+            status_code=401,
+            detail="this endpoint derives a narrower CHILD of the CALLING "
+            "key; the caller must be authenticated with an API key, not a "
+            "Cognito session",
+        )
+
+    # #351: bucketed by OWNER (not lineage, not key_hash -- see
+    # `check_derive_rate_limit`'s own docstring), run before any other
+    # validation below so a flooding caller is stopped as cheaply as
+    # possible, the same ordering `check_identity_rate_limit`'s callers use.
+    check_derive_rate_limit(user.user_id)
+
+    repo = ApiKeysRepository()
+    parent = repo.get_by_hash(user.api_key_hash)
+    if parent is None:
+        # The caller's own key vanished between authenticating this request
+        # and this read -- same opaque shape every other "the credential
+        # that got me here is no longer good" case in this module uses.
+        raise HTTPException(status_code=401, detail="Invalid API key")
+
+    parent_scopes_raw = parent.get("scopes")
+    if not isinstance(parent_scopes_raw, list):
+        # Fail CLOSED, matching `user_has_permission`'s own treatment of a
+        # missing/malformed `key_scopes` (mvp/authz.py): a parent with no
+        # readable scope list grants nothing to derive from.
+        raise HTTPException(
+            status_code=403,
+            detail="parent key has no readable scopes on record; cannot derive",
+        )
+    parent_scopes = [str(s) for s in parent_scopes_raw]
+
+    try:
+        parent_derivations_remaining = int(parent.get("derivations_remaining") or 0)
+    except (TypeError, ValueError):
+        parent_derivations_remaining = 0
+    if parent_derivations_remaining <= 0:
+        raise HTTPException(
+            status_code=403,
+            detail="this key cannot derive further children "
+            "(derivations_remaining is 0)",
+        )
+
+    requested_scopes = list(body.scopes) if body.scopes else list(parent_scopes)
+    requested_scopes = [s.strip() for s in requested_scopes if isinstance(s, str) and s.strip()]
+    if not requested_scopes:
+        raise HTTPException(
+            status_code=422, detail="scopes must contain at least one permission"
+        )
+    for scope in requested_scopes:
+        if scope.endswith(":*") or scope not in ALL_SCOPES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"unknown or wildcard scope: {scope!r} -- a derived "
+                "key may only request a concrete scope from authz.ALL_SCOPES",
+            )
+        if scope not in parent_scopes:
+            raise HTTPException(
+                status_code=403,
+                detail=f"scope {scope!r} is not held by the parent key; cannot escalate",
+            )
+
+    if body.derivations_remaining >= parent_derivations_remaining:
+        raise HTTPException(
+            status_code=422,
+            detail="derivations_remaining must be strictly less than the "
+            f"parent's own ({parent_derivations_remaining})",
+        )
+
+    if body.ephemeral and "apikeys:refresh-self" in requested_scopes:
+        # Same reasoning as `create_my_api_key`'s identical check: rotate()
+        # refuses outright on `ephemeral` regardless of scopes, so granting
+        # this here would be a dead letter.
+        raise HTTPException(
+            status_code=422,
+            detail="apikeys:refresh-self is meaningless on an ephemeral "
+            "key (ephemeral keys can never be rotated)",
+        )
+
+    if body.expires_in_minutes is not None:
+        expires_at = (
+            datetime.now(timezone.utc) + timedelta(minutes=body.expires_in_minutes)
+        ).isoformat()
+    else:
+        expires_at = (
+            datetime.now(timezone.utc) + timedelta(days=body.expires_in_days)
+        ).isoformat()
+    parent_expires_at = parent.get("expires_at")
+    if parent_expires_at and expires_at > parent_expires_at:
+        raise HTTPException(
+            status_code=422,
+            detail="expires_at must not be later than the parent key's own "
+            f"expires_at ({parent_expires_at})",
+        )
+
+    try:
+        result = repo.derive(
+            parent_key_hash=user.api_key_hash,
+            scopes=requested_scopes,
+            expires_at=expires_at,
+            derivations_remaining=body.derivations_remaining,
+            name=body.name,
+            ephemeral=body.ephemeral,
+        )
+    except ApiKeyLimitExceededError as e:
+        raise HTTPException(
+            status_code=409,
+            detail=f"active api key limit ({MAX_ACTIVE_KEYS_PER_USER}) reached: {e}",
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    if result is None:
+        raise HTTPException(
+            status_code=409,
+            detail="the parent key was revoked or removed before this "
+            "derivation committed; retry if the parent is still live",
+        )
+    item, plaintext = result
+
+    # #351 item 10: the audit log carries the masked `parent_key_id` and the
+    # resolved `derivations_remaining` -- in ADDITION to the durable
+    # `parent_key_hash`/`ancestor_hashes` fields `derive()` already wrote
+    # onto the item itself, which is what makes the lineage queryable later
+    # rather than visible only in this one point-in-time log line.
+    log_audit_event(
+        event="api_key_created",
+        actor_id=user.user_id,
+        actor_email=user.email,
+        target_id=item["key_id"],
+        target_type="api_key",
+        details={
+            "name": body.name,
+            "scopes": requested_scopes,
+            "expires_at": expires_at,
+            "on_behalf_of": user.user_id,
+            "parent_key_id": parent.get("key_id"),
+            "derivations_remaining": body.derivations_remaining,
+            "derived": True,
+        },
+    )
+    return DeriveApiKeyResponse(
+        key_id=item["key_id"],
+        plaintext_key=plaintext,
+        name=item.get("name") or "",
+        scopes=requested_scopes,
+        expires_at=expires_at,
+        created_at=item["created_at"],
+        derivations_remaining=body.derivations_remaining,
+        parent_key_id=str(parent.get("key_id") or ""),
     )
 
 

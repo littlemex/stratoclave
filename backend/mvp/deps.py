@@ -463,6 +463,39 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         if expires_at <= now_iso:
             raise _reject("expired")
 
+    # #351 (CONTRACTS.md C6.17): the ancestor-chain check -- lazy, re-run on
+    # EVERY request, the exact standing idiom C6.4 already states for every
+    # other revocation-shaped guarantee in this module. A key not itself
+    # derived (the overwhelming common case) carries an empty/absent
+    # `ancestor_hashes`, so this is a single `bool([])` test and NO
+    # DynamoDB call beyond the one `get_by_hash` already made above.
+    #
+    # A derived key's `ancestor_hashes` is root-first: parent, grandparent,
+    # ... Revoking ANY of them must kill every descendant on its NEXT
+    # request (invariant 4 of #351) -- one `BatchGetItem`
+    # (`get_many_by_hash`) reads the whole chain at once rather than
+    # walking it hop by hop, bounded only by how many hops are actually
+    # stored on THIS item, never by the CURRENT value of
+    # `max_derivation_depth()` (lowering that constant after depth-3 keys
+    # already exist must not shorten the walk below a revoked root).
+    ancestor_hashes_raw = item.get("ancestor_hashes") or []
+    ancestor_hashes = [str(h) for h in ancestor_hashes_raw if h]
+    ancestor_items: dict[str, dict] = {}
+    if ancestor_hashes:
+        ancestor_items = repo.get_many_by_hash(ancestor_hashes, consistent=True)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for ancestor_hash in ancestor_hashes:
+            ancestor_item = ancestor_items.get(ancestor_hash)
+            if ancestor_item is None:
+                # A hard-deleted or TTL'd ancestor row counts as revoked,
+                # NEVER as "no parent so skip" (#351 item 6).
+                raise _reject("ancestor_missing")
+            if ancestor_item.get("revoked_at"):
+                raise _reject("ancestor_revoked")
+            ancestor_expires_at = ancestor_item.get("expires_at")
+            if ancestor_expires_at and ancestor_expires_at <= now_iso:
+                raise _reject("ancestor_expired")
+
     # Idle timeout (separate from the absolute expires_at above): rejects a key
     # that has gone unused for longer than idle_timeout_minutes, even though its
     # absolute expiry is still far off. Opt-in via idle_timeout_minutes on the
@@ -655,6 +688,40 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
     if not_after:
         _maybe_warn_expiry(repo, item, not_after)
 
+    # #351 item 7 (CONTRACTS.md C6.17): effective authority is computed HERE,
+    # at READ time, from the whole stored ancestor chain -- not trusted from
+    # the mint-time subset check `mvp/me_api_keys.py::derive_my_api_key`
+    # already ran once. For a key with a non-empty `ancestor_hashes`, what is
+    # actually enforced for the REST of this request is the INTERSECTION of
+    # this key's own stored `scopes` with every ancestor's own stored
+    # `scopes`, and the MINIMUM `expires_at` across the whole chain -- never
+    # just this key's own stored values. This is defence in depth against a
+    # single bug in that mint-time check ever producing a permanently
+    # over-scoped key: invariants 1 (expiry) and 3 (scope subset) of #351
+    # then hold BY CONSTRUCTION on every request, the same way an AWS STS
+    # session policy intersects with the role policy underneath it rather
+    # than trusting a one-time check at AssumeRole time. A key with no
+    # ancestors (the common case) takes neither branch below, so this is a
+    # no-op loop over an empty list for every non-derived key.
+    effective_scopes = scopes
+    effective_expires_at = expires_at
+    if ancestor_hashes:
+        scope_sets = [set(scopes)]
+        expiry_candidates = [expires_at] if expires_at else []
+        for ancestor_hash in ancestor_hashes:
+            ancestor_item = ancestor_items[ancestor_hash]
+            ancestor_scopes_raw = ancestor_item.get("scopes") or []
+            scope_sets.append(
+                {str(s) for s in ancestor_scopes_raw}
+                if isinstance(ancestor_scopes_raw, list)
+                else set()
+            )
+            ancestor_expires_at = ancestor_item.get("expires_at")
+            if ancestor_expires_at:
+                expiry_candidates.append(ancestor_expires_at)
+        effective_scopes = sorted(set.intersection(*scope_sets))
+        effective_expires_at = min(expiry_candidates) if expiry_candidates else None
+
     return AuthenticatedUser(
         user_id=owner_id,
         email=email,
@@ -662,9 +729,9 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         roles=roles,
         raw_claims={},
         auth_kind="api_key",
-        key_scopes=scopes,
+        key_scopes=effective_scopes,
         api_key_hash=key_hash,
-        key_expires_at=expires_at,
+        key_expires_at=effective_expires_at,
         key_not_after=not_after,
     )
 

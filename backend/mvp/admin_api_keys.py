@@ -26,8 +26,10 @@ from dynamo import (
     ApiKeyNotFoundError,
     ApiKeysRepository,
     MAX_ACTIVE_KEYS_PER_USER,
+    MAX_DERIVATION_DEPTH_CEILING,
     UsersRepository,
     api_key_to_public_dict,
+    max_derivation_depth,
 )
 
 from .authz import has_permission, log_audit_event, require_permission
@@ -64,6 +66,14 @@ class AdminCreateApiKeyRequest(BaseModel):
     # See CreateApiKeyRequest.idle_timeout_minutes (me_api_keys.py) — same meaning,
     # same bounds, here for an admin issuing on another user's behalf.
     idle_timeout_minutes: Optional[int] = Field(default=None, ge=1, le=IDLE_TIMEOUT_MAX_MINUTES)
+    # #351: see CreateApiKeyRequest.derivations_remaining (me_api_keys.py) --
+    # same meaning, same outer Field ceiling, here for an admin issuing a
+    # key on another user's behalf. This is the shape the job-controller's
+    # own PARENT key is expected to be minted through: an admin grants
+    # devbox-job-controller a key with `derivations_remaining >= 1` (and
+    # `apikeys:derive-self` among `scopes`), and that key then calls
+    # `POST /api/mvp/me/api-keys/derive` itself for each job it spawns.
+    derivations_remaining: int = Field(default=0, ge=0, le=MAX_DERIVATION_DEPTH_CEILING)
 
     @model_validator(mode="after")
     def _idle_timeout_requires_an_absolute_expiry(self) -> "AdminCreateApiKeyRequest":
@@ -189,6 +199,25 @@ def create_api_key_on_behalf(
     scopes = _resolve_scopes_for(target_roles, body.scopes)
     expires_at = _resolve_expires_at(body.expires_in_days)
 
+    # #351: same gate as `create_my_api_key`'s self-service equivalent --
+    # a key issued ABLE to derive children must ALSO be issued holding
+    # `apikeys:derive-self` among its own resolved scopes, never a free
+    # capability granted just by setting a depth number. The Field bound
+    # on `derivations_remaining` is only the outer sanity ceiling; the
+    # real, operator-tunable one is `max_derivation_depth()`.
+    if body.derivations_remaining > 0 and "apikeys:derive-self" not in scopes:
+        raise HTTPException(
+            status_code=422,
+            detail="derivations_remaining > 0 requires apikeys:derive-self "
+            "among this key's own scopes",
+        )
+    cap = max_derivation_depth()
+    if body.derivations_remaining > cap:
+        raise HTTPException(
+            status_code=422,
+            detail=f"derivations_remaining must be at most {cap}",
+        )
+
     repo = ApiKeysRepository()
     try:
         item, plaintext = repo.create(
@@ -198,6 +227,7 @@ def create_api_key_on_behalf(
             expires_at=expires_at,
             created_by=actor.user_id,
             idle_timeout_minutes=body.idle_timeout_minutes,
+            derivations_remaining=body.derivations_remaining,
         )
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
@@ -219,6 +249,7 @@ def create_api_key_on_behalf(
             "expires_at": expires_at,
             "idle_timeout_minutes": body.idle_timeout_minutes,
             "on_behalf_of": user_id,
+            "derivations_remaining": body.derivations_remaining,
         },
     )
     return CreateApiKeyResponse(
