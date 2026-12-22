@@ -475,6 +475,23 @@ export class NetworkStack extends cdk.Stack {
         description: `Security group for ${props.prefix} internal NLB (API Gateway VPC Link ingress)`,
         allowAllOutbound: false,
       });
+      // Confirmed on real hardware (scbpav1, 2026-12-22): every request
+      // through this path failed with a 504 "Network error communicating
+      // with endpoint" — API Gateway's own error for a VPC Link it cannot
+      // reach — because `lib/api-gateway-ingress-stack.ts` passes this SG
+      // as the NLB's `securityGroups`, which turns on AWS's
+      // "security groups for Network Load Balancers" enforcement, and this
+      // SG had no ingress rule at all: every inbound connection attempt,
+      // from the VPC Link's own ENIs included, was dropped before the NLB
+      // ever evaluated its listener. The VPC Link's ENIs are a
+      // PrivateLink-style attachment inside this VPC (see that file's own
+      // doc comment on why), so admitting this VPC's CIDR on the listener
+      // port is the narrowest rule that actually lets them through.
+      this.apiGatewayNlbSecurityGroup.addIngressRule(
+        ec2.Peer.ipv4(this.vpc.vpcCidrBlock),
+        ec2.Port.tcp(80),
+        'Allow HTTP from the API Gateway VPC Link ENIs inside this VPC',
+      );
       this.apiGatewayNlbSecurityGroup.addEgressRule(
         this.internalAlbSecurityGroup,
         ec2.Port.tcp(80),
