@@ -13,6 +13,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from core.logging import get_logger
+
+logger = get_logger(__name__)
+
 
 @dataclass(frozen=True)
 class NormalizedRequest:
@@ -132,6 +136,58 @@ ACCEPTED_AND_UNUSED_FIELDS: frozenset[str] = frozenset(
 )
 
 
+# `thinking`'s own sub-fields this gateway forwards, because Bedrock validates
+# `additionalModelRequestFields` against the TARGET MODEL's schema (see the
+# module comment above `ADDITIONAL_MODEL_REQUEST_FIELD_KEYS`) and that schema
+# is narrower than the Anthropic Messages API's own `thinking` object.
+#
+# `type` ("enabled" / "disabled" / "adaptive"), `budget_tokens`, and `display`
+# ("summarized" / "omitted" / "updates" / "titles") are all real, currently-used
+# Anthropic Messages API fields (https://platform.claude.com/docs/en/build-with-
+# claude/thinking/reference/configuration, checked 2026-12-23) -- `display` is
+# even the model's OWN DEFAULT on Claude Opus/Sonnet 5.6 ("omitted"), so a
+# caller setting it to "summarized" to get readable reasoning text back is
+# ordinary use, confirmed live: `{"type": "adaptive", "display": "summarized"}`
+# reaches Bedrock and returns 200 against the real deployment.
+#
+# `block_binding` is NOT in this allowlist. It is an Anthropic-native-API-only
+# sub-field (prompt-cache consistency across thinking blocks, gated behind the
+# `thinking-binding-controls-2026-08-01` beta on Anthropic's own API) that
+# Bedrock Converse rejects outright: opencode-ai@1.19.6 sends it unconditionally
+# for Claude Opus 5.6, and forwarding it verbatim made Bedrock reject the WHOLE
+# request with a generic `ValidationException: The provided request is not
+# valid` -- confirmed on real Bedrock traffic, then isolated to this one
+# sub-field by direct `curl` against `/v1/messages` (see
+# `test_thinking_block_binding_stripped.py`).
+#
+# This is an ALLOWLIST of what Bedrock documents, not a denylist of
+# `block_binding` by name, so the next Anthropic-only `thinking` sub-field a
+# client SDK adds before this gateway has seen it is handled the same way --
+# at the cost of a legitimate Anthropic field this allowlist has not caught up
+# with being silently dropped instead of forwarded. `_sanitize_thinking` logs
+# every key it drops (name only, never the value) so that gap is observable
+# rather than a second version of this exact bug.
+_THINKING_SUBFIELD_ALLOWLIST: frozenset[str] = frozenset({"type", "budget_tokens", "display"})
+
+
+def _sanitize_thinking(value: Any) -> Any:
+    """Drop `thinking` sub-fields Bedrock Converse's own schema does not define.
+
+    Only acts on a `dict`; a non-dict `thinking` is a caller shape error this
+    function has no opinion about and passes through unchanged, so it reaches
+    the same place it always did (Bedrock itself rejects it) rather than a
+    new code path this fix invented.
+    """
+    if not isinstance(value, dict):
+        return value
+    dropped = sorted(k for k in value if k not in _THINKING_SUBFIELD_ALLOWLIST)
+    if dropped:
+        # Key names only -- `value[key]` can be a caller-controlled nested
+        # object (e.g. `block_binding`'s own dict) and must not reach logs.
+        logger.warning("thinking_subfield_dropped", dropped_keys=dropped)
+    return {k: v for k, v in value.items() if k in _THINKING_SUBFIELD_ALLOWLIST}
+
+
 def additional_model_request_fields(body: Any) -> Optional[dict[str, Any]]:
     """The `additionalModelRequestFields` dict for a Converse `kwargs` build, or
     `None`.
@@ -145,6 +201,11 @@ def additional_model_request_fields(body: Any) -> Optional[dict[str, Any]]:
     none of the three): pydantic v2's `extra="allow"` sets extra fields as
     real attributes on the instance, not only in `model_extra`.
 
+    `thinking` is additionally sanitized to the sub-fields Bedrock's own
+    schema defines (`_sanitize_thinking`) -- this is the one field in the
+    allowlist whose VALUE is itself a dict the caller's SDK controls, so
+    forwarding it verbatim forwards whatever that SDK decided to add.
+
     Returns `None`, never `{}`, when no allowlisted key is present, so a
     request that sends none of them produces `kwargs` byte-identical to one
     built before this function existed.
@@ -153,8 +214,116 @@ def additional_model_request_fields(body: Any) -> Optional[dict[str, Any]]:
     for key in ADDITIONAL_MODEL_REQUEST_FIELD_KEYS:
         value = getattr(body, key, None)
         if value is not None:
+            if key == "thinking":
+                value = _sanitize_thinking(value)
             out[key] = value
     return out or None
+
+
+# ---------------------------------------------------------------------------
+# Bedrock ValidationException → a status and message the caller can act on.
+# ---------------------------------------------------------------------------
+# Plain data in, plain data out — no botocore import here (see the module
+# docstring: "Nothing here touches DynamoDB, boto3, or budget math"). The
+# caller (`mvp.anthropic` / `mvp.chat_completions` / `mvp._budget_flow`) is the
+# one that catches the exception; this function only decides what status and
+# message a given (code, message) pair earns.
+
+
+def bedrock_error_code(e: BaseException) -> Optional[str]:
+    """`e.response["Error"]["Code"]`, or `None` if `e` does not have that shape.
+
+    NOT `except ClientError` + `e.response["Error"]["Code"]` everywhere a
+    Bedrock call is caught, because the non-streaming routes catch bare
+    `Exception` (a botocore `ReadTimeoutError`/`ConnectionClosedError` is not a
+    `ClientError`, and has always needed to fall through to the existing
+    `502`). Those DO carry a `.response` attribute -- `HTTPClientError.__init__`
+    sets it, defaulting to `None` -- so `getattr(e, "response", {}).get(...)`
+    is not safe: `getattr`'s default only applies when the attribute is
+    MISSING, not when it is `None`, and `None.get(...)` raises `AttributeError`
+    from inside an `except` block, which turns a clean 502 into an unhandled
+    500 (and, on the streaming path, can skip the settlement that was about to
+    run). This checks the shape at every step instead of assuming it.
+    """
+    response = getattr(e, "response", None)
+    if not isinstance(response, dict):
+        return None
+    error = response.get("Error")
+    if not isinstance(error, dict):
+        return None
+    code = error.get("Code")
+    # The caller immediately does `.lower()` on this -- a non-string `Code`
+    # (an intermediary that serialized a numeric or null code, say) must not
+    # turn into an AttributeError from inside the same except block this
+    # function exists to make safe. Real Bedrock always sends a string; this
+    # is the same defensive-at-every-step posture as the two `isinstance`
+    # checks above, applied to the one piece of this shape not yet checked.
+    return code if isinstance(code, str) else None
+
+
+# The exact text Bedrock sends when it cannot name the offending field -- the
+# ONLY case the forwarded-fields hint below is useful rather than misleading
+# (point 6, round-1 review): a `ValidationException` about prompt length, a
+# malformed tool schema, or an invalid model id names its OWN field already,
+# and pointing at `thinking`/`anthropic_beta` on top of that message would be
+# actively wrong, not merely unhelpful.
+_GENERIC_VALIDATION_MESSAGE = "The provided request is not valid"
+
+
+def bedrock_client_error_status_and_message(
+    *, error_code: Optional[str], sanitized_message: str, forwarded_fields: tuple[str, ...],
+) -> tuple[int, str]:
+    """Status code and caller-facing message for a Bedrock Converse error.
+
+    `ValidationException` means Bedrock rejected the REQUEST, not that the
+    upstream call itself failed — the caller can fix this by changing what it
+    sent, which a `5xx` does not communicate. Compared case-insensitively:
+    confirmed via `botocore.parsers` that a SYNCHRONOUS Converse failure (the
+    one this bug produces -- Bedrock validates before any stream chunk is
+    returned) always parses to the exact modeled shape name ("ValidationException"),
+    but a genuinely MID-STREAM error goes through `EventStreamError`'s event-
+    stream parser instead, which falls back to a raw `:error-code` header
+    verbatim if the header does not match a known shape name -- a path with no
+    guarantee of this casing.
+
+    Bedrock's generic message (`"The provided request is not valid"`) does not
+    name the offending field, so the best this gateway can do without guessing
+    is name every field it forwarded verbatim inside `additionalModelRequestFields`
+    — the one channel whose contents Bedrock validates against a schema this
+    gateway never saw (`additional_model_request_fields`'s own module comment).
+    `thinking.block_binding` was exactly this: a sub-field this gateway
+    forwarded that Bedrock's schema did not define, surfaced as this same
+    generic message until `_sanitize_thinking` started stripping it. The hint
+    is withheld for any OTHER `ValidationException` message, which already
+    names its own field (prompt length, a malformed tool schema, an invalid
+    model id) and would be actively misleading if told to look at `thinking`
+    instead.
+
+    This treats every `ValidationException` as the caller's fault (400). That is
+    not always true -- an invalid model id from this gateway's OWN catalog, or a
+    model that needs an inference profile but was wired for on-demand use, is a
+    gateway bug wearing the caller's status code. Recognizing those specific
+    shapes and routing them to a 5xx instead is a deliberate follow-up, not done
+    here: the two cases above are the ones this gateway's own code could cause,
+    and distinguishing them from a genuine bad request needs their exact message
+    shapes pinned by a live reproduction first, the same way `block_binding` was,
+    rather than guessed at.
+
+    Every other `ClientError` (throttling, access, timeout, ...) keeps the
+    existing `502` — those are upstream/transport failures, not something the
+    request's own content can fix.
+    """
+    if error_code is None or error_code.lower() != "validationexception":
+        return 502, sanitized_message
+    if forwarded_fields and _GENERIC_VALIDATION_MESSAGE in sanitized_message:
+        hint = (
+            f" (request rejected by the model; this gateway forwarded "
+            f"{', '.join(forwarded_fields)} inside additionalModelRequestFields — "
+            f"check these fields first, since Bedrock does not name which one failed)"
+        )
+    else:
+        hint = ""
+    return 400, f"{sanitized_message}{hint}"
 
 
 @dataclass

@@ -99,8 +99,8 @@ class _TestAdapter:
     def epilogue(self):
         return wire.stream_epilogue(self.state)
 
-    def error_event(self, message):
-        return wire.error_event(message)
+    def error_event(self, message, error_type="api_error"):
+        return wire.error_event(message, error_type)
 
 
 def _make_body():

@@ -692,6 +692,20 @@ pub async fn run(
     let config = MvpConfig::load()?;
     let tokens = load_tokens()?;
 
+    // Checked LOCALLY, before anything that would spend this token, so an
+    // expired session fails once instead of once per catalog listing fetch
+    // below (`catalog_for_invocation` makes one request per provider —
+    // Anthropic and OpenAI — each a separate 401 on an expired token,
+    // logged as its own `[WARN]` before the eventual key-mint `ERROR`).
+    // One check here replaces "2 WARN + 1 ERROR" with one ERROR that says
+    // the actual problem outright.
+    if tokens.is_expired() {
+        anyhow::bail!(
+            "Your Stratoclave session is no longer valid (expired). Run \
+             `stratoclave auth login` (or `auth sso`) and retry."
+        );
+    }
+
     let anthropic_base_url = format!("{}/v1", config.api_endpoint.trim_end_matches('/'));
     let openai_base_url = format!(
         "{}{}",
@@ -1717,6 +1731,103 @@ mod tests {
                 .await
                 .expect("mock server tracks requests")
                 .is_empty());
+        }
+    }
+
+    // --- `run()` actually bails on an expired session BEFORE any network
+    // call (round-1 review: "the Rust tests cover the predicate, not the
+    // claimed behavior; nothing proves `run` bails before making a catalog
+    // request"). The `tokens.rs` unit tests above pin `is_expired`'s own
+    // logic; this drives `run()` itself with an expired token on disk and a
+    // `wiremock` server with ZERO mocks mounted as `STRATOCLAVE_API_ENDPOINT`
+    // -- any request at all, catalog fetch or key mint, would be visible in
+    // `received_requests()`.
+    mod expired_session_short_circuit {
+        use super::*;
+        use wiremock::MockServer;
+
+        struct EnvRestore {
+            home: Option<std::ffi::OsString>,
+            endpoint: Option<std::ffi::OsString>,
+        }
+
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                match self.home.take() {
+                    Some(v) => std::env::set_var("HOME", v),
+                    None => std::env::remove_var("HOME"),
+                }
+                match self.endpoint.take() {
+                    Some(v) => std::env::set_var("STRATOCLAVE_API_ENDPOINT", v),
+                    None => std::env::remove_var("STRATOCLAVE_API_ENDPOINT"),
+                }
+            }
+        }
+
+        // A plain (sync) `#[test]`, not `#[tokio::test]`: the crate-wide
+        // `env_lock()` is a `std::sync::Mutex`, and holding its guard across
+        // an `.await` inside an async fn is denied by
+        // `clippy::await_holding_lock` (for good reason -- it can stall the
+        // whole runtime thread). Driving our own `current_thread` `Runtime`
+        // from synchronous code keeps the ENTIRE body, async parts included,
+        // inside one unbroken critical section with no `.await` point ever
+        // visible to that lint, which is also the correctness property we
+        // actually want: no other test may mutate `HOME` or
+        // `STRATOCLAVE_API_ENDPOINT` while this one is using them.
+        // `current_thread` (not the multi-threaded default `Runtime::new()`
+        // would build) also keeps the TEST BODY on the one thread that holds
+        // the lock, rather than spinning up a worker pool just to await a
+        // local mock server (`wiremock`'s own server may still run on its
+        // own background thread; that is fine -- only this body's code needs
+        // to stay off any thread that might also touch `HOME`/
+        // `STRATOCLAVE_API_ENDPOINT`).
+        #[test]
+        fn run_bails_on_an_expired_session_before_any_network_call() {
+            let _lock = crate::test_env::env_lock();
+            let tmp = tempfile::TempDir::new().unwrap();
+            let _restore = EnvRestore {
+                home: std::env::var_os("HOME"),
+                endpoint: std::env::var_os("STRATOCLAVE_API_ENDPOINT"),
+            };
+            std::env::set_var("HOME", tmp.path());
+
+            // An already-expired token, persisted the same way the real CLI
+            // writes one (`stratoclave auth login`/`sso`).
+            super::super::super::tokens::save(&super::super::super::tokens::MvpTokens {
+                access_token: "expired-access-token".to_string(),
+                id_token: None,
+                refresh_token: None,
+                expires_at: 1, // epoch second 1: always in the past
+                email: "u@example.com".to_string(),
+            })
+            .unwrap();
+
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let server = MockServer::start().await; // zero mocks mounted on purpose
+                std::env::set_var("STRATOCLAVE_API_ENDPOINT", server.uri());
+
+                let headers = ScHeaders::validated(None, None, None, None).unwrap();
+                let result = run(&[], None, &headers).await;
+
+                let err = result.expect_err("an expired session must bail, not proceed to launch");
+                assert!(
+                    err.to_string().contains("no longer valid"),
+                    "error should say the session is invalid, not something unrelated: {err:#}"
+                );
+                assert!(
+                    server
+                        .received_requests()
+                        .await
+                        .expect("mock server tracks requests")
+                        .is_empty(),
+                    "an expired session must fail before the catalog fetch or the key mint, \
+                     not merely before launching opencode"
+                );
+            });
         }
     }
 }
