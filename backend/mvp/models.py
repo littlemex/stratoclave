@@ -722,7 +722,7 @@ class _ComposedRegistry:
             self._activated = ()
             self._loaded_at = 0.0
 
-    def _refresh_locked(self) -> None:
+    def _refresh_locked(self, *, consistent: bool = False) -> None:
         # Imported inside the method, not at module top level: this module
         # (`mvp.models`) is imported very early by nearly everything, and
         # `mvp.discovery.activation` imports `ModelEntry` FROM this module,
@@ -734,7 +734,14 @@ class _ComposedRegistry:
         from .discovery.activation import ActivationStoreUnavailable, list_activated_entries
 
         try:
-            activated = tuple(a.entry for a in list_activated_entries())
+            # Only the forced-refresh path asks for `consistent=True` explicitly;
+            # the routine TTL refresh keeps calling `list_activated_entries()`
+            # exactly as before it gained the parameter, so a caller (a test,
+            # most likely) that replaces the zero-argument function keeps working.
+            activated = tuple(a.entry for a in (
+                list_activated_entries(consistent=True) if consistent
+                else list_activated_entries()
+            ))
         except ActivationStoreUnavailable as exc:
             # Fail static on the ACTIVATED half only. An unreadable store is not
             # evidence that a previously activated model went away, so the last
@@ -822,10 +829,15 @@ class _ComposedRegistry:
         # exists so the hot routing/pricing paths pay for a DynamoDB scan at
         # most once per window, and a caller that needs this process's view
         # to be current RIGHT NOW (not merely "no older than 60s") asks for
-        # that explicitly rather than everyone paying for it.
+        # that explicitly rather than everyone paying for it. The refresh it
+        # triggers also reads with `ConsistentRead` (`consistent=True`) —
+        # "fresh" means a write that may have landed on another process a
+        # moment ago must be visible, and DynamoDB's own eventually-consistent
+        # replicas are exactly the gap a caller asking for this is trying to
+        # close, not one more place the same staleness can hide in.
         if force_refresh:
             with self._lock:
-                self._refresh_locked()
+                self._refresh_locked(consistent=True)
         else:
             self._ensure_fresh()
         return self._entries
@@ -1023,10 +1035,13 @@ def registry_entries(*, fresh: bool = False) -> tuple[ModelEntry, ...]:
     cache has no reason to have refreshed yet. `mvp.admin_entitlements
     .validate_grant_target` is exactly that caller: an admin who just
     activated a model and immediately grants it must not get a refusal that
-    depends on which of several worker processes answered the request.
+    depends on which of several worker processes answered the request. The
+    refresh also reads with `ConsistentRead` so a replica DynamoDB has not
+    caught up to yet cannot reintroduce the same staleness by another name.
     Every other caller should leave this `False` — the TTL's whole purpose is
     to keep the routing and pricing hot paths from paying for a DynamoDB scan
-    on every request, and `fresh=True` pays that cost on every call."""
+    (a strongly consistent one would cost double) on every request, and
+    `fresh=True` pays that cost on every call."""
     return _composed_registry.entries(force_refresh=fresh)
 
 
