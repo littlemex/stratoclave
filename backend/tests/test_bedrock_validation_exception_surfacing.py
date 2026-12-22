@@ -10,6 +10,15 @@ This is the second half of the `thinking.block_binding` regression: stripping
 the unsupported sub-field (`test_thinking_block_binding_stripped.py`) is the
 fix that makes the request succeed; this is what the caller sees on any
 OTHER field this gateway has not learned about yet.
+
+#372 carves two further `ValidationException` shapes back OUT of that 400:
+an invalid model id from this gateway's OWN catalog, and a model that needs
+an inference profile but was wired for on-demand use. Both are reachable
+only by this gateway sending Bedrock a `modelId` it got wrong — never by
+anything in the caller's request — so a 400 would be a gateway bug wearing
+the caller's status code. The two message shapes below are pinned from a
+live Bedrock Converse call (`aws bedrock-runtime converse`, us-east-1,
+2026-12-23), the same way `block_binding` itself was.
 """
 
 from __future__ import annotations
@@ -173,3 +182,92 @@ def test_every_other_client_error_keeps_502_unchanged():
             "a non-ValidationException must not gain the forwarded-fields hint; "
             "that hint only makes sense when the REQUEST's content was rejected"
         )
+
+
+# ---------------------------------------------------------------------------
+# #372: two ValidationException shapes caused by THIS gateway, not the
+# caller -- routed to 502 instead of the blanket 400.
+# ---------------------------------------------------------------------------
+
+def test_gateway_invalid_model_id_is_a_502_not_a_400():
+    """Exact text captured from a live Bedrock Converse call against three
+    distinct bogus model ids (all identical, no id interpolated into the
+    message) -- a gateway catalog bug, never something the caller's request
+    content could cause."""
+    status, message = bedrock_client_error_status_and_message(
+        error_code="ValidationException",
+        sanitized_message=(
+            "An error occurred (ValidationException) when calling the "
+            "Converse operation: The provided model identifier is invalid."
+        ),
+        forwarded_fields=(),
+    )
+    assert status == 502
+    assert "The provided model identifier is invalid." in message
+
+
+def test_gateway_needs_inference_profile_is_a_502_not_a_400():
+    """Exact text captured from a live Bedrock Converse call against an
+    on-demand-only model id, apostrophe included verbatim: Bedrock renders
+    it as U+2019 (RIGHT SINGLE QUOTATION MARK), not a literal `'` -- a
+    gateway wiring bug (sent a bare modelId for a model served only through
+    inference profiles), never something the caller's request content could
+    cause."""
+    status, message = bedrock_client_error_status_and_message(
+        error_code="ValidationException",
+        sanitized_message=(
+            "An error occurred (ValidationException) when calling the "
+            "Converse operation: Invocation of model ID "
+            "anthropic.claude-opus-5-6 with on-demand throughput "
+            "isn\u2019t supported. Retry your request with the ID or ARN "
+            "of an inference profile that contains this model."
+        ),
+        forwarded_fields=(),
+    )
+    assert status == 502
+    assert "anthropic.claude-opus-5-6" in message
+
+
+def test_gateway_needs_inference_profile_matches_regardless_of_which_model_id():
+    """The model id is interpolated into the message; the classifier must
+    match the FIXED trailing clause, not the model id itself, so this fires
+    for every model that hits the same shape, not just the one it was first
+    observed with."""
+    status, _ = bedrock_client_error_status_and_message(
+        error_code="ValidationException",
+        sanitized_message=(
+            "An error occurred (ValidationException) when calling the "
+            "Converse operation: Invocation of model ID "
+            "anthropic.claude-sonnet-5-6 with on-demand throughput "
+            "isn\u2019t supported. Retry your request with the ID or ARN "
+            "of an inference profile that contains this model."
+        ),
+        forwarded_fields=(),
+    )
+    assert status == 502
+
+
+def test_gateway_caused_shapes_do_not_gain_the_forwarded_fields_hint():
+    """The forwarded-fields hint exists only to help a CALLER fix their own
+    request; a 502 the caller cannot act on must not carry it."""
+    _, message = bedrock_client_error_status_and_message(
+        error_code="ValidationException",
+        sanitized_message="The provided model identifier is invalid.",
+        forwarded_fields=("thinking", "anthropic_beta"),
+    )
+    assert "additionalModelRequestFields" not in message
+    assert "thinking" not in message
+
+
+def test_an_ordinary_validation_exception_is_unaffected_by_the_new_markers():
+    """Round-trip the existing 400 behaviour for a message that shares no
+    words with either new marker, to guard against the new checks being
+    broad enough to swallow an unrelated, genuinely caller-caused
+    rejection."""
+    status, message = bedrock_client_error_status_and_message(
+        error_code="ValidationException",
+        sanitized_message="Malformed input request: the input is too long",
+        forwarded_fields=(),
+    )
+    assert status == 400
+    assert message == "Malformed input request: the input is too long"

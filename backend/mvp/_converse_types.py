@@ -269,6 +269,45 @@ def bedrock_error_code(e: BaseException) -> Optional[str]:
 # actively wrong, not merely unhelpful.
 _GENERIC_VALIDATION_MESSAGE = "The provided request is not valid"
 
+# The two `ValidationException` shapes #372 confirmed, against live Bedrock
+# Converse (`aws bedrock-runtime converse`, us-east-1, 2026-12-23 -- the same
+# style of evidence `thinking.block_binding` was pinned with: a direct call
+# capturing the exact message, not a guess at its vocabulary), are caused
+# ENTIRELY by which `modelId` string this gateway's own routing/catalog
+# chose to send. Neither can be caused by anything in the caller's request —
+# callers never supply a raw Bedrock `modelId`, only an alias this gateway
+# resolves through its own registry — so neither is the caller's fault to
+# fix, unlike every other `ValidationException` shape below.
+#
+# "The provided model identifier is invalid." — fixed text, no model id
+# interpolated into it: confirmed identical for three distinct bogus ids.
+# Reachable only if this gateway's own registry holds a `modelId` Bedrock
+# does not recognise at all.
+_GATEWAY_INVALID_MODEL_ID_MESSAGE = "The provided model identifier is invalid."
+
+# "Invocation of model ID <id> with on-demand throughput isn\u2019t
+# supported. Retry your request with the ID or ARN of an inference profile
+# that contains this model." — the model id is interpolated, so match the
+# fixed trailing clause instead of the whole message (this also sidesteps
+# matching on the apostrophe in "isn\u2019t", which Bedrock renders as a
+# Unicode RIGHT SINGLE QUOTATION MARK, U+2019, not a literal `'`). Reachable
+# only if this gateway's own registry sends a bare on-demand `modelId` for a
+# model Bedrock serves through inference profiles only — confirmed
+# identical across two distinct on-demand-only model ids.
+_GATEWAY_NEEDS_INFERENCE_PROFILE_MARKER = (
+    "Retry your request with the ID or ARN of an inference profile"
+)
+
+
+def _is_gateway_caused_validation_failure(sanitized_message: str) -> bool:
+    """True for a `ValidationException` message #372 confirmed is caused
+    entirely by this gateway's own routing/catalog (see the two markers
+    above), never by anything in the caller's request."""
+    return (
+        _GATEWAY_INVALID_MODEL_ID_MESSAGE in sanitized_message
+        or _GATEWAY_NEEDS_INFERENCE_PROFILE_MARKER in sanitized_message
+    )
+
 
 def bedrock_client_error_status_and_message(
     *, error_code: Optional[str], sanitized_message: str, forwarded_fields: tuple[str, ...],
@@ -299,21 +338,21 @@ def bedrock_client_error_status_and_message(
     model id) and would be actively misleading if told to look at `thinking`
     instead.
 
-    This treats every `ValidationException` as the caller's fault (400). That is
-    not always true -- an invalid model id from this gateway's OWN catalog, or a
-    model that needs an inference profile but was wired for on-demand use, is a
-    gateway bug wearing the caller's status code. Recognizing those specific
-    shapes and routing them to a 5xx instead is a deliberate follow-up, not done
-    here: the two cases above are the ones this gateway's own code could cause,
-    and distinguishing them from a genuine bad request needs their exact message
-    shapes pinned by a live reproduction first, the same way `block_binding` was,
-    rather than guessed at.
+    An invalid model id from this gateway's OWN catalog, or a model that
+    needs an inference profile but was wired for on-demand use, is a gateway
+    bug wearing the caller's status code — every other `ValidationException`
+    shape is a genuine bad request, but these two are reachable only by this
+    gateway sending Bedrock a `modelId` string its own registry got wrong, so
+    they route to the same `502` every other upstream/transport failure
+    does (see `_is_gateway_caused_validation_failure`), not `400`.
 
     Every other `ClientError` (throttling, access, timeout, ...) keeps the
     existing `502` — those are upstream/transport failures, not something the
     request's own content can fix.
     """
     if error_code is None or error_code.lower() != "validationexception":
+        return 502, sanitized_message
+    if _is_gateway_caused_validation_failure(sanitized_message):
         return 502, sanitized_message
     if forwarded_fields and _GENERIC_VALIDATION_MESSAGE in sanitized_message:
         hint = (
