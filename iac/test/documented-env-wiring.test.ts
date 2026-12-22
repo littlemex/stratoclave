@@ -86,6 +86,11 @@ describe('documented env wiring: an exported variable the CDK app never reads', 
     AWS_DEFAULT_REGION: 'the AWS SDK and CLI',
     PATH: 'the shell, when a document shows how to put the CLI on it',
     STRATOCLAVE_API_ENDPOINT: 'the stratoclave CLI, which talks to a deployment rather than building one',
+    DYNAMODB_USER_TENANTS_TABLE: 'backend/mvp/routing/config.py (os.getenv), at runtime inside the '
+      + "container the CDK app already sets this variable on (bin/iac.ts, quota-reconciler-stack.ts, "
+      + 'from the real deployed table name); docs/DEPLOYMENT.md\'s discovery-reconcile runbook instructs '
+      + 'an operator running mvp.discovery.reconcile by hand, outside the container, to export it only '
+      + 'if they overrode STRATOCLAVE_PREFIX, so their shell matches what the container already has',
     PREFIX: "the teardown snippet's own shell variable (docs/DEPLOYMENT.md, \"Teardown\"), "
       + 'interpolated into the aws CLI commands directly below it in the same snippet; '
       + 'not read by the CDK app, which takes its prefix from STRATOCLAVE_PREFIX',
