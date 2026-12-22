@@ -10,6 +10,17 @@ import { CognitoStack } from '../lib/cognito-stack';
 import { DynamoDBStack } from '../lib/dynamodb-stack';
 import { EcrStack } from '../lib/ecr-stack';
 
+// #345 item 3 (cognito-machine-hardening) made CognitoStack's
+// PreAuthentication trigger need the Users table's own name/ARN
+// (for its DynamoDB GetItem grant), so CognitoStackProps now requires
+// usersTableName/usersTableArn. These two tests predate that change and
+// only assert on refresh-token validity / RETAIN policy, so any fixture
+// value synthesizes; mirrored from test/cognito-stack.test.ts's own
+// fixture for consistency.
+const TEST_USERS_TABLE_NAME = 'stratoclave-users';
+const TEST_USERS_TABLE_ARN =
+  'arn:aws:dynamodb:us-east-1:123456789012:table/stratoclave-users';
+
 describe('A-01-ecr: ECR repository is IMMUTABLE', () => {
   test('ImageTagMutability == IMMUTABLE', () => {
     const app = new cdk.App();
@@ -65,6 +76,8 @@ describe('A-09-cognito / A-20-cognito: Cognito hardens in production', () => {
       env: { account: '123456789012', region: 'us-east-1' },
       prefix: 'stratoclave',
       environment: 'production',
+      usersTableName: TEST_USERS_TABLE_NAME,
+      usersTableArn: TEST_USERS_TABLE_ARN,
     });
     const template = Template.fromStack(stack);
     template.hasResourceProperties('AWS::Cognito::UserPoolClient', {
@@ -82,6 +95,8 @@ describe('A-09-cognito / A-20-cognito: Cognito hardens in production', () => {
       env: { account: '123456789012', region: 'us-east-1' },
       prefix: 'stratoclave',
       environment: 'development',
+      usersTableName: TEST_USERS_TABLE_NAME,
+      usersTableArn: TEST_USERS_TABLE_ARN,
     });
     Template.fromStack(stack).hasResourceProperties(
       'AWS::Cognito::UserPoolClient',
