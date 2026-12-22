@@ -17,8 +17,9 @@ Two things about this source are easy to get wrong and are handled explicitly:
   so this feed keys on the `usagetype` string, which always embeds the id, and
   requires the registry's id as the anchor.
 
-Only the `standard` tier is charged (see `dimensions.MODES`), so `flex`, `priority` and
-`batch` rows are parsed, recognised, and discarded rather than silently averaged in.
+Only the `standard` tier is charged (see `dimensions.MODES`), so `flex`, `priority`,
+`batch` and `ultrafast` rows are parsed, recognised, and discarded rather than silently
+averaged in.
 """
 from __future__ import annotations
 

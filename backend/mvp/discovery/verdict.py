@@ -12,7 +12,7 @@ pk/sk scheme is disjoint from the candidate row's own (`CANDIDATE#{profile_id}`
 `RESERVATION`), so the three item shapes never collide on one table.
 
 `invocation`, not `mode`: `mvp.pricing_feeds.dimensions.MODES` already names
-the PRICING axis (`standard`/`batch`/`flex`/`priority`), and the selector only
+the PRICING axis (`standard`/`batch`/`flex`/`priority`/`ultrafast`), and the selector only
 ever prices `standard` today, so probing per pricing mode would mint exactly
 one verdict and prove nothing. `invocation` is the real axis a probe can fail
 independently on — `sync` vs `stream` — because streaming delivers usage in a

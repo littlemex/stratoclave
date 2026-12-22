@@ -66,6 +66,15 @@ def _card(fixture: str) -> dict:
     ("cache_read_tokens_long_ctx_global_standard",
      (None, RateDimension("cache_read", "global", True))),
     ("input_tokens_long_ctx_flex", (None, RateDimension("input", "geo", True, "flex"))),
+    # snake_case without a region, a fourth service tier (GPT-6 Astra, verified live
+    # against `bedrock:ListFoundationModelAgreementOffers` on 2026-12-22: `ultrafast` is
+    # priced at 6x `standard` for the same token class). Treated like `flex` / `priority`
+    # — a tier this gateway recognises and does not sell — not as an unparsed rename.
+    ("input_tokens_global_ultrafast", (None, RateDimension("input", "global", False, "ultrafast"))),
+    ("cache_read_tokens_ultrafast",
+     (None, RateDimension("cache_read", "geo", False, "ultrafast"))),
+    ("cache_read_tokens_long_ctx_global_ultrafast",
+     (None, RateDimension("cache_read", "global", True, "ultrafast"))),
 ])
 def test_agreement_dimensions_parse(name, expected):
     assert parse_agreement_dimension(name) == expected
@@ -132,6 +141,10 @@ def test_the_mantle_id_suffix_segment_is_not_removed():
     # The older form, with no `mantle` marker.
     ("USE1-nvidia.nemotron-super-3-120b-input-tokens-flex",
      "nvidia.nemotron-super-3-120b", ("us-east-1", RateDimension("input", "geo", False, "flex"))),
+    # The Price List's dash-separated spelling of the `ultrafast` tier (generation 4;
+    # same tier as the agreement-offers rows above, different separator).
+    ("USE1-openai.gpt-6-astra-input-tokens-global-ultrafast", "openai.gpt-6-astra",
+     ("us-east-1", RateDimension("input", "global", mode="ultrafast"))),
     # The billed id carries a segment the registry id does not, so the registry
     # DECLARES the billed id (`price_model_id`) and it is passed here.
     ("USE1-qwen.qwen3-next-80b-a3b-instruct-mantle-input-tokens-standard",
@@ -395,7 +408,7 @@ def test_a_real_card_leaves_the_unparsed_counter_at_zero():
             return self._doc
 
     for fixture in ("agreement_opus5.json", "agreement_sonnet46.json",
-                    "agreement_gpt56sol.json"):
+                    "agreement_gpt56sol.json", "agreement_gpt6astra.json"):
         doc = json.loads((_FIXTURES / fixture).read_text())
         from mvp.pricing_feeds.base import FeedRequest
 
