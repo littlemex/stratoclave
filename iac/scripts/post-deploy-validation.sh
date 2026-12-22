@@ -49,9 +49,15 @@ FRONTEND_BUCKET=$(aws cloudformation describe-stacks \
   --output text 2>/dev/null || echo "")
 
 # Validate required parameters. Name the stack each value was supposed to
-# come from, so a wrong/missing stack name is distinguishable from a
-# deployed stack that is simply missing one output (#365 -- the previous
-# generic message gave no hint which of those two had happened).
+# come from, so an operator can go check that specific stack by hand (#365
+# -- the previous generic message named neither stack). This does NOT by
+# itself distinguish "probed the wrong stack name" from "the right stack
+# is deployed but missing that one output": `describe-stacks`'s own
+# `2>/dev/null || echo ""` above swallows the difference between "no such
+# stack" and "stack exists, output key absent" into the same empty string.
+# That's a separate, pre-existing gap this change doesn't touch -- #365 is
+# specifically about the stack NAME now matching what real deployments
+# produce, not about telling those two failure modes apart.
 if [ -z "$USER_POOL_ID" ]; then
   echo "[ERROR] USER_POOL_ID not found in CloudFormation outputs for stack '$COGNITO_STACK_NAME'"
   exit 1
