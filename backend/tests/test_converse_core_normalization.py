@@ -513,6 +513,9 @@ class TestUnknownReasoningLegWarningSurvivesAnEarlierUncapturedCall:
             "cache_logger_on_first_use baked a since-replaced processors "
             "list into a module-level `logger` global."
         )
+        assert warnings[0].get("event") == "unknown_reasoning_leg", (
+            f"captured a warning, but not the one this test means to pin: {warnings[0]!r}"
+        )
 
 
 # ---------------------------------------------------------------------------
