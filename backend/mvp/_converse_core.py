@@ -18,7 +18,25 @@ from core.logging import get_logger
 
 from . import _converse_types as t
 
-logger = get_logger(__name__)
+# `get_logger(__name__)` is called at the one call site below, not cached
+# in a module-level `logger` global (#355). The bug this avoids is subtler
+# than "logging once outside `capture_logs()` poisons the module forever":
+# `structlog.testing.capture_logs()` mutates structlog's CURRENT
+# `_CONFIG.default_processors` list IN PLACE, precisely so a logger that
+# already cached a reference to that SAME list object would still see the
+# swap — a single uncaptured call, by itself, is harmless.
+# The real break needs a SECOND ingredient that routinely happens across
+# this test suite: `core.logging.setup_logging()` builds a BRAND-NEW
+# processors list object on every call, so a `setup_logging()` call made
+# AFTER a module-level logger had already cached (via
+# `cache_logger_on_first_use`) a reference to the OLD list leaves that
+# logger wired to a now-stale object — one `capture_logs()`'s later,
+# in-place mutation of the NEW list can never reach. Fetching a fresh
+# proxy at the point of use means each call resolves against whatever
+# config object is live at that moment, with no cross-call reference to
+# go stale. See `TestUnknownReasoningLegWarningSurvivesAnEarlierUncapturedCall`
+# in `test_converse_core_normalization.py` for the full repro sequence
+# (configure, prime, reconfigure, THEN capture).
 
 # The one declaration of Bedrock's three reasoningContent legs (streaming
 # delta shape: `contentBlockDelta.delta.reasoningContent` carries these three
@@ -348,7 +366,7 @@ async def normalized_events(
                     # provider-vocabulary defect, one event name, so an
                     # operator's alarm/dashboard does not have to know which
                     # transport served a given request.
-                    logger.warning(
+                    get_logger(__name__).warning(
                         "unknown_reasoning_leg",
                         legs=sorted(unknown),
                     )
