@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import * as cdk from 'aws-cdk-lib';
+import * as ecs from 'aws-cdk-lib/aws-ecs';
 import { AwsSolutionsChecks, NagSuppressions } from 'cdk-nag';
 import {
   capacityPlan,
@@ -640,6 +641,12 @@ if (entryConfig.mode === 'private' || entryConfig.mode === 'both') {
 const cognitoStack = new CognitoStack(app, stackName(prefix, 'cognito'), {
   env: cognitoEnv,
   prefix,
+  // #345 item 3: the PreAuthentication Lambda trigger (added inside
+  // CognitoStack) reads the Users table by `sub` to decide whether a
+  // sign-in's client id matches the account's own `auth_method` --
+  // read-only, exactly one GetItem permission, no GSI access.
+  usersTableName: dynamoDBStack.usersTable.tableName,
+  usersTableArn: dynamoDBStack.usersTable.tableArn,
   // A-09-cognito / A-20-cognito: cap refresh-token TTL at 7 days and
   // RETAIN the User Pool on stack delete when this is the production
   // environment. Without `environment` the stack falls back to the
@@ -863,6 +870,11 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     COGNITO_REGION: cognitoEnv.region,
     OIDC_ISSUER_URL: cognitoStack.oidcIssuerUrl,
     OIDC_AUDIENCE: cognitoStack.clientId,
+    // #345 item 3: `backend/mvp/sso_exchange.py`'s machine/SSO login
+    // path authenticates against the confidential machine client, never
+    // the human one above -- the matching secret is injected below via
+    // `secrets:`, not as a plain env var.
+    COGNITO_MACHINE_CLIENT_ID: cognitoStack.machineClientId,
     OIDC_ORG_CLAIM: 'custom:org_id',
 
     // DynamoDB table names
@@ -1138,7 +1150,14 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
       process.env.OPENAI_BEDROCK_REGIONS || 'us-east-2,us-west-2',
     OPENAI_BASE_PATH: process.env.OPENAI_BASE_PATH || '/openai/v1',
   },
-  secrets: {},
+  secrets: {
+    // #345 item 3: ECS-native secret injection -- the running task reads
+    // this straight from the environment, so `sso_exchange.py` never
+    // calls Secrets Manager itself at request time.
+    COGNITO_MACHINE_CLIENT_SECRET: ecs.Secret.fromSecretsManager(
+      cognitoStack.machineClientSecret
+    ),
+  },
   // P1-C: shell-into-task is opt-in (false in production by default).
   enableExecuteCommand: enableEcsExec,
   description: `[${prefix}] ECS Fargate (Public Subnet, desiredCount=2, multi-AZ)`,
