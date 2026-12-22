@@ -1,6 +1,6 @@
 // Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
 
-exports[`STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = vpc): the resources this feature branches on are pinned alb: the load balancer(s) and their listeners are pinned 1`] = `
+exports[`STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = apigw): the resources this feature branches on are pinned alb: the load balancer(s) and their listeners are pinned 1`] = `
 {
   "InternalAlb58CEEAE8": {
     "Metadata": {
@@ -107,7 +107,7 @@ exports[`STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = vpc): the resources this
 }
 `;
 
-exports[`STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = vpc): the resources this feature branches on are pinned cognito: the UserPoolClient callback/logout URLs are pinned 1`] = `
+exports[`STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = apigw): the resources this feature branches on are pinned cognito: the UserPoolClient callback/logout URLs are pinned 1`] = `
 {
   "CallbackURLs": [
     "http://127.0.0.1:18080/callback",
@@ -143,52 +143,76 @@ exports[`STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = vpc): the resources this
 }
 `;
 
-exports[`STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = vpc): the resources this feature branches on are pinned frontend: the CloudFront origins and the four ALB behaviours are pinned 1`] = `
+exports[`STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = apigw): the resources this feature branches on are pinned frontend: the CloudFront origins and the four ALB behaviours are pinned 1`] = `
 {
   "albOrigins": [
     {
-      "DomainName": {
-        "Fn::ImportValue": "defaultentrytest-alb:ExportsOutputFnGetAttInternalAlb58CEEAE8DNSName2E20C2AC",
-      },
-      "Id": "ALBVpcOrigin",
-      "VpcOriginConfig": {
+      "CustomOriginConfig": {
+        "HTTPSPort": 443,
         "OriginKeepaliveTimeout": 60,
+        "OriginProtocolPolicy": "https-only",
         "OriginReadTimeout": 60,
-        "VpcOriginId": {
-          "Fn::GetAtt": [
-            "VpcOrigin65BCA67E",
-            "Id",
+        "OriginSSLProtocols": [
+          "TLSv1.2",
+        ],
+      },
+      "DomainName": {
+        "Fn::Join": [
+          "",
+          [
+            {
+              "Fn::ImportValue": "defaultentrytest-apigw-ingress:ExportsOutputRefRestApi0C43BF4B00053745",
+            },
+            ".execute-api.us-east-1.amazonaws.com",
           ],
+        ],
+      },
+      "Id": "ALBApiGatewayOrigin",
+      "OriginCustomHeaders": [
+        {
+          "HeaderName": "X-Stratoclave-Origin-Verify",
+          "HeaderValue": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         },
+      ],
+      "OriginPath": {
+        "Fn::Join": [
+          "",
+          [
+            "/",
+            {
+              "Fn::ImportValue": "defaultentrytest-apigw-ingress:ExportsOutputRefRestApiDeploymentStageprod3855DE66D0316BB8",
+            },
+          ],
+        ],
       },
     },
   ],
   "behaviours": [
     {
       "PathPattern": "/api/*",
-      "TargetOriginId": "ALBVpcOrigin",
+      "TargetOriginId": "ALBApiGatewayOrigin",
       "ViewerProtocolPolicy": "https-only",
     },
     {
       "PathPattern": "/v1/*",
-      "TargetOriginId": "ALBVpcOrigin",
+      "TargetOriginId": "ALBApiGatewayOrigin",
       "ViewerProtocolPolicy": "https-only",
     },
     {
       "PathPattern": "/openai/*",
-      "TargetOriginId": "ALBVpcOrigin",
+      "TargetOriginId": "ALBApiGatewayOrigin",
       "ViewerProtocolPolicy": "https-only",
     },
     {
       "PathPattern": "/.well-known/*",
-      "TargetOriginId": "ALBVpcOrigin",
+      "TargetOriginId": "ALBApiGatewayOrigin",
       "ViewerProtocolPolicy": "https-only",
     },
   ],
 }
 `;
 
-exports[`STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = vpc): the resources this feature branches on are pinned network: the ALB security-group ingress rule(s) and the CloudFront prefix-list lookup are pinned 1`] = `
+exports[`STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = apigw): the resources this feature branches on are pinned network: the ALB security-group ingress rule(s) and the CloudFront prefix-list lookup are pinned 1`] = `
 {
   "CloudFrontOriginFacingPrefixListLookupE17CADC1": {
     "DeletionPolicy": "Delete",
@@ -236,12 +260,12 @@ exports[`STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = vpc): the resources this
     },
     "Type": "AWS::EC2::SecurityGroupIngress",
   },
-  "InternalAlbSecurityGroupfromIndirectPeer805D7324BB": {
+  "InternalAlbSecurityGroupfromdefaultentrytestnetworkApiGatewayNlbSecurityGroupCC65F11C803C1D0F57": {
     "Metadata": {
-      "aws:cdk:path": "defaultentrytest-network/InternalAlbSecurityGroup/from {IndirectPeer}:80",
+      "aws:cdk:path": "defaultentrytest-network/InternalAlbSecurityGroup/from defaultentrytestnetworkApiGatewayNlbSecurityGroupCC65F11C:80",
     },
     "Properties": {
-      "Description": "Allow HTTP from CloudFront edge locations only (VPC origin)",
+      "Description": "Allow HTTP from the internal NLB (API Gateway VPC Link ingress) only",
       "FromPort": 80,
       "GroupId": {
         "Fn::GetAtt": [
@@ -250,10 +274,10 @@ exports[`STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = vpc): the resources this
         ],
       },
       "IpProtocol": "tcp",
-      "SourcePrefixListId": {
+      "SourceSecurityGroupId": {
         "Fn::GetAtt": [
-          "CloudFrontOriginFacingPrefixListLookupE17CADC1",
-          "PrefixLists.0.PrefixListId",
+          "ApiGatewayNlbSecurityGroup0956BB7B",
+          "GroupId",
         ],
       },
       "ToPort": 80,
@@ -263,7 +287,7 @@ exports[`STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = vpc): the resources this
 }
 `;
 
-exports[`STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = vpc): the resources this feature branches on are pinned the ECS task env entries this feature branches on are pinned 1`] = `
+exports[`STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = apigw): the resources this feature branches on are pinned the ECS task env entries this feature branches on are pinned 1`] = `
 {
   "CORS_ORIGINS": {
     "Fn::Join": [

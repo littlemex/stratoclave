@@ -47,6 +47,17 @@ function synth(
         STRATOCLAVE_PREFIX: prefix,
         IMAGE_TAG: 'deployed-flag-test',
         CDK_NAG: 'off',
+        // This file is about the `ENVIRONMENT` container flag, not the
+        // CloudFront origin, so every call that leaves `STRATOCLAVE_ENTRY`
+        // unset (the `cloudfront` entry mode, the common case below) is
+        // pinned to the pre-#352 `vpc` origin rather than the new silent
+        // `apigw` default, which would otherwise throw here for want of
+        // `STRATOCLAVE_ORIGIN_VERIFY_SECRET`. A call that sets
+        // `STRATOCLAVE_ENTRY: 'private'` below skips this and keeps that
+        // entry mode's own default (`public`) instead.
+        ...(extraEnv.STRATOCLAVE_ENTRY === undefined
+          ? { STRATOCLAVE_CLOUDFRONT_ORIGIN: 'vpc' }
+          : {}),
         ...extraEnv,
       }),
       encoding: 'utf-8',
@@ -137,6 +148,10 @@ describe('the backend container ENVIRONMENT says "deployed", not the resource ti
           CDK_DEFAULT_ACCOUNT: '123456789012', CDK_DEFAULT_REGION: 'us-east-1',
           STRATOCLAVE_REGION: 'us-east-1', STRATOCLAVE_PREFIX: devPrefix,
           IMAGE_TAG: 't', CDK_NAG: 'off', ENVIRONMENT: 'development',
+          // Neither of these two calls sets STRATOCLAVE_ENTRY, so both are
+          // the `cloudfront` entry mode -- pinned to the pre-#352 `vpc`
+          // origin for the same reason as the `synth()` helper above.
+          STRATOCLAVE_CLOUDFRONT_ORIGIN: 'vpc',
         }),
         encoding: 'utf-8', stdio: 'pipe',
       });
@@ -146,6 +161,7 @@ describe('the backend container ENVIRONMENT says "deployed", not the resource ti
           CDK_DEFAULT_ACCOUNT: '123456789012', CDK_DEFAULT_REGION: 'us-east-1',
           STRATOCLAVE_REGION: 'us-east-1', STRATOCLAVE_PREFIX: prodPrefix,
           IMAGE_TAG: 't', CDK_NAG: 'off', ENVIRONMENT: 'production',
+          STRATOCLAVE_CLOUDFRONT_ORIGIN: 'vpc',
         }),
         encoding: 'utf-8', stdio: 'pipe',
       });

@@ -6,18 +6,29 @@ import { hermeticSynthEnv } from './_hermetic-synth';
 
 /**
  * `STRATOCLAVE_ENTRY` unset (or `cloudfront`) used to pin a single default
- * resource shape (one internet-facing ALB). The VPC-origin feature changed
- * what "default" means: `STRATOCLAVE_CLOUDFRONT_ORIGIN` unset now resolves
- * to `vpc` (no public ALB at all — see `lib/entry-config.ts`'s
- * `CloudfrontOriginMode` doc for why), so this file now pins TWO shapes
- * instead of one:
+ * resource shape (one internet-facing ALB), then a `vpc`-origin shape (no
+ * public ALB at all). The fix for #352 changed what "default" means AGAIN:
+ * `STRATOCLAVE_CLOUDFRONT_ORIGIN` unset now resolves to `apigw` — a REST
+ * API + VPC Link + dedicated NLB in front of the SAME internal ALB `vpc`
+ * already used, chosen because `vpc` (and a public ALB) are both
+ * unconditionally blocked by AWS VPC Block Public Access (see
+ * `lib/entry-config.ts`'s `defaultCloudfrontOrigin` doc) — so this file now
+ * pins TWO shapes:
  *
- *   - "default (STRATOCLAVE_CLOUDFRONT_ORIGIN unset)" — resolves to `vpc`.
- *     What a FRESH deployment gets with no configuration at all.
+ *   - "default (STRATOCLAVE_CLOUDFRONT_ORIGIN unset)" — resolves to
+ *     `apigw`. What a FRESH deployment gets with no configuration at all.
+ *     `apigw` additionally requires `STRATOCLAVE_ORIGIN_VERIFY_SECRET`,
+ *     pinned here to a fixed value so the snapshot stays deterministic.
  *   - "explicit public fallback (STRATOCLAVE_CLOUDFRONT_ORIGIN=public)" —
- *     the one-ALB, internet-facing shape every deployment had before this
- *     feature existed, still supported and still exercised here so it
+ *     the one-ALB, internet-facing shape every deployment had before any
+ *     of this existed, still supported and still exercised here so it
  *     cannot silently rot.
+ *
+ * `vpc` itself (the PREVIOUS default) is not re-pinned here: `apigw`
+ * "never touches the ALB... the existing internal ALB, unchanged" (PR
+ * #353's own description), so the `alb` stack's shape under `apigw` is
+ * exactly what it was under `vpc`, and `vpc` explicitly set keeps its own
+ * coverage in `test/vpc-origin-migration.test.ts`.
  *
  * Both blocks pin the EXACT resources entry-mode / cloudfront-origin
  * branching touches — the ALB security-group ingress rule and the
@@ -53,18 +64,22 @@ import { hermeticSynthEnv } from './_hermetic-synth';
 
 const DUMMY_ACCOUNT = '123456789012';
 
-// Exactly the nine stacks a default (no context flags) deploy has always
-// produced, in EITHER cloudfrontOrigin shape — cloudfrontOrigin changes what
-// AlbStack/FrontendStack build INSIDE themselves, never which stacks exist.
-// A ratchet: if entry-mode or cloudfront-origin branching ever added or
-// removed one of these, this list — and the stack-list assertion below —
-// catches it independently of the pinned-resource snapshots.
-const DEFAULT_STACK_IDS = [
+// Exactly the stacks a default (no context flags) deploy has always
+// produced, in a given cloudfrontOrigin shape — cloudfrontOrigin changes
+// what AlbStack/FrontendStack build INSIDE themselves and, for `apigw`
+// only, adds one whole extra stack (`apigw-ingress`, built only when
+// `usesApiGatewayIngress` — see `bin/iac.ts`). A ratchet: if entry-mode or
+// cloudfront-origin branching ever added or removed one of these, this
+// list — and the stack-list assertion below — catches it independently of
+// the pinned-resource snapshots.
+const NINE_STACK_IDS = ['network', 'dynamodb', 'ecr', 'alb', 'waf', 'frontend', 'cognito', 'ecs', 'config'];
+const APIGW_STACK_IDS = [
   'network',
   'dynamodb',
   'ecr',
   'alb',
   'waf',
+  'apigw-ingress',
   'frontend',
   'cognito',
   'ecs',
@@ -117,6 +132,7 @@ function definePinnedResourceTests(
   describeLabel: string,
   prefix: string,
   extraEnv: Record<string, string>,
+  stackIds: string[],
 ): void {
   describe(describeLabel, () => {
     const iacDir = path.resolve(__dirname, '..');
@@ -152,7 +168,7 @@ function definePinnedResourceTests(
         stdio: 'pipe',
       });
       rawTemplates = {};
-      for (const id of DEFAULT_STACK_IDS) {
+      for (const id of stackIds) {
         const templatePath = path.join(outDir, `${prefix}-${id}.template.json`);
         rawTemplates[id] = JSON.parse(fs.readFileSync(templatePath, 'utf-8'));
       }
@@ -162,13 +178,13 @@ function definePinnedResourceTests(
       if (outDir) fs.rmSync(outDir, { recursive: true, force: true });
     });
 
-    test('synthesizes exactly the nine default-mode stacks — no private-link stack, no entry-mode stack list change', () => {
+    test('synthesizes exactly the expected set of stacks — no entry-mode stack list change', () => {
       const produced = fs
         .readdirSync(outDir)
         .filter((f) => f.endsWith('.template.json'))
         .map((f) => f.replace(/\.template\.json$/, ''))
         .sort();
-      const expected = DEFAULT_STACK_IDS.map((id) => `${prefix}-${id}`).sort();
+      const expected = stackIds.map((id) => `${prefix}-${id}`).sort();
       expect(produced).toEqual(expected);
     });
 
@@ -228,7 +244,7 @@ function definePinnedResourceTests(
 
     test('no 12-digit number other than the dummy account appears anywhere in any default-mode template', () => {
       const offenders: Record<string, string[]> = {};
-      for (const id of DEFAULT_STACK_IDS) {
+      for (const id of stackIds) {
         const text = JSON.stringify(rawTemplates[id]);
         const found = Array.from(new Set(text.match(/\b\d{12}\b/g) ?? [])).filter(
           (n) => n !== DUMMY_ACCOUNT,
@@ -244,13 +260,18 @@ function definePinnedResourceTests(
 }
 
 definePinnedResourceTests(
-  'STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = vpc): the resources this feature branches on are pinned',
+  'STRATOCLAVE_CLOUDFRONT_ORIGIN unset (default = apigw): the resources this feature branches on are pinned',
   'defaultentrytest',
-  {},
+  // `apigw` also requires STRATOCLAVE_ORIGIN_VERIFY_SECRET (>=32 chars) or
+  // `bin/iac.ts` throws before synth even gets this far — see
+  // `test/apigw-entry.test.ts`'s own SECRET constant for the same value.
+  { STRATOCLAVE_ORIGIN_VERIFY_SECRET: 'a'.repeat(32) },
+  APIGW_STACK_IDS,
 );
 
 definePinnedResourceTests(
   'STRATOCLAVE_CLOUDFRONT_ORIGIN=public (explicit, documented fallback): the resources this feature branches on are pinned',
   'publicentrytest',
   { STRATOCLAVE_CLOUDFRONT_ORIGIN: 'public' },
+  NINE_STACK_IDS,
 );

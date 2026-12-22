@@ -58,6 +58,12 @@ describe('DynamoDB table env wiring: every declared table reaches the service ta
             // This test is about env var WIRING, not security posture --
             // nag-synth.test.ts already owns that check on a real synth.
             CDK_NAG: 'off',
+            // Never sets STRATOCLAVE_ENTRY (always the `cloudfront`
+            // default), so it is pinned to the pre-#352 `vpc` origin
+            // rather than the new silent `apigw` default, which would
+            // otherwise throw here for want of
+            // `STRATOCLAVE_ORIGIN_VERIFY_SECRET`.
+            STRATOCLAVE_CLOUDFRONT_ORIGIN: 'vpc',
           },
           encoding: 'utf-8',
           stdio: 'pipe',

@@ -234,6 +234,13 @@ describe('documented env wiring: an exported variable the CDK app never reads', 
             // This test is about env var WIRING, not security posture --
             // nag-synth.test.ts already owns that check on a real synth.
             CDK_NAG: 'off',
+            // This file never sets STRATOCLAVE_ENTRY (always the
+            // `cloudfront` default), so it is pinned to the pre-#352 `vpc`
+            // origin rather than the new silent `apigw` default, which
+            // would otherwise throw here for want of
+            // `STRATOCLAVE_ORIGIN_VERIFY_SECRET` -- this file is about env
+            // var wiring, not the CloudFront origin.
+            STRATOCLAVE_CLOUDFRONT_ORIGIN: 'vpc',
             ...extraEnv,
           },
           encoding: 'utf-8',
