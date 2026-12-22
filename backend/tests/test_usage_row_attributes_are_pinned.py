@@ -46,7 +46,10 @@ REQUEST_BODIES_DOC = REPO / "docs" / "design" / "request-bodies.md"
 #: Every directory under `backend/` that holds Python, and whether this file sweeps it.
 SOURCE_PACKAGES = frozenset({"mvp", "dynamo", "core", "billing", "bootstrap", "middleware",
                              "migrations", "scripts"})
-NOT_SWEPT = frozenset({"tests"})
+#: `lambdas` (Cognito triggers, e.g. `cognito_pre_auth`) never touches the
+#: usage table at all -- they read Users/SSM, not `UsageLogsRepository` --
+#: so there is nothing here for this file's one-writer sweep to check.
+NOT_SWEPT = frozenset({"tests", "lambdas"})
 SOURCE_MODULES = ("main.py", "limits.py")
 
 #: What a module other than the repository may do with the usage table handle.

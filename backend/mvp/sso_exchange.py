@@ -33,6 +33,7 @@ from botocore.exceptions import ClientError
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.cognito_secret_hash import compute_secret_hash
 from core.rate_limit import (
     SSO_EXCHANGE_RATE_LIMIT,
     check_identity_rate_limit,
@@ -200,15 +201,26 @@ def _cognito_set_permanent_password(pool_id: str, email: str, password: str) -> 
 
 
 def _cognito_admin_password_auth(
-    pool_id: str, client_id: str, email: str, password: str
+    pool_id: str, client_id: str, client_secret: str, email: str, password: str
 ) -> dict:
+    """#345 item 3: `client_id` here is ALWAYS the confidential machine
+    client (`COGNITO_MACHINE_CLIENT_ID`), never the human one -- that
+    client has a secret, so every `AdminInitiateAuth` call against it
+    must carry `SECRET_HASH` in `AuthParameters` or Cognito refuses the
+    call outright (confirmed against AWS's own documentation; see
+    `core/cognito_secret_hash.py`)."""
     cognito = _cognito_client()
+    secret_hash = compute_secret_hash(email, client_id, client_secret)
     try:
         resp = cognito.admin_initiate_auth(
             UserPoolId=pool_id,
             ClientId=client_id,
             AuthFlow="ADMIN_USER_PASSWORD_AUTH",
-            AuthParameters={"USERNAME": email, "PASSWORD": password},
+            AuthParameters={
+                "USERNAME": email,
+                "PASSWORD": password,
+                "SECRET_HASH": secret_hash,
+            },
         )
     except ClientError as e:
         code = e.response.get("Error", {}).get("Code", "")
@@ -307,7 +319,15 @@ def sso_exchange(request: Request, body: SsoExchangeRequest) -> SsoExchangeRespo
 
     # 3. Resolve or create the Cognito user.
     pool_id = _require_env("COGNITO_USER_POOL_ID")
-    client_id = _require_env("COGNITO_CLIENT_ID")
+    # #345 item 3: this path authenticates service/"Vouch-by-STS"
+    # accounts, never a human -- it MUST use the confidential machine
+    # client (`iac/lib/cognito-stack.ts`'s `MachineClient`), not the
+    # human client `mvp/cognito_auth.py`'s interactive `/login` route
+    # uses. `COGNITO_MACHINE_CLIENT_SECRET` is injected by ECS from
+    # Secrets Manager at task start (`lib/ecs-stack.ts`'s `secrets:`
+    # wiring), never fetched by this code at request time.
+    client_id = _require_env("COGNITO_MACHINE_CLIENT_ID")
+    client_secret = _require_env("COGNITO_MACHINE_CLIENT_SECRET")
 
     tenants_repo = TenantsRepository()
     tenant_id = trusted.target_tenant_id or os.getenv("DEFAULT_ORG_ID", "default-org")
@@ -459,7 +479,9 @@ def sso_exchange(request: Request, body: SsoExchangeRequest) -> SsoExchangeRespo
     # A failure to overwrite is non-fatal (auth already succeeded); log a warning for audit.
     temp_pw = _generate_temp_password()
     _cognito_set_permanent_password(pool_id, trusted.email, temp_pw)
-    auth_result = _cognito_admin_password_auth(pool_id, client_id, trusted.email, temp_pw)
+    auth_result = _cognito_admin_password_auth(
+        pool_id, client_id, client_secret, trusted.email, temp_pw
+    )
     # Drop temp_pw from scope to prevent accidental reuse.
     del temp_pw
 
