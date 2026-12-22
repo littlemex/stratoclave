@@ -177,8 +177,19 @@ def _decode_cognito_access_token(token: str) -> dict[str, Any]:
     - access_token has no aud claim, so the client_id claim is used for validation.
     """
     issuer = os.getenv("OIDC_ISSUER_URL")
-    client_id = os.getenv("OIDC_AUDIENCE") or os.getenv("COGNITO_CLIENT_ID")
-    if not issuer or not client_id:
+    human_client_id = os.getenv("OIDC_AUDIENCE") or os.getenv("COGNITO_CLIENT_ID")
+    # #345 item 3: an access token minted through `mvp/sso_exchange.py`'s
+    # machine-client path (`COGNITO_MACHINE_CLIENT_ID`) carries THAT
+    # client's id in its `client_id` claim, never the human one -- so
+    # the allowlist below is a set of two, not a single value, or every
+    # call this backend itself makes after a successful SSO exchange
+    # would 401 here (caught by review, confirmed against
+    # `iac/bin/iac.ts`'s `OIDC_AUDIENCE: cognitoStack.clientId`, which
+    # this PR deliberately leaves unchanged -- the fix belongs here,
+    # not in the IaC default).
+    machine_client_id = os.getenv("COGNITO_MACHINE_CLIENT_ID")
+    allowed_client_ids = {c for c in (human_client_id, machine_client_id) if c}
+    if not issuer or not allowed_client_ids:
         raise HTTPException(
             status_code=500,
             detail="OIDC_ISSUER_URL / OIDC_AUDIENCE must be configured",
@@ -209,7 +220,7 @@ def _decode_cognito_access_token(token: str) -> dict[str, Any]:
         )
 
     token_client_id = claims.get("client_id")
-    if token_client_id != client_id:
+    if token_client_id not in allowed_client_ids:
         raise HTTPException(
             status_code=401,
             detail="JWT client_id does not match expected audience",

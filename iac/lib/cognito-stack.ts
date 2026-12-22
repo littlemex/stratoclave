@@ -210,21 +210,26 @@ export class CognitoStack extends cdk.Stack {
     // both "publicly callable with no secret" for humans and
     // "secret-gated, admin-only" for machines at the same time.
     //
-    // Why `generateSecret: true` + ADMIN_USER_PASSWORD_AUTH-only closes
-    // the actual gap on its own, before the PreAuthentication trigger
-    // below ever runs: completing `ADMIN_USER_PASSWORD_AUTH` additionally
-    // requires AWS IAM credentials authorized for
-    // `cognito-idp:AdminInitiateAuth` on this user pool -- credentials
+    // What `generateSecret: true` + ADMIN_USER_PASSWORD_AUTH-only DOES
+    // close on its own: completing `ADMIN_USER_PASSWORD_AUTH` against
+    // THIS client additionally requires AWS IAM credentials authorized
+    // for `cognito-idp:AdminInitiateAuth` on this user pool -- credentials
     // only this backend's own ECS task role holds. A leaked
     // service-account password alone, without that IAM credential,
-    // cannot complete a sign-in against this client at all. Against the
-    // human client's `ALLOW_USER_SRP_AUTH` / `ALLOW_USER_PASSWORD_AUTH`,
-    // by contrast, a leaked (username, password) pair is already
-    // sufficient on its own, since those flows need no AWS credential and
-    // are callable directly against Cognito's own public endpoint,
-    // bypassing this backend (and its rate limiting and audit logging)
-    // entirely. Moving every machine/service-account identity off that
-    // client closes exactly this.
+    // cannot complete a sign-in against this client at all.
+    //
+    // What it does NOT close on its own (correction, Opus 5.6 review,
+    // 2026-12-22): a Cognito password belongs to the USER, not to
+    // whichever app client happened to set it, and the caller chooses
+    // `ClientId` at `InitiateAuth` time. The same leaked service-account
+    // password can still be replayed against the HUMAN client's
+    // `ALLOW_USER_PASSWORD_AUTH` (no secret, no AWS credential required,
+    // directly callable against Cognito's public endpoint) as long as
+    // that account's user and password exist in this same pool -- which
+    // they do. Closing THAT path is the `PreAuthenticationFn` trigger
+    // below's job, not this client split's; see that function's module
+    // docstring (`backend/lambdas/cognito_pre_auth/handler.py`) for the
+    // corrected framing.
     //
     // Why no AWS WAF Web ACL here too (#345 names this as a fourth,
     // possible control, "to be confirmed during implementation, not
@@ -233,10 +238,14 @@ export class CognitoStack extends cdk.Stack {
     // SignUp, and the like -- see "Associate an AWS WAF web ACL with a
     // user pool" at
     // https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-waf.html.
-    // `ADMIN_USER_PASSWORD_AUTH` has no such surface for a WAF rule to
-    // ever see: it is reachable only through an IAM-authenticated
-    // `cognito-idp` service API call, never a direct HTTPS request to
-    // this pool's own endpoint. The human client's OWN public surface is
+    // `ADMIN_USER_PASSWORD_AUTH` has no such surface for a WAF-on-this-
+    // user-pool rule to ever see (correction, Opus 5.6 review,
+    // 2026-12-22: the call IS still a SigV4-authenticated HTTPS request
+    // to the regional `cognito-idp` service endpoint -- "never reachable
+    // over public HTTPS" was imprecise. What a user-pool-associated Web
+    // ACL inspects is the pool's OWN hosted UI / unauthenticated public
+    // API surface, which this IAM-authenticated AWS SDK call never
+    // touches at all). The human client's OWN public surface is
     // unchanged by this PR and was already outside this issue's stated
     // scope -- its "no WAF" complaint is about the single shared client
     // this PR splits, not about Hosted-UI/browser sign-in generally.
@@ -278,10 +287,22 @@ export class CognitoStack extends cdk.Stack {
     // The secret Cognito generated for the machine client, stashed in
     // Secrets Manager under the same `<prefix>/...` convention the
     // bootstrap-admin temp password already uses
-    // (`lib/ecs-stack.ts`'s `BootstrapAdminTempPasswordSecret`), so the
-    // backend's existing wildcard `secretsmanager:GetSecretValue` grant
-    // on `<prefix>/*` (same file) covers this with no new ECS IAM
-    // change. `bin/iac.ts` wires it straight into the ECS container as a
+    // (`lib/ecs-stack.ts`'s `BootstrapAdminTempPasswordSecret`).
+    // Correction (Opus 5.6 review, 2026-12-22): ECS's own `secrets:`
+    // container-definition injection is performed by the task's
+    // EXECUTION role, not the task role -- `lib/ecs-stack.ts` has no
+    // explicit execution role, so the CDK-managed default one is used,
+    // and `aws-cdk-lib`'s `ecs.Secret.fromSecretsManager(...)` wiring in
+    // `bin/iac.ts` grants THAT role read access to this specific secret
+    // automatically (CDK calls `secret.grantRead(executionRole)`
+    // internally whenever a `secrets:` entry is wired in). The task
+    // role's existing wildcard `secretsmanager:GetSecretValue` grant on
+    // `<prefix>/*` is unrelated to making injection work at all; it is
+    // simply pre-existing, broader application-code access that also
+    // happens to cover this secret's name -- a residual,
+    // not-introduced-by-this-PR over-privilege worth narrowing
+    // separately, not something this PR relies on. `bin/iac.ts` wires
+    // the secret into the ECS container as a
     // `secrets:` entry -- ECS decrypts it into a plain env var at task
     // start, so the backend never makes its own Secrets Manager call at
     // request time (`mvp/sso_exchange.py` just reads
@@ -340,6 +361,14 @@ export class CognitoStack extends cdk.Stack {
         path.join(__dirname, '..', '..', 'backend', 'lambdas', 'cognito_pre_auth'),
       ),
       timeout: cdk.Duration.seconds(5),
+      // Cognito's own PreAuthentication timeout is a hard 5s; the
+      // default 128 MB gives this function very little CPU (Lambda
+      // scales CPU with memory), and a cold start plus two network
+      // calls (DynamoDB, then SSM) had little margin against that limit
+      // -- flagged in review, 2026-12-22. 512 MB is not tuned against a
+      // load test; it is a conservative, cheap step up from the default
+      // while this trigger is still new.
+      memorySize: 512,
       environment: {
         MACHINE_CLIENT_ID_PARAM: machineClientIdParamName,
         HUMAN_CLIENT_ID_PARAM: humanClientIdParamName,

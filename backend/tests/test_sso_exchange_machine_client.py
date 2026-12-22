@@ -8,7 +8,6 @@ client's calls without one.
 from __future__ import annotations
 
 import pytest
-from fastapi import HTTPException
 
 from core.cognito_secret_hash import compute_secret_hash
 from mvp.sso_exchange import _cognito_admin_password_auth
@@ -77,23 +76,13 @@ def test_a_wrong_secret_produces_a_different_secret_hash_than_the_right_one(monk
     assert seen_hashes[0] != seen_hashes[1]
 
 
-def test_sso_exchange_route_reads_the_machine_client_env_vars_not_the_human_one(monkeypatch):
-    """Static-ish guard on the actual route function: it must fail with
-    `COGNITO_MACHINE_CLIENT_ID is not configured` when ONLY the human
-    `COGNITO_CLIENT_ID` is set -- proving the route reads the new,
-    separate env var rather than having silently kept reading the old
-    one under a different name."""
-    monkeypatch.delenv("COGNITO_MACHINE_CLIENT_ID", raising=False)
-    monkeypatch.delenv("COGNITO_MACHINE_CLIENT_SECRET", raising=False)
-    monkeypatch.setenv("COGNITO_CLIENT_ID", "human-client-should-not-be-used")
-    monkeypatch.setenv("COGNITO_USER_POOL_ID", "pool")
-
-    from mvp.sso_exchange import _require_env
-
-    with pytest.raises(HTTPException) as exc_info:
-        _require_env("COGNITO_MACHINE_CLIENT_ID")
-    assert exc_info.value.status_code == 500
-    assert "COGNITO_MACHINE_CLIENT_ID" in exc_info.value.detail
+# A standalone test calling `_require_env("COGNITO_MACHINE_CLIENT_ID")`
+# directly used to live here. Removed (Opus 5.6 review, 2026-12-22): it
+# would pass even if the real route never called `_require_env` with
+# that name at all, so it proved nothing about the route itself. The
+# end-to-end test below (`test_a_real_sso_exchange_for_an_existing_user_...`)
+# drives the real route and asserts on the real `AdminInitiateAuth`
+# call's `ClientId`, which is the claim that actually matters.
 
 
 def _existing_trusted_sso_identity(email: str, principal_id: str, account_id: str):

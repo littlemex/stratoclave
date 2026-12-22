@@ -163,8 +163,12 @@ def test_sso_service_account_through_the_human_client_is_rejected(pre_auth_env):
     _put_user(pre_auth_env, sub="sso-user-2", auth_method="sso")
     handler = _load_handler_module()
     event = _event(client_id=HUMAN_CLIENT_ID, sub="sso-user-2")
-    with pytest.raises(Exception):
+    with pytest.raises(handler.AdminAuthRejected) as exc_info:
         handler.lambda_handler(event, None)
+    # Generic by construction (Opus 5.6 review, 2026-12-22): every
+    # rejection reason must produce the SAME caller-visible message, or
+    # the message text itself becomes an account-existence/kind oracle.
+    assert str(exc_info.value) == handler._GENERIC_REJECTION
 
 
 def test_human_account_through_the_machine_client_is_rejected(pre_auth_env):
@@ -176,8 +180,12 @@ def test_human_account_through_the_machine_client_is_rejected(pre_auth_env):
     _put_user(pre_auth_env, sub="human-user-2", auth_method="cognito")
     handler = _load_handler_module()
     event = _event(client_id=MACHINE_CLIENT_ID, sub="human-user-2")
-    with pytest.raises(Exception):
+    with pytest.raises(handler.AdminAuthRejected) as exc_info:
         handler.lambda_handler(event, None)
+    # Generic by construction (Opus 5.6 review, 2026-12-22): every
+    # rejection reason must produce the SAME caller-visible message, or
+    # the message text itself becomes an account-existence/kind oracle.
+    assert str(exc_info.value) == handler._GENERIC_REJECTION
 
 
 def test_missing_sub_in_the_event_is_rejected_not_allowed(pre_auth_env):
@@ -185,8 +193,12 @@ def test_missing_sub_in_the_event_is_rejected_not_allowed(pre_auth_env):
     treated as implicitly allowed."""
     handler = _load_handler_module()
     event = _event(client_id=HUMAN_CLIENT_ID, sub=None)
-    with pytest.raises(Exception):
+    with pytest.raises(handler.AdminAuthRejected) as exc_info:
         handler.lambda_handler(event, None)
+    # Generic by construction (Opus 5.6 review, 2026-12-22): every
+    # rejection reason must produce the SAME caller-visible message, or
+    # the message text itself becomes an account-existence/kind oracle.
+    assert str(exc_info.value) == handler._GENERIC_REJECTION
 
 
 def test_sub_with_no_matching_dynamodb_row_is_rejected_not_allowed(pre_auth_env):
@@ -196,8 +208,12 @@ def test_sub_with_no_matching_dynamodb_row_is_rejected_not_allowed(pre_auth_env)
     treated as implicitly allowed either."""
     handler = _load_handler_module()
     event = _event(client_id=HUMAN_CLIENT_ID, sub="no-such-user")
-    with pytest.raises(Exception):
+    with pytest.raises(handler.AdminAuthRejected) as exc_info:
         handler.lambda_handler(event, None)
+    # Generic by construction (Opus 5.6 review, 2026-12-22): every
+    # rejection reason must produce the SAME caller-visible message, or
+    # the message text itself becomes an account-existence/kind oracle.
+    assert str(exc_info.value) == handler._GENERIC_REJECTION
 
 
 def test_a_user_with_no_auth_method_attribute_at_all_is_treated_as_human(pre_auth_env):
@@ -216,5 +232,49 @@ def test_a_user_with_no_auth_method_attribute_at_all_is_treated_as_human(pre_aut
     assert handler.lambda_handler(allowed_event, None) == allowed_event
 
     rejected_event = _event(client_id=MACHINE_CLIENT_ID, sub="legacy-user-1")
-    with pytest.raises(Exception):
+    with pytest.raises(handler.AdminAuthRejected) as exc_info:
         handler.lambda_handler(rejected_event, None)
+    assert str(exc_info.value) == handler._GENERIC_REJECTION
+
+
+def test_a_sign_in_cognito_reports_as_user_not_found_is_passed_through_not_rejected(
+    pre_auth_env,
+):
+    """Cognito invokes this trigger even for a username it cannot find,
+    setting `userNotFound: true` so a timing/response difference can't
+    leak existence either. There is no user row to classify in that
+    case, so this trigger must return the event unchanged and let
+    Cognito's own `preventUserExistenceErrors` produce its normal,
+    generic failure -- rejecting here on top of that would itself be a
+    second, distinguishable signal (flagged in review, 2026-12-22)."""
+    handler = _load_handler_module()
+    event = {
+        "callerContext": {"clientId": HUMAN_CLIENT_ID},
+        "request": {
+            "userAttributes": {"email": "whoever@example.com"},
+            "userNotFound": True,
+        },
+        "response": {},
+    }
+    assert handler.lambda_handler(event, None) == event
+
+
+def test_an_unrecognized_auth_method_value_is_rejected_not_treated_as_human(pre_auth_env):
+    """Only `"sso"` and `"cognito"` (or missing, which backfills to
+    `"cognito"`) are known values. A typo'd or corrupted value must not
+    silently fall into the permissive human branch (flagged in review,
+    2026-12-22 -- the previous `if ... == "sso": ... else: ...` shape
+    treated literally everything else as human)."""
+    pre_auth_env.put_item(
+        Item={
+            "user_id": "weird-user-1",
+            "sk": "PROFILE",
+            "email": "weird@example.com",
+            "auth_method": "SSO",  # wrong case -- not the exact string "sso"
+        }
+    )
+    handler = _load_handler_module()
+    event = _event(client_id=HUMAN_CLIENT_ID, sub="weird-user-1")
+    with pytest.raises(handler.AdminAuthRejected) as exc_info:
+        handler.lambda_handler(event, None)
+    assert str(exc_info.value) == handler._GENERIC_REJECTION
