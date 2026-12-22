@@ -322,6 +322,80 @@ stated in [`docs/design/CONTRACTS.md`](design/CONTRACTS.md) under C5.1.
 
 ---
 
+## Upgrade step: re-run discovery after a rate-card parser fix
+
+**Symptom:** a model's probe passes cleanly (both invocations show `passed: true` at
+`POST /api/mvp/admin/discovery/candidates/<profile_id>/probe`), but granting it to a
+tenant (`PUT /api/mvp/admin/tenants/<tenant>/entitlements/<family>/<scope>`) still
+returns 400 with `price_dimensions_unknown` / `unparseable_rate_card_row`.
+
+**Why:** `admin_entitlements.py`'s grant gate (`_check_blockers`) refuses a grant
+while any ACTIONABLE blocker (`mvp.discovery.reconcile.is_actionable_blocker`) sits
+on that model family/scope's own discovery record. That record is written once per
+reconciliation pass (`mvp.discovery.reconcile`'s `--apply`), not recomputed on read.
+A `price_dimensions_unknown` blocker means the pass that wrote the record could not
+parse some of the model's rate-card rows (`_build_card`, same file); if a later code
+change teaches the parser to read those rows (#358 is one example), a record written
+by the OLDER pass still carries the old blocker until a NEW pass overwrites it. The
+probe is unaffected either way — it re-derives price independently, at invocation
+time, rather than reading this stored record.
+
+**Fix:** run a fresh pass from a checkout of **the commit you just deployed** (not
+whatever your local working copy happens to be on — the record reflects whichever
+code ran the pass, not the fix you intend to apply):
+
+```bash
+git checkout <the commit you deployed>
+cd backend
+python3 -m venv .venv && source .venv/bin/activate   # or reuse the venv from
+pip install -r requirements.txt                       # "Local development" below
+export AWS_PROFILE=<the profile you deployed with>
+export AWS_REGION=<the body region you deployed to>
+# export DYNAMODB_USER_TENANTS_TABLE=<table name>  # only if you overrode
+                                                     # STRATOCLAVE_PREFIX at deploy time
+
+python3 -m mvp.discovery.reconcile                     # dry run first: confirm the
+                                                        # affected profile_id's
+                                                        # printed blocker is gone
+python3 -m mvp.discovery.reconcile --apply             # then store it
+```
+
+The credentials need the same discovery permissions the backend's own ECS task role
+already has — `bedrock:ListInferenceProfiles`, `bedrock:GetFoundationModel`,
+`bedrock:ListFoundationModelAgreementOffers`, `sts:GetCallerIdentity` — plus
+read/write access to the discovered-record store (the table
+`DYNAMODB_USER_TENANTS_TABLE` names; default `<prefix>-user-tenants`, which matches
+the running deployment as long as you have not overridden `STRATOCLAVE_PREFIX`; if you
+did override it, point `DYNAMODB_USER_TENANTS_TABLE` at the deployed table rather than
+letting the default resolve to the wrong one).
+
+A pass drops a blocker it no longer observes and carries `first_seen` forward for one
+it still does (`mvp.discovery.records.merge_blockers`) — so if the new parser can now
+read what tripped this blocker, re-running removes it outright, not merely its
+timestamp. If `price_dimensions_unknown` is still present for the same profile after a
+successful `--apply` run (not a failed one, and not only the dry run) from the
+deployed commit, that most likely means a CURRENT parser gap in `_build_card`, not a
+stale record. A transient rate-card API failure during that same pass can also leave
+this blocker behind, though, so check that pass's own printed output for a fetch
+error on the profile before concluding the parser itself needs a fix.
+
+**Caution:** `--apply` stores whatever THIS pass currently observes for every
+discovered profile, not only the one you are chasing — a truncated profile listing,
+an unreadable model, or a transient rate-card API failure during the same pass can
+just as easily leave a DIFFERENT profile with a new blocker it did not have before.
+Read the dry run's full printed output before running `--apply`, not only the line
+for the profile you are chasing, and re-check that profile directly
+(`GET /api/mvp/admin/discovery/records/<profile_id>`) afterward — a clean exit does
+not mean every profile came out clean. `--strict`'s exit code reflects the whole pass
+— including profiles you have no reason to touch right now — so it is a reasonable
+unattended-deploy gate, not a narrow "is this one model fixed yet" check.
+
+Once the target profile's record shows the blocker is gone, retry the entitlement
+grant that originally returned 400 — `reconcile --apply` only clears the record;
+nothing re-issues the grant for you.
+
+---
+
 ## Regional constraints
 
 Stratoclave deploys to an operator-chosen **body region** `R`. Only one piece is

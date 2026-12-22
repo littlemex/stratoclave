@@ -15,10 +15,18 @@ A dry run touches `ListInferenceProfiles`, `GetFoundationModel`,
 record store's READ — never its write — so it is safe to run against
 production credentials, exactly like `fetch.py --apply`-less runs.
 
-This module discovers and records. It grants nothing, probes nothing (no
-Converse/InvokeModel call is ever made — see `mvp.discovery.gates` for the
-control-plane-only calls this pass makes), and enforces nothing: nothing it
-writes is read by the reserve path, a route, or `permissions.json` today.
+This module discovers and records. It grants nothing itself, probes nothing
+(no Converse/InvokeModel call is ever made — see `mvp.discovery.gates` for
+the control-plane-only calls this pass makes), and enforces nothing against
+the reserve path or `permissions.json`. The records it writes are, however,
+exposed by `mvp.admin_discovery`'s own `GET /records` and
+`GET /records/{profile_id}` (display only — those routes do not enforce
+anything) and consulted by one enforcement point: `mvp.admin_entitlements.
+_check_blockers` refuses an entitlement grant for a model family/scope
+whose record still carries an ACTIONABLE blocker (`is_actionable_blocker`,
+below) — the reason a record written by an older pass can block a grant
+until a new pass overwrites it (see `docs/DEPLOYMENT.md`'s "Upgrade step:
+re-run discovery after a rate-card parser fix").
 
 Findings extend `fetch.py`'s own model of what `--strict` is for — a change or
 an operational fault a person should see before an unattended deploy proceeds

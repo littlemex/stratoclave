@@ -2864,6 +2864,11 @@
    "id": "cl-acbdda0fc2c8",
    "claim": "Under `block-bidirectional` specifically, this fixes every request EXCEPT bootstrap-admin and login — Cognito's dedicated NAT Gateway is itself blocked under that mode; see [Cognito is the one exception](#cognito-is-the-one-exception).",
    "anchor": "boundary:the sentence names its own limit (\"EXCEPT bootstrap-admin and login\") and the one mode it does not cover, rather than claiming unconditional availability under VPC BPA; the cross-reference points at the section stating the full reasoning"
+  },
+  {
+   "id": "cl-6c63835927ea",
+   "claim": "Read the dry run's full printed output before running `--apply`, not only the line for the profile you are chasing, and re-check that profile directly (`GET /api/mvp/admin/discovery/records/<profile_id>`) afterward — a clean exit does not mean every profile came out clean.",
+   "anchor": "boundary:'a clean exit does not mean every profile came out clean' is the limit the sentence states for itself; it instructs the operator to read the full dry-run output and re-check the target profile rather than trust the --apply exit code"
   }
  ]
 }
