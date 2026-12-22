@@ -179,6 +179,20 @@ ALL_SCOPES: tuple[str, ...] = (
     "accounts:create", "accounts:delete", "accounts:read", "accounts:update",
     "apikeys:create", "apikeys:create-self", "apikeys:read", "apikeys:read-self",
     "apikeys:revoke", "apikeys:revoke-self", "apikeys:refresh-self",
+    # Issue #351: lets a key presented as `auth_kind == "api_key"` mint a
+    # narrower CHILD of ITSELF via `POST /api/mvp/me/api-keys/derive` --
+    # the one deliberate carve-out of the "keys cannot create keys" rule
+    # (`create_my_api_key` / `create_api_key_on_behalf` both still reject
+    # `auth_kind == "api_key"` outright; `derive_api_key` does not).
+    # Deliberately NOT granted to the roles that hold `apikeys:create-self`
+    # as a side effect of this change (a.md review finding: granting
+    # derive-self to exactly the create-self roles would contradict the
+    # reason the two are separate scopes in the first place) -- which role
+    # actually holds it is an operator decision made in `permissions.json`
+    # at deploy time, not something this PR decides. No implication edge to
+    # or from `apikeys:create-self`: the ladder in `_HELD_IMPLIES` is read-
+    # breadth only, and minting a child is not a read of anything.
+    "apikeys:derive-self",
     "billing:read", "billing:write",
     # C17: the entitlement store's own authority, separate from `tenants:*`.
     # `entitlements:grant` creates/revokes a tenant's per-model-family grant;

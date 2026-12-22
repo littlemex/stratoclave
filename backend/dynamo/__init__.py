@@ -48,6 +48,7 @@ from .api_keys import (
     REUSE_LEEWAY_SECONDS,
     PENDING_WINDOW_MINUTES,
     lineage_max_lifetime_days,
+    default_derivations_remaining,
 )
 from .ui_tickets import (
     UiTicketsRepository,
@@ -86,6 +87,7 @@ __all__ = [
     "REUSE_LEEWAY_SECONDS",
     "PENDING_WINDOW_MINUTES",
     "lineage_max_lifetime_days",
+    "default_derivations_remaining",
     "is_api_key",
     "hash_api_key",
     "api_key_to_public_dict",

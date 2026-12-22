@@ -93,6 +93,60 @@ Table design (iac/lib/dynamodb-stack.ts):
                              the old tip is untouched until promotion, see
                              rotate()'s docstring), for a human investigator
                              tracing one secret to its immediate successor by hand.
+    parent_key_hash: str or None  Issue #351 (self-derived child keys). The
+                             key_hash of the key this one was DERIVED from
+                             (`POST /api/mvp/me/api-keys/derive`) -- a
+                             different relationship from `rotated_from` above:
+                             rotation replaces a secret within one lineage,
+                             derivation creates a brand-new, narrower lineage
+                             one level under its parent. None for every key
+                             minted via create() directly (every human-minted
+                             key, every admin-issued key, and every root of a
+                             derivation tree).
+    ancestor_hashes: list[str]  Issue #351. The derivation chain above this
+                             key, root-first: `parent.ancestor_hashes +
+                             [parent_key_hash]`. Denormalised onto the CHILD
+                             at mint time (a.md Q2) so
+                             `mvp/deps.py::_authenticate_api_key` can validate
+                             the whole chain and compute this key's EFFECTIVE
+                             scopes/expiry in one `BatchGetItem` round trip
+                             (`batch_get_by_hashes()` below) rather than
+                             walking `parent_key_hash` one hop at a time on
+                             every request. Empty for every key that is not a
+                             derived child -- DynamoDB stores an empty List
+                             attribute fine (unlike an empty String Set), so
+                             this is always present, never dropped by the
+                             None-filter below.
+    derivation_depth: int   Issue #351. 0 for an ordinary key,
+                             `len(ancestor_hashes)` for a derived one (a
+                             root's own child is depth 1). Informational /
+                             audit only -- nothing in the auth path branches
+                             on this number; the real bound on how deep a
+                             tree can grow is `derivations_remaining` below,
+                             which a parent can only ever hand DOWN less of,
+                             never more (a.md Q4: a per-key hop counter the
+                             delegator itself can narrow, preferred over one
+                             global constant every key is stuck with).
+    derivations_remaining: int  Issue #351. How many more times a chain
+                             rooted at this key may still mint a
+                             `derive_self=True` grandchild. 0 still allows
+                             this key to derive LEAF children
+                             (`derive_self=False`, every derive request's own
+                             default) but refuses to hand the
+                             `apikeys:derive-self` capability itself onward --
+                             a child's own value is capped at
+                             `parent.derivations_remaining - 1`, so it can
+                             only shrink along a chain, never be topped back
+                             up. An ordinary (non-derived) key's value comes
+                             from `default_derivations_remaining()` (an
+                             operator-configured env var, default 0 -- the
+                             capability to spawn a derivation subtree is an
+                             explicit opt-in, not a silent grant every freshly
+                             minted key gets for free) unless the caller of
+                             create() passes an explicit value
+                             (`mvp/me_api_keys.py`'s `derive_api_key()`
+                             always does, computed from the parent rather
+                             than this default).
 
   This table also holds a second kind of row, a lineage pointer, which is NOT
   a key a human or service ever authenticates with:
@@ -228,6 +282,41 @@ _LINEAGE_MAX_LIFETIME_DAYS_CEILING = 3650
 # `mvp/deps.py::_authenticate_api_key` for the state machine this drives.
 PENDING_WINDOW_MINUTES = 60
 REUSE_LEEWAY_SECONDS = 10
+
+# Issue #351 (self-derived child keys): the `derivations_remaining` an
+# ORDINARY (non-derived) key is minted with, i.e. how many levels of
+# `derive_self=True` grandchild-spawning a brand-new lineage starts able to
+# hand out. Default 0 -- "this key may grow a derivation subtree" is an
+# explicit per-key opt-in an operator or a caller of `create()` configures,
+# not something every freshly minted key gets silently for free (the design
+# review this feature came out of flagged exactly this failure mode for the
+# PAIRED `apikeys:derive-self` scope: granting the SCOPE to a role is not by
+# itself enough to derive anything if the key's own `derivations_remaining`
+# is 0, a deliberate double gate). A deployment that wants self-service
+# derivation on by default for newly minted keys sets
+# `API_KEY_DEFAULT_DERIVATIONS_REMAINING` rather than this module being
+# edited -- same pattern as `lineage_max_lifetime_days()` below.
+_DERIVATIONS_REMAINING_DEFAULT_ENV = "API_KEY_DEFAULT_DERIVATIONS_REMAINING"
+_DERIVATIONS_REMAINING_DEFAULT = 0
+
+
+def default_derivations_remaining() -> int:
+    """The `derivations_remaining` a brand-new, ORDINARY key (one minted by
+    `create()` with no explicit value for the parameter -- i.e. every
+    human-minted or admin-issued key, never a derived child, which always
+    passes its own explicit value) starts with, as THIS PROCESS is
+    configured. Read at call time, not cached at import time, same reasoning
+    as `lineage_max_lifetime_days()`. A negative or malformed env var clamps
+    to 0 rather than going negative -- a negative hop count has no meaning
+    here (unlike a days-ceiling, there is no "unbounded" value this could be
+    mistaken for) and must never be read as "more permissive than the
+    default."""
+    raw = os.getenv(_DERIVATIONS_REMAINING_DEFAULT_ENV, str(_DERIVATIONS_REMAINING_DEFAULT))
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        n = _DERIVATIONS_REMAINING_DEFAULT
+    return max(0, n)
 
 
 def lineage_max_lifetime_days() -> int:
@@ -378,6 +467,66 @@ class ApiKeysRepository:
             Key={"key_hash": key_hash}, ConsistentRead=consistent
         )
         return resp.get("Item")
+
+    def batch_get_by_hashes(
+        self, key_hashes: list[str], *, consistent: bool = True
+    ) -> dict[str, dict[str, Any]]:
+        """Issue #351 (self-derived child keys): fetch MULTIPLE key_hash
+        rows in as few round trips as DynamoDB's BatchGetItem allows, for
+        `mvp/deps.py::_authenticate_api_key`'s ancestor-chain validation
+        (a.md Q2: "the chain is denormalised ... so auth does one
+        consistent BatchGetItem rather than up to N sequential reads on
+        every request").
+
+        Returns a mapping from key_hash to its item, for every hash that
+        was actually FOUND. A hash with no matching row is simply absent
+        from the result -- never synthesised as `None` or any other
+        placeholder. Callers MUST treat an absent hash as "this ancestor
+        cannot be verified," the same as a revoked one, never as "no
+        ancestor, so no restriction" (a.md: "a missing ancestor must be a
+        401" -- a hard-deleted or TTL-expired row must not read as "there
+        was never a parent here").
+
+        Deduplicates the input: `ancestor_hashes` is an audit trail a
+        reader already has, not something this method should assume is
+        already a set, and DynamoDB would simply charge twice for the same
+        key requested twice.
+
+        Pages both directions a single call cannot cover on its own:
+          - more than 100 keys (DynamoDB's own per-call BatchGetItem cap)
+            is split into multiple requests;
+          - `UnprocessedKeys` (a partial, throttled response) is retried a
+            small bounded number of times. Unlike `revoke_lineage_head()`'s
+            5-attempt loop (which absorbs WRITE contention on one lineage),
+            this absorbs READ throttling across a call that can legitimately
+            name many items, so exhausting the retry budget is not raised
+            as an error -- it is surfaced by simply returning whatever WAS
+            resolved; a caller that then finds one of its requested hashes
+            missing from the result already treats that as unverifiable
+            (fail closed) per the paragraph above, so there is nothing
+            further for this method itself to signal.
+        """
+        unique_hashes = list(dict.fromkeys(h for h in key_hashes if h))
+        if not unique_hashes:
+            return {}
+        resource = get_dynamodb_resource()
+        tbl_name = self._table.name
+        out: dict[str, dict[str, Any]] = {}
+        for start in range(0, len(unique_hashes), 100):
+            chunk = unique_hashes[start : start + 100]
+            pending: dict[str, Any] = {
+                "Keys": [{"key_hash": h} for h in chunk],
+                "ConsistentRead": consistent,
+            }
+            for _ in range(5):
+                resp = resource.batch_get_item(RequestItems={tbl_name: pending})
+                for found in resp.get("Responses", {}).get(tbl_name, []):
+                    out[str(found["key_hash"])] = found
+                unprocessed = resp.get("UnprocessedKeys", {}).get(tbl_name)
+                if not unprocessed:
+                    break
+                pending = unprocessed
+        return out
 
     def list_by_user(
         self, user_id: str, *, include_revoked: bool = False
@@ -540,6 +689,10 @@ class ApiKeysRepository:
         ephemeral: bool = False,
         rotation_ttl_days: Optional[int] = None,
         idle_timeout_minutes: Optional[int] = None,
+        parent_key_hash: Optional[str] = None,
+        ancestor_hashes: Optional[list[str]] = None,
+        derivation_depth: int = 0,
+        derivations_remaining: Optional[int] = None,
     ) -> tuple[dict[str, Any], str]:
         """Create a new API key. Returns a (DB item, plaintext) tuple.
 
@@ -567,9 +720,29 @@ class ApiKeysRepository:
         its own fresh duration -- see `rotate()`'s docstring for why
         (a stolen short-lived key must not be rotatable into a long-lived
         one just by asking).
+
+        ``parent_key_hash`` / ``ancestor_hashes`` / ``derivation_depth`` /
+        ``derivations_remaining`` (Issue #351): passed ONLY by
+        ``mvp/me_api_keys.py``'s ``derive_api_key()`` when minting a self-
+        derived child -- every other caller (``create_my_api_key``,
+        ``create_api_key_on_behalf``) leaves all four at their defaults, so
+        this change needed no edit to either of them. ``derivations_remaining``
+        defaults to ``default_derivations_remaining()`` (an operator-
+        configured env var) when left ``None``, exactly like every other
+        "resolve a None to a deployment setting at call time" default in
+        this method; a derive call always passes its own explicit, already-
+        bounded value instead.
         """
         if not scopes:
             raise ValueError("scopes must not be empty")
+        if derivations_remaining is not None and derivations_remaining < 0:
+            # Defence in depth, not the only thing enforcing this: the
+            # derive route itself can never compute a negative value (it is
+            # always `max(0, parent_value - 1)` at the smallest), but a
+            # direct repository caller passing one must not silently widen
+            # into something larger via an unexpected sign/overflow
+            # interaction downstream.
+            raise ValueError("derivations_remaining must not be negative")
         if idle_timeout_minutes is not None:
             if idle_timeout_minutes <= 0:
                 # Enforced here too, not only at the Pydantic request
@@ -647,6 +820,21 @@ class ApiKeysRepository:
             # key is always the ACTIVE tip of a brand-new lineage, never a
             # PENDING candidate (only `rotate()` ever mints one of those).
             "state": "active",
+            # Issue #351: derivation metadata. `parent_key_hash` is `None`
+            # (dropped by the filter below) for every key that is not a
+            # derived child -- the overwhelming majority. `ancestor_hashes`
+            # is an empty list, not dropped, for the same population: an
+            # empty List attribute is valid DynamoDB (unlike an empty String
+            # Set), and `mvp/deps.py` reads it unconditionally, so it must
+            # always be present, even as `[]`.
+            "parent_key_hash": parent_key_hash,
+            "ancestor_hashes": list(ancestor_hashes or []),
+            "derivation_depth": derivation_depth,
+            "derivations_remaining": (
+                derivations_remaining
+                if derivations_remaining is not None
+                else default_derivations_remaining()
+            ),
         }
         # DynamoDB cannot store None; drop keys whose value is None.
         db_item = {k: v for k, v in item.items() if v is not None}
@@ -659,6 +847,180 @@ class ApiKeysRepository:
             if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
                 # Extremely unlikely, but the generated key collided with an existing one (1 in 2^192).
                 raise RuntimeError("api key collision, regenerate")
+            raise
+        return item, plain
+
+    def create_derived(
+        self,
+        *,
+        user_id: str,
+        name: str,
+        scopes: list[str],
+        expires_at: Optional[str],
+        created_by: str,
+        parent_key_hash: str,
+        ancestor_hashes: list[str],
+        derivation_depth: int,
+        derivations_remaining: int,
+        idle_timeout_minutes: Optional[int] = None,
+    ) -> tuple[dict[str, Any], str]:
+        """Issue #351 (self-derived child keys): like `create()`, but the
+        PUT of the new child row is made ATOMIC with a `ConditionCheck`
+        that the PARENT (`parent_key_hash`) is still unrevoked at write
+        time, in the SAME `TransactWriteItems` (a.md Q5: "derive should be
+        transactional. Write the child with a ConditionCheck that the
+        parent is unrevoked. It is cheap defence in depth alongside the
+        lazy check"). The caller (`mvp/me_api_keys.py::derive_api_key`)
+        already re-reads and validates the parent in Python before calling
+        this -- that check narrows the window a lot on its own, but this
+        transaction is what actually CLOSES the remaining gap between that
+        read and this write (a parent revoked in between would otherwise
+        still let a child mint successfully, a child the lazy
+        ancestor-chain check in `mvp/deps.py` would then immediately reject
+        on its very first use anyway -- this does not create a SECOND kind
+        of live-but-orphaned key, it just refuses to ever mint the
+        already-dead one in the first place).
+
+        A derived child never reaches `rotate()`'s own refusal list through
+        anything this method writes: `rotation_ttl_days` is always `None`
+        (a derived key is not, by this feature, made self-rotating --
+        holding `apikeys:refresh-self` in `scopes`, inherited from an
+        ancestor that holds it, is what would let it reach `/refresh` at
+        all) and `ephemeral` is always `False` (a derived child has its own,
+        independent lifetime; it is not a disposable ephemeral wrapper key
+        in the P1-B sense, even though both tend to be short-lived in
+        practice).
+
+        Validated in PYTHON, before the transaction, not inside it -- same
+        non-atomicity `MAX_ACTIVE_KEYS_PER_USER` already has in `create()`,
+        an existing, accepted race this change does not widen or narrow.
+
+        Raises ``ApiKeyLimitExceededError`` / ``ValueError`` the same way
+        `create()` does, for the same reasons. Raises ``ApiKeyNotFoundError``
+        (naming the parent's `key_hash`) if the transaction's re-check of
+        the parent fails -- the caller maps this to the same opaque 401
+        every other "the key you presented turned out to be dead" path in
+        this codebase uses, never a distinct error shape that would tell an
+        attacker WHICH check failed.
+        """
+        if not scopes:
+            raise ValueError("scopes must not be empty")
+        if derivations_remaining < 0:
+            raise ValueError("derivations_remaining must not be negative")
+        if idle_timeout_minutes is not None:
+            if idle_timeout_minutes <= 0:
+                raise ValueError("idle_timeout_minutes must be a positive integer")
+            if expires_at is None:
+                raise ValueError("idle_timeout_minutes requires an absolute expires_at")
+        if self.count_active(user_id) >= MAX_ACTIVE_KEYS_PER_USER:
+            raise ApiKeyLimitExceededError(
+                f"user {user_id} already has {MAX_ACTIVE_KEYS_PER_USER} active api keys"
+            )
+
+        plain = generate_plain_key()
+        key_hash = hash_key(plain)
+        now = _now_iso()
+        not_after = _add_days(now, lineage_max_lifetime_days())
+        item: dict[str, Any] = {
+            "key_hash": key_hash,
+            "key_id": build_key_id(plain),
+            "user_id": user_id,
+            "name": name or "",
+            "scopes": list(scopes),
+            "created_at": now,
+            "expires_at": expires_at,
+            "not_after": not_after,
+            "revoked_at": None,
+            "last_used_at": None,
+            "idle_timeout_minutes": idle_timeout_minutes,
+            "created_by": created_by,
+            "ephemeral": False,
+            "lineage_id": str(uuid.uuid4()),
+            "rotation_ttl_days": None,
+            "state": "active",
+            "parent_key_hash": parent_key_hash,
+            "ancestor_hashes": list(ancestor_hashes),
+            "derivation_depth": derivation_depth,
+            "derivations_remaining": derivations_remaining,
+        }
+        db_item = {k: v for k, v in item.items() if v is not None}
+
+        serializer = TypeSerializer()
+        # A fresh low-level client, same reasoning as `rotate()`'s own
+        # (see its comment on `switch_tenant`): a resource table's
+        # `meta.client` would double-serialize an already-TypeSerializer'd
+        # AttributeValue dict.
+        import os as _os
+        import boto3 as _boto3
+
+        from core.aws_pool import boto_config
+
+        from .client import DYNAMODB_POOL_ENV
+
+        region = _os.getenv("AWS_REGION", "us-east-1")
+        dynamo = _boto3.client(
+            "dynamodb", region_name=region, config=boto_config(DYNAMODB_POOL_ENV)
+        )
+        table_name_ = self._table.name
+
+        transact_items: list[dict[str, Any]] = [
+            # (1) The parent must still exist and be unrevoked AT THE
+            # INSTANT this transaction commits -- the defence-in-depth
+            # re-check a.md Q5 asked for, closing the gap between the
+            # caller's own Python-level parent read and this write. This is
+            # an `Update`, not a plain `ConditionCheck`, for the same
+            # reason `rotate()`'s item (1) is: it lets the same atomic step
+            # backfill `ancestor_hashes` / `derivation_depth` /
+            # `derivations_remaining` (`if_not_exists`, a no-op on any row
+            # that already has them) onto a legacy parent row that predates
+            # this feature and so was created with none of these
+            # attributes at all. A transaction cannot target the same item
+            # twice, so this is the one place that backfill can happen
+            # alongside the rest of the derivation.
+            {
+                "Update": {
+                    "TableName": table_name_,
+                    "Key": {"key_hash": serializer.serialize(parent_key_hash)},
+                    "UpdateExpression": (
+                        "SET ancestor_hashes = if_not_exists(ancestor_hashes, :empty), "
+                        "derivation_depth = if_not_exists(derivation_depth, :zero), "
+                        "derivations_remaining = if_not_exists(derivations_remaining, :zero)"
+                    ),
+                    "ConditionExpression": (
+                        "attribute_exists(key_hash) AND attribute_not_exists(revoked_at)"
+                    ),
+                    "ExpressionAttributeValues": {
+                        ":empty": serializer.serialize([]),
+                        ":zero": serializer.serialize(0),
+                    },
+                }
+            },
+            # (2) Put the new child. `attribute_not_exists` guards the
+            # (astronomically unlikely) key_hash collision, same as
+            # `create()`.
+            {
+                "Put": {
+                    "TableName": table_name_,
+                    "Item": {k: serializer.serialize(v) for k, v in db_item.items()},
+                    "ConditionExpression": "attribute_not_exists(key_hash)",
+                }
+            },
+        ]
+        try:
+            dynamo.transact_write_items(TransactItems=transact_items)
+        except ClientError as e:
+            code = e.response.get("Error", {}).get("Code", "")
+            if code == "TransactionCanceledException":
+                reasons = e.response.get("CancellationReasons", [])
+                # Same split `rotate()` / `promote_pending()` already make:
+                # an EMPTY or ambiguous (throttle/TransactionConflict)
+                # `CancellationReasons` must surface as a retryable error,
+                # never be misread as "the parent is dead."
+                if reasons and all(
+                    r.get("Code") in (None, "None", "ConditionalCheckFailed")
+                    for r in reasons
+                ):
+                    raise ApiKeyNotFoundError(parent_key_hash)
             raise
         return item, plain
 
@@ -882,6 +1244,20 @@ class ApiKeysRepository:
             "rotated_from": old["key_hash"],
             "rotation_ttl_days": ttl_days,
             "state": "pending",
+            # Issue #351: carried forward UNCHANGED, same reasoning as
+            # `scopes` and `idle_timeout_minutes` above -- rotation replaces
+            # a SECRET, not the key's place in a derivation tree. This is
+            # also a correctness requirement, not just a nicety: if a
+            # derived child's `ancestor_hashes` were ever dropped on
+            # rotation, `mvp/deps.py`'s effective-scope intersection would
+            # stop seeing its ancestors at all, and the rotated secret would
+            # silently regain its OWN full `scopes` as its effective
+            # authority -- the exact privilege escalation the whole
+            # ancestor-chain check exists to prevent.
+            "parent_key_hash": old.get("parent_key_hash"),
+            "ancestor_hashes": list(old.get("ancestor_hashes") or []),
+            "derivation_depth": old.get("derivation_depth", 0),
+            "derivations_remaining": old.get("derivations_remaining", 0),
         }
         db_new_item = {k: v for k, v in new_item.items() if v is not None}
 
