@@ -437,6 +437,87 @@ class TestUnknownReasoningLegWarnsOnceViaSetDifference:
         assert warnings == [], f"no unknown leg was present; got warnings {warnings!r}"
 
 
+class TestUnknownReasoningLegWarningSurvivesAnEarlierUncapturedCall:
+    """Pins #355: `capture_logs()` must intercept this warning regardless of
+    how many times `setup_logging()` has already run earlier in the
+    process.
+
+    The bug this guards against is NOT simply "logging once outside
+    `capture_logs()` poisons the module forever" — `structlog.testing
+    .capture_logs()` mutates the CURRENT `_CONFIG.default_processors` list
+    IN PLACE (`processors.clear(); processors.append(cap)`), precisely so
+    that a logger already holding a reference to that SAME list object
+    would still see the swap. A single uncaptured call, by itself, does not
+    break anything.
+
+    The real break needs one more ingredient that routinely happens across
+    this suite: `core.logging.setup_logging()` builds `shared_processors +
+    [...]` as a BRAND-NEW list object every call (it is called directly by
+    `test_thinking_block_binding_stripped.py`, `test_reserve_oracle.py`,
+    `test_sso_sts_audience.py`, `test_third_party_loggers_do_not_dump_the_wire.py`,
+    and once at import time by `main.py`). A SECOND `setup_logging()` call
+    after a logger has already cached a reference to list A replaces the
+    active config with a different object, B — and `capture_logs()`'s later
+    in-place mutation of B can never reach a logger whose
+    `cache_logger_on_first_use`-finalized `.bind()` is still wired to the
+    now-stale A.
+
+    `_converse_core.py` used to resolve `get_logger(__name__)` once, at
+    import time, into a module-level `logger` global, so its first-ever
+    call permanently baked in whichever processors list was active at that
+    moment. This test reproduces the full sequence (configure once, prime,
+    configure again so the active list object changes, THEN capture)
+    directly inside one test function, instead of relying on cross-file
+    collection order to accidentally line it up — so it fails against the
+    old module-level-cached logger and passes once the logger is fetched
+    fresh at the point of use, regardless of what any other test already
+    did to the global structlog config before this one ran.
+    """
+
+    def test_capture_logs_intercepts_after_an_earlier_uncaptured_warning(self):
+        import structlog
+        from structlog.testing import capture_logs
+
+        from core.logging import setup_logging
+
+        def one_unknown_leg_stream():
+            return iter([
+                {"contentBlockDelta": {"delta": {"reasoningContent": {"cargoLeg": "priming"}}}},
+            ])
+
+        saved_config = structlog.get_config()
+        try:
+            # Install config A and prime the module's logger against it,
+            # exactly like an earlier-collected test file does today: log
+            # through it with no `capture_logs()` active.
+            setup_logging(environment="development")
+            _run(lambda: core.normalized_events(one_unknown_leg_stream()))
+
+            # Install config B — a DIFFERENT list object, by construction
+            # of `setup_logging()` — the same way a later test file's own
+            # `setup_logging()` call would, before this test ever gets a
+            # chance to touch `capture_logs()`.
+            setup_logging(environment="development")
+
+            with capture_logs() as logs:
+                _run(lambda: core.normalized_events(one_unknown_leg_stream()))
+        finally:
+            structlog.configure(**saved_config)
+
+        warnings = [e for e in logs if e.get("log_level") == "warning"]
+        assert len(warnings) == 1, (
+            "capture_logs() failed to intercept a warning logged after an "
+            "earlier, uncaptured call through the same module's logger, "
+            "with a `setup_logging()` reconfiguration in between — "
+            f"got {warnings!r}. This is the exact failure mode #355 pins: "
+            "cache_logger_on_first_use baked a since-replaced processors "
+            "list into a module-level `logger` global."
+        )
+        assert warnings[0].get("event") == "unknown_reasoning_leg", (
+            f"captured a warning, but not the one this test means to pin: {warnings[0]!r}"
+        )
+
+
 # ---------------------------------------------------------------------------
 # `answerless_billed` — pure predicate, item 5 of the P1 handoff. Filed under
 # the answer-less-billed warning in router-requests/03-impl/HANDOFF.md's table (not C8.1..4), but declared in the SAME
