@@ -119,7 +119,7 @@ region = "us-east-1"
 user_pool_id = "us-east-1_EXAMPLE"
 
 [defaults]
-model = "us.anthropic.claude-opus-5-6"
+model = "us.anthropic.claude-opus-5"
 
 [callback]
 host = "127.0.0.1"
@@ -148,7 +148,7 @@ You may alternatively add a legacy flat-key block to the top of `config.toml`. B
 ```toml
 # Flat keys read by the subcommands above. Kept for compatibility.
 api_endpoint = "https://<your-deployment>.cloudfront.net"
-default_model = "us.anthropic.claude-opus-5-6"
+default_model = "us.anthropic.claude-opus-5"
 ```
 
 ### Tokens
@@ -162,7 +162,7 @@ Tokens issued by `auth login` or `auth sso` are stored at `~/.stratoclave/mvp_to
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `STRATOCLAVE_API_ENDPOINT` | Overrides the API endpoint. Required for most subcommands. | From `config.toml` (when present). |
-| `STRATOCLAVE_DEFAULT_MODEL` | Overrides `[defaults] model` for `stratoclave claude`. | `claude-opus-5-6`. |
+| `STRATOCLAVE_DEFAULT_MODEL` | Overrides `[defaults] model` for `stratoclave claude`. | `claude-opus-5`. |
 | `STRATOCLAVE_DEFAULT_CODEX_MODEL` | Overrides `[defaults] codex_model` for `stratoclave codex`. | `openai.gpt-5.6-sol`. |
 | `STRATOCLAVE_CODEX_OPENAI_BASE_PATH` | Overrides the sub-path under the API endpoint for the OpenAI Responses route (e.g. `/openai/v1`). | From `[codex] openai_base_path` in `config.toml`, else `/openai/v1`. |
 | `STRATOCLAVE_PASSWORD` | Password for `auth login`. Preferred over `--password` because the value never appears in the process list. Takes priority over the keychain and the interactive prompt. | (not set) |
@@ -227,7 +227,7 @@ Saved to /home/you/.stratoclave/config.toml
   api_endpoint      = https://<your-deployment>.cloudfront.net
   cognito.domain    = https://stratoclave.auth.us-east-1.amazoncognito.com
   cognito.region    = us-east-1
-  cli.default_model = us.anthropic.claude-opus-5-6
+  cli.default_model = us.anthropic.claude-opus-5
 
 Next steps:
   stratoclave auth login --email you@example.com
@@ -343,7 +343,7 @@ exit. The subprocess sees:
 |----------------------|-------|
 | `ANTHROPIC_BASE_URL` | The configured Stratoclave endpoint. |
 | `ANTHROPIC_API_KEY` | An ephemeral `sk-stratoclave-*` key with `messages:send` only. |
-| `ANTHROPIC_MODEL` | `--model` override, else `[defaults] model`, else `claude-opus-5-6`. |
+| `ANTHROPIC_MODEL` | `--model` override, else `[defaults] model`, else `claude-opus-5`. |
 
 The Cognito access token from `mvp_tokens.json` is **not** exported into
 the child. Stratoclave also unsets `CLAUDE_CODE_USE_BEDROCK`, `AWS_PROFILE`,

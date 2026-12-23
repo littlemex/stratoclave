@@ -718,8 +718,8 @@
   "cl-964972efded8": {
    "first_seen": "seeded from contracts/claims/anchored.json at the point the ratchet was introduced (CONTRACT-claim-coverage item 3)"
   },
-  "cl-d0af60828c7e": {
-   "first_seen": "reworded from cl-dce12911bae1: DEPLOYMENT.md's geography-boundary sentence now names us.anthropic.claude-opus-5-6 instead of us.anthropic.claude-opus-5, which is the same obligation about the same sentence shape"
+  "cl-dce12911bae1": {
+   "first_seen": "reworded from cl-97843e025e44: DEPLOYMENT.md's geography-boundary sentence now names us.anthropic.claude-opus-5 instead of claude-opus-4-7, which is the same obligation about the same sentence shape"
   },
   "cl-97adc1d3af72": {
    "first_seen": "seeded from contracts/claims/anchored.json at the point the ratchet was introduced (CONTRACT-claim-coverage item 3)"
@@ -1664,13 +1664,8 @@
  "retired": {
   "cl-97843e025e44": {
    "disposition": "reworded-to",
-   "target": "cl-d0af60828c7e",
-   "why": "docs/DEPLOYMENT.md's default-model example moved from us.anthropic.claude-opus-4-7 to us.anthropic.claude-opus-5 (PR #384) and then to us.anthropic.claude-opus-5-6 (Claude Opus 5.6 becoming the new default), which changed this sentence's text twice; the geography-boundary obligation it states is unchanged. Points directly at the current live claim rather than through cl-dce12911bae1, which is itself retired."
-  },
-  "cl-dce12911bae1": {
-   "disposition": "reworded-to",
-   "target": "cl-d0af60828c7e",
-   "why": "docs/DEPLOYMENT.md's default-model example moved from us.anthropic.claude-opus-5 to us.anthropic.claude-opus-5-6 (Claude Opus 5.6 becoming the new default), which changed this sentence's text; the geography-boundary obligation it states is unchanged"
+   "target": "cl-dce12911bae1",
+   "why": "docs/DEPLOYMENT.md's default-model example moved from us.anthropic.claude-opus-4-7 to us.anthropic.claude-opus-5 (the stale-default-model refresh), which changed this sentence's text; the geography-boundary obligation it states is unchanged"
   },
   "cl-3d06766a3720": {
    "disposition": "reworded-to",

@@ -51,7 +51,12 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   cache settles a bundled entry and an already-activated row that share a name by
   alias, in the bundled entry's favour, and excludes the other as a variant — never
   serving the same model twice, never touching `PricingConfig`, and never
-  deactivating anything.
+  deactivating anything. `access` on each new entry matches its production row
+  rather than defaulting to `general`: Opus 5.6, Sonnet 5.6, Fable 5.1, Fable 5.2,
+  GPT-6 Sol, GPT-6 Astra and GPT-6.1 Terra are all `entitlement_required`, so
+  `models.py::DEFAULT_MODEL` stays on its current general-access model — a caller
+  with no entitlement grant must still get a working response from the bare
+  default, on every deployment, not a 403.
 
 - **`POST /api/mvp/me/api-keys/derive`: a key can mint a narrower CHILD of itself.**
   The one deliberate exception to every other mint path refusing an
@@ -142,17 +147,6 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   requires `DEFAULT_BEDROCK_MODEL` to be set explicitly whenever
   `STRATOCLAVE_INFERENCE_REGIONS` is set, so this literal fallback was never reachable
   on an `iac`-deployed bounded stack.
-
-- The default Bedrock model moves again, from `us.anthropic.claude-opus-5` to
-  `us.anthropic.claude-opus-5-6`, in the same four places as the previous entry
-  (`models.py::DEFAULT_MODEL`, `well_known.py::_DEFAULT_CLI_MODEL_FALLBACK`,
-  `cli/src/mvp/config.rs`, `iac/lib/region-config.ts::DEFAULT_BEDROCK_MODEL_FALLBACK`),
-  which still all derive from the one literal each file names. Same reachability
-  caveat as before, on the same combination: a `jp.`-bounded self-hosted deployment
-  talked to by a CLI that has never run `setup` against it. There is no `jp.`
-  registry entry for Opus 5.6 either, so that combination still needs
-  `stratoclave setup` run once, or `STRATOCLAVE_DEFAULT_MODEL` set to a
-  `jp.`-registered id, before the CLI's bare default will resolve against it.
 
 - `STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED` is on by default outside a local environment,
   and the CDK app writes `true` unless `-c stsScopeProbeRequired=false` is given. After

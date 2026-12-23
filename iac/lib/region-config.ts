@@ -32,7 +32,7 @@ export const WAF_REGION = 'us-east-1'; // AWS hard requirement: CLOUDFRONT-scope
 // every message that talks about it interpolates this constant rather than
 // repeating the literal, which would drift silently if this value ever
 // changes.
-export const DEFAULT_BEDROCK_MODEL_FALLBACK = 'us.anthropic.claude-opus-5-6';
+export const DEFAULT_BEDROCK_MODEL_FALLBACK = 'us.anthropic.claude-opus-5';
 
 // Default cross-region failover targets when STRATOCLAVE_FAILOVER_REGIONS is
 // unset. Mirrors mvp/routing/chains.py::_DEFAULT_FAILOVER_REGIONS — if you

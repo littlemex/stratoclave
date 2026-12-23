@@ -45,7 +45,7 @@ logger = get_logger(__name__)
 # the same model the CLI was told to advertise.
 DEFAULT_MODEL = os.getenv(
     "DEFAULT_BEDROCK_MODEL",
-    "us.anthropic.claude-opus-5-6",
+    "us.anthropic.claude-opus-5",
 )
 
 

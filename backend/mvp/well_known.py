@@ -20,7 +20,7 @@ Schema (`schema_version = "1"`):
         "region":       "us-east-1"
       },
       "cli": {
-        "default_model": "us.anthropic.claude-opus-5-6",
+        "default_model": "us.anthropic.claude-opus-5",
         "callback_port": 18080,
         "sso": {"scope_probe": true, "scope_probe_required": false, "scope_probe_region": "us-east-1"},
         "codex": {                              // only when STRATOCLAVE_CODEX_ENABLED=true
@@ -63,7 +63,7 @@ _DEFAULT_CALLBACK_PORT = 18080
 # -- the fallback an `iac` deploy injects as DEFAULT_BEDROCK_MODEL when the
 # operator sets none, so a bare `docker-compose` run that never goes through
 # `iac` still advertises the same model a fresh `iac` deploy would.
-_DEFAULT_CLI_MODEL_FALLBACK = "us.anthropic.claude-opus-5-6"
+_DEFAULT_CLI_MODEL_FALLBACK = "us.anthropic.claude-opus-5"
 
 # Default Codex model surfaced to the CLI when DEFAULT_CODEX_MODEL is unset.
 # Moved off `openai.gpt-5.4` when the OpenAI routes moved to the `bedrock-runtime`
