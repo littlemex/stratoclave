@@ -8,6 +8,7 @@ region serves it.
 """
 from __future__ import annotations
 
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
@@ -127,6 +128,33 @@ def test_an_activated_duplicate_of_a_bundled_model_is_not_a_conflict():
     assert kept[0] is bundled  # the FIRST declared copy wins, by identity not equality
     assert [x.kind for x in excluded] == [ib.VARIANT]
     assert not any(x.kind == ib.ALIAS_CONFLICT for x in excluded)
+
+
+def test_a_general_bundled_entry_shadows_an_entitlement_required_activated_row():
+    """The exact shape the Opus 5.6 default-model change (2026-12-24) relies on:
+    a model onboarded through discovery/promotion/activation always has
+    `access="entitlement_required"` in its stored row (`mvp/discovery/promotion.py`
+    never writes it any other way), but a LATER release that also ships the same
+    model statically, as `general`, must not leave the gated row able to win the
+    dedup. `bundled` is declared first (as `_REGISTRY + activated` always orders
+    them in `mvp.models._ComposedRegistry._refresh_locked`), so it is the one
+    `compose()` keeps; the access level a caller actually gets is whichever entry
+    survives, not whichever entry claims the id in the activated-rows table."""
+    bundled = _entry("us.anthropic.claude-opus-5-6", "us-east-1", US_REACH, scope="us",
+                     aliases=["claude-opus-5-6"], family="claude-opus-5-6")
+    assert bundled.access == "general"  # ModelEntry's own default; not set explicitly above
+    activated = dataclasses.replace(bundled, access="entitlement_required")
+    kept, excluded = ib.compose([bundled, activated], boundary=None, primary="us-east-1")
+    assert kept[0] is bundled
+    assert kept[0].access == "general"
+    assert [x.kind for x in excluded] == [ib.VARIANT]
+    # Resolution by alias and by Bedrock id both land on the general copy -- the
+    # two index maps `mvp.models._ComposedRegistry._refresh_locked` builds from
+    # `kept` (`alias_map`, `bedrock_id_map`) are both derived from this same list.
+    by_alias = {a: e for e in kept for a in e.aliases}
+    by_id = {e.bedrock_model_id: e for e in kept}
+    assert by_alias["claude-opus-5-6"].access == "general"
+    assert by_id["us.anthropic.claude-opus-5-6"].access == "general"
 
 
 def test_an_out_of_boundary_duplicate_never_evicts_the_in_boundary_copy():

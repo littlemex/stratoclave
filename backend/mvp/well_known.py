@@ -42,7 +42,7 @@ from pydantic import BaseModel
 from core.forwarded_port import is_privatelink_leg
 from core.logging import get_logger
 
-from .models import DEFAULT_MODEL_FALLBACK as _DEFAULT_CLI_MODEL_FALLBACK
+from .models import DEFAULT_MODEL_FALLBACK
 
 
 logger = get_logger(__name__)
@@ -66,6 +66,7 @@ _DEFAULT_CALLBACK_PORT = 18080
 # -- the fallback an `iac` deploy injects as DEFAULT_BEDROCK_MODEL when the
 # operator sets none, so a bare `docker-compose` run that never goes through
 # `iac` still advertises the same model a fresh `iac` deploy would.
+_DEFAULT_CLI_MODEL_FALLBACK = DEFAULT_MODEL_FALLBACK
 
 # Default Codex model surfaced to the CLI when DEFAULT_CODEX_MODEL is unset.
 # Moved off `openai.gpt-5.4` when the OpenAI routes moved to the `bedrock-runtime`

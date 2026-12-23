@@ -182,10 +182,29 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   consistent with every other unconfirmed model's own behaviour, not a
   regression of a bound that used to exist.
 
-- **Claude Opus 5.6 is now `general` access, and is the default Bedrock model**
-  everywhere a deployment or CLI resolves one without being told otherwise,
-  moving off Claude Opus 5 the same way Opus 5 moved off Opus 4.7, above. The
-  four call sites agree again: the Anthropic Messages route's own fallback
+- **Claude Opus 5.6 is now `general` access** in `defaults/models.json` --
+  every tenant can reach it with no entitlement grant, as of any deployment
+  that ships this release, REGARDLESS of whether that deployment sets
+  `DEFAULT_BEDROCK_MODEL`. This is a repo decision, not a mirror of the
+  production ACTIVE row the discovery/promotion/activation ops path put this
+  model under (#386): that row is, and stays, `entitlement_required` --
+  `mvp/discovery/promotion.py` never writes it as anything else. The bundled
+  `general` entry shares its `bedrock_model_id`, so `mvp.inference_boundary
+  .compose()`'s VARIANT rule keeps the bundled entry and excludes the ACTIVE
+  row as a benign duplicate; every caller resolving this model, by alias or
+  by Bedrock id, gets the `general` entry. An existing entitlement grant for
+  `claude-opus-5-6`/`us` (if any tenant held one) still works, but granting a
+  NEW one now fails (`admin_entitlements.validate_grant_target` refuses a
+  grant whose resolved entry is already `general` as meaningless). Opus 5.6
+  also drops `thinking.type="disabled"` support relative to Opus 5 (only
+  `adaptive` is accepted, confirmed live against Bedrock) -- a caller that
+  was relying on the OLD default and explicitly sending `disabled` now gets a
+  clean `400` (#387's pre-Bedrock check) instead of a successful response.
+
+- **Claude Opus 5.6 is also the default Bedrock model** everywhere a
+  deployment or CLI resolves one with no explicit override, moving off Claude
+  Opus 5 the same way Opus 5 moved off Opus 4.7, above. The fallback call
+  sites agree again: the Anthropic Messages route's own fallback
   (`models.py::DEFAULT_MODEL`, via the new `models.py::DEFAULT_MODEL_FALLBACK`),
   the `.well-known/stratoclave-config` fallback the CLI advertises
   (`well_known.py::_DEFAULT_CLI_MODEL_FALLBACK`, now importing that same
@@ -194,13 +213,14 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   `cli/src/client.rs::DEFAULT_MODEL`), and the fallback `iac` injects
   (`iac/lib/region-config.ts::DEFAULT_BEDROCK_MODEL_FALLBACK`). Opus 5 itself
   is untouched — still a shipped, `general`-access registry entry, just no
-  longer the fallback. This changes behaviour only for a deployment that never
-  sets `DEFAULT_BEDROCK_MODEL` and for a CLI that has never run
-  `stratoclave setup` against the deployment it is talking to; set
-  `DEFAULT_BEDROCK_MODEL` (backend/iac) or `STRATOCLAVE_DEFAULT_MODEL` (CLI) to
-  keep the previous default. As with the Opus 5 move, there is no `jp.` entry
-  for Opus 5.6 either, so the same `jp.`-bounded-deployment caveat applies
-  unchanged.
+  longer the fallback. UNLIKE the access change above, this part changes
+  behaviour only for a deployment that never sets `DEFAULT_BEDROCK_MODEL` and
+  for a CLI that has never run `stratoclave setup` against the deployment it
+  is talking to; set `DEFAULT_BEDROCK_MODEL` (backend/iac) or
+  `STRATOCLAVE_DEFAULT_MODEL` (CLI) to keep the previous default model (the
+  access change above applies regardless). As with the Opus 5 move, there is
+  no `jp.` entry for Opus 5.6 either, so the same `jp.`-bounded-deployment
+  caveat applies unchanged.
 
 ### Fixed
 
