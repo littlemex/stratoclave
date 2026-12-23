@@ -56,12 +56,13 @@ router = APIRouter(prefix="/.well-known", tags=["well-known"])
 _DEFAULT_CALLBACK_PORT = 18080
 
 # Default model surfaced to the CLI when DEFAULT_BEDROCK_MODEL is unset.
-# Decoupled from the backend-internal DEFAULT_BEDROCK_MODEL_ID so the CLI
-# can advertise a different "latest Opus" than the route fallback. Kept in
-# sync with iac/lib/region-config.ts::DEFAULT_BEDROCK_MODEL_FALLBACK -- the
-# fallback an `iac` deploy injects as DEFAULT_BEDROCK_MODEL when the operator
-# sets none, so a bare `docker-compose` run that never goes through `iac`
-# still advertises the same model a fresh `iac` deploy would.
+# Same env var, and kept at the same literal value, as models.py::DEFAULT_MODEL
+# (the Anthropic Messages route's own fallback), so the CLI never advertises a
+# model that a request without an explicit override would not actually resolve
+# to. Also kept in sync with iac/lib/region-config.ts::DEFAULT_BEDROCK_MODEL_FALLBACK
+# -- the fallback an `iac` deploy injects as DEFAULT_BEDROCK_MODEL when the
+# operator sets none, so a bare `docker-compose` run that never goes through
+# `iac` still advertises the same model a fresh `iac` deploy would.
 _DEFAULT_CLI_MODEL_FALLBACK = "us.anthropic.claude-opus-5"
 
 # Default Codex model surfaced to the CLI when DEFAULT_CODEX_MODEL is unset.

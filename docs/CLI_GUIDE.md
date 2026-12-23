@@ -464,8 +464,8 @@ stratoclave codex
 # One-shot prompt
 stratoclave codex -- exec --skip-git-repo-check "Reply: PONG"
 
-# Use GPT-5.6 Sol instead of the default
-stratoclave codex --model openai.gpt-5.6-sol -- "Plan a refactor"
+# Use GPT-6.2 Sol instead of the default
+stratoclave codex --model openai.gpt-6.2-sol -- "Plan a refactor"
 ```
 
 ### Supported model IDs

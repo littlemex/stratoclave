@@ -123,9 +123,9 @@ enum Commands {
     },
     /// Launch OpenAI codex via Stratoclave proxy
     Codex {
-        /// Override model ID. Omit to use the deployment's advertised
-        /// default (`stratoclave.default_codex_model`, from
-        /// `GET /.well-known/stratoclave-config`).
+        /// Override model ID (e.g. openai.gpt-6.2-sol). Omit to use your
+        /// configured default, or the one the deployment advertised at
+        /// `stratoclave setup`.
         #[arg(long)]
         model: Option<String>,
         /// Attribution group id (x-sc-group-id header), [A-Za-z0-9._:-]{1,64}.

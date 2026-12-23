@@ -103,16 +103,28 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Changed
 
-- The CLI's advertised default model moves from `us.anthropic.claude-opus-4-7` to
-  `us.anthropic.claude-opus-5`: the `.well-known/stratoclave-config` fallback
-  (`well_known.py::_DEFAULT_CLI_MODEL_FALLBACK`), the Anthropic Messages route's own
-  fallback (`models.py::DEFAULT_MODEL`), and the CLI's own last-resort default
-  (`cli/src/mvp/config.rs`) all now agree with the fallback `iac` has used since Opus 5
-  was onboarded (`iac/lib/region-config.ts::DEFAULT_BEDROCK_MODEL_FALLBACK`). Only a
-  deployment that never sets `DEFAULT_BEDROCK_MODEL` and a CLI that never ran
-  `stratoclave setup` are affected; either one moves the applicable fallback. Set
-  `DEFAULT_BEDROCK_MODEL` (backend/iac) or `STRATOCLAVE_DEFAULT_MODEL` (CLI) to keep the
-  previous default.
+- The default Bedrock model moves from `us.anthropic.claude-opus-4-7` to
+  `us.anthropic.claude-opus-5` everywhere a deployment or CLI resolves one without
+  being told otherwise: the Anthropic Messages route's own fallback
+  (`models.py::DEFAULT_MODEL`), the `.well-known/stratoclave-config` fallback the CLI
+  advertises (`well_known.py::_DEFAULT_CLI_MODEL_FALLBACK`), and the CLI's own
+  last-resort default (`cli/src/mvp/config.rs`) all now agree with the fallback `iac`
+  has used since Opus 5 was onboarded (`iac/lib/region-config.ts::DEFAULT_BEDROCK_MODEL_FALLBACK`).
+  This changes behaviour only for a deployment that never sets `DEFAULT_BEDROCK_MODEL`
+  and for a CLI that has never run `stratoclave setup` against the deployment it is
+  talking to; set `DEFAULT_BEDROCK_MODEL` (backend/iac) or `STRATOCLAVE_DEFAULT_MODEL`
+  (CLI) to keep the previous default. One combination breaks rather than just changes:
+  a `jp.`-bounded self-hosted deployment (`STRATOCLAVE_INFERENCE_REGIONS` set to a
+  Japan region) talked to by a CLI that has never run `setup` against it.
+  `claude-opus-4-7` is registered under both a `us.` and a `jp.` entry, so the old
+  literal resolved either way; there is no `jp.` registry entry for Opus 5, so the new
+  literal only resolves under the `us.` jurisdiction, and a `jp.`-bounded deployment
+  will reject it. Run `stratoclave setup` against the deployment, or set
+  `STRATOCLAVE_DEFAULT_MODEL` to a `jp.`-registered id, before relying on the CLI's
+  default against a `jp.`-bounded deployment. `iac` itself is unaffected: it already
+  requires `DEFAULT_BEDROCK_MODEL` to be set explicitly whenever
+  `STRATOCLAVE_INFERENCE_REGIONS` is set, so this literal fallback was never reachable
+  on an `iac`-deployed bounded stack.
 
 - `STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED` is on by default outside a local environment,
   and the CDK app writes `true` unless `-c stsScopeProbeRequired=false` is given. After
