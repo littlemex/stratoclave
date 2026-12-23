@@ -35,6 +35,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 SCRIPT_DIRS=(iac/scripts cli/scripts)
+for d in "${SCRIPT_DIRS[@]}"; do
+  [ -d "$d" ] || { echo "[ERROR] $d does not exist -- cannot scan it" >&2; exit 1; }
+done
 
 # This script's own module docstring above mentions the banned call by
 # name, and test-*.sh fixtures necessarily write it out too -- the same
@@ -57,7 +60,15 @@ is_comment_line() {
   esac
 }
 
-PATTERN='cognito-idp[[:space:]]+update-user-pool-client'
+# The subcommand name alone, not "cognito-idp update-user-pool-client" as
+# one phrase: the two can be split across lines with a backslash
+# continuation (`aws cognito-idp \` then `update-user-pool-client \` on
+# the next line), a shape a same-line match would miss entirely. The
+# subcommand name is kebab-case and distinctive enough on its own --
+# IAM's action name for the same API is PascalCase with no hyphens
+# ("UpdateUserPoolClient"), so this never collides with an IAM policy
+# statement.
+PATTERN='update-user-pool-client'
 FAILED=0
 scanned=0
 

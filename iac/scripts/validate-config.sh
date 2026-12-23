@@ -396,7 +396,7 @@ if [ -f "$OUTPUTS_JSON" ]; then
     fi
   else
     warn "CloudFrontDomainName not found in outputs.json ($FRONTEND_STACK_NAME section missing)"
-    warn "This is expected on first deploy (chicken-egg problem)."
+    warn "This is expected before the first successful 'cdk deploy --outputs-file outputs.json' finishes -- it is not an unresolved circular dependency (#383): CognitoStack reads the CloudFront domain via a cross-stack reference, resolved automatically in dependency order."
     warn "Run 'scripts/deploy-all.sh' for initial deployment (#383)."
   fi
 fi
