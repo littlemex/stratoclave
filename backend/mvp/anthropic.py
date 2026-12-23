@@ -1244,7 +1244,7 @@ def messages(
             _entry = None
         if _entry is not None:
             _bad_type = _rejected_thinking_type(_entry.thinking_types, _thinking)
-            if False and _bad_type is not None:  # THROWAWAY-REVERT-387: prove CI catches this
+            if _bad_type is not None:
                 raise HTTPException(
                     status_code=400,
                     detail={
