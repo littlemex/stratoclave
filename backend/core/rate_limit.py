@@ -299,7 +299,7 @@ def check_derive_rate_limit(user_id: str) -> None:
     _check("api_key_derive", f"owner:{user_id}", limit, window)
 
 
-# Issue #139 (devbox): one caller re-deriving a fresh child to REPLACE an
+# littlemex/devbox Issue #139: one caller re-deriving a fresh child to REPLACE an
 # existing, already-narrow ephemeral child it already holds (e.g. a job
 # runner rotating a long-running job's own key before it expires) is a
 # different threat shape from `check_derive_rate_limit` above -- it mints
@@ -314,7 +314,7 @@ def check_derive_rate_limit(user_id: str) -> None:
 # `API_KEY_REPLACE_RATE_LIMIT` bounds one chain's own replace volume (a
 # runaway reconcile loop replacing the SAME job's key over and over).
 # `API_KEY_REPLACE_OWNER_RATE_LIMIT` is a SEPARATE, coarser backstop on the
-# owner as a whole (Issue #139 review, blocker: without this, a
+# owner as a whole (littlemex/devbox Issue #139 review, blocker: without this, a
 # compromised owner key could mint an unbounded
 # NUMBER of chains over time, each individually narrow, and keep every one
 # of them alive indefinitely at its own per-chain rate -- there was nothing

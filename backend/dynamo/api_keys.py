@@ -867,7 +867,7 @@ class ApiKeysRepository:
     ) -> Optional[tuple[dict[str, Any], str]]:
         """#351: mint a CHILD key narrower than `parent_key_hash`'s own key.
 
-        `replacement_chain_id` (Issue #139): an opaque, server-set identifier a replace-shaped
+        `replacement_chain_id` (littlemex/devbox Issue #139): an opaque, server-set identifier a replace-shaped
         `/derive` call (one naming `replaces_key_id`) threads through from the key it is
         replacing (`mvp/me_api_keys.py::derive_my_api_key` computes it as `target.get(
         "replacement_chain_id") or target["key_hash"]` -- the FIRST replacement of a brand-new

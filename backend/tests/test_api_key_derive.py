@@ -606,36 +606,6 @@ def _derive_client(monkeypatch, item, plain, scopes):
     return TestClient(app)
 
 
-def _derive_client_as(monkeypatch, item, plain, scopes, user_id):
-    """Same as `_derive_client`, but with the caller's OWNER (`user_id`)
-    parametrized -- Issue #139's replace-path tests need two distinct
-    owners to prove `find_by_user_and_key_id`'s own owner scoping still
-    holds for the new `replaces_key_id` lookup."""
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from mvp import authz
-    from mvp.deps import AuthenticatedUser, get_current_user
-    from mvp.me_api_keys import router
-
-    monkeypatch.setattr(
-        authz, "user_has_permission", lambda user, scope: scope in scopes
-    )
-    app = FastAPI()
-    app.include_router(router)
-    app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
-        user_id=user_id,
-        email=f"{user_id}@example.com",
-        org_id="default-org",
-        roles=["team_lead"],
-        raw_claims={},
-        auth_kind="api_key",
-        api_key_hash=item["key_hash"],
-        key_scopes=list(scopes),
-    )
-    return TestClient(app)
-
-
 def _jwt_client(monkeypatch, scopes):
     """Same shape as `_derive_client`, but the override reports a JWT
     (Cognito) caller instead -- #351's own stated refusal: "there is no
@@ -988,7 +958,7 @@ class TestDeriveRoute:
 
 
 class TestDeriveReplace:
-    """`POST /api/mvp/me/api-keys/derive` with `replaces_key_id` (Issue #139):
+    """`POST /api/mvp/me/api-keys/derive` with `replaces_key_id` (littlemex/devbox Issue #139):
     re-deriving a fresh child to stand in for an existing, already-narrow
     ephemeral child, billed to a per-chain rate limit instead of the
     owner-wide mint budget."""
@@ -1149,6 +1119,62 @@ class TestDeriveReplace:
         assert resp.status_code == 201
         body = resp.json()
         assert body["key_id"] != child["key_id"]
+
+    def test_replace_cannot_widen_derivations_remaining_beyond_the_target(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        # The parent alone permits depth 1 (strictly less than its own 2).
+        # A leaf target (depth 0) must still cap the replacement at 0 --
+        # the parent-side check above this one is not a substitute.
+        parent, parent_plain = self._mint_parent(
+            api_keys_repo, users_repo, derivations_remaining=2,
+        )
+        child, _ = api_keys_repo.derive(
+            parent_key_hash=parent["key_hash"], scopes=["messages:send"],
+            expires_at=_iso(datetime.now(timezone.utc) + timedelta(minutes=30)),
+            derivations_remaining=0, ephemeral=True,
+        )
+        client = _derive_client(monkeypatch, parent, parent_plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 1, "expires_in_minutes": 5, "ephemeral": True,
+                "scopes": ["messages:send"], "replaces_key_id": child["key_id"],
+            },
+        )
+        assert resp.status_code == 422
+
+    def test_replace_after_the_parent_itself_rotated_gets_404_not_a_silent_widen(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        # The job-controller's own parent key rotating never self-heals by
+        # retrying the SAME replace call: the child it names was derived
+        # from the OLD parent hash, so the NEW parent fails the
+        # direct-child check exactly like a sibling or a foreign owner
+        # would. The caller must fall back to an ordinary derive instead.
+        old_parent, _ = self._mint_parent(api_keys_repo, users_repo)
+        child, _ = api_keys_repo.derive(
+            parent_key_hash=old_parent["key_hash"], scopes=["messages:send"],
+            expires_at=_iso(datetime.now(timezone.utc) + timedelta(minutes=30)),
+            derivations_remaining=0, ephemeral=True,
+        )
+        new_parent, new_parent_plain = self._mint_parent(api_keys_repo, users_repo)
+        client = _derive_client(monkeypatch, new_parent, new_parent_plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 0, "expires_in_minutes": 5,
+                "ephemeral": True, "replaces_key_id": child["key_id"],
+            },
+        )
+        assert resp.status_code == 404
+        # The documented fallback: the same caller, naming no
+        # `replaces_key_id`, still mints normally under the new parent.
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={"derivations_remaining": 0, "expires_in_minutes": 5, "ephemeral": True},
+        )
+        assert resp.status_code == 201
 
     def test_replace_does_not_revoke_the_superseded_key(
         self, api_keys_repo, users_repo, monkeypatch

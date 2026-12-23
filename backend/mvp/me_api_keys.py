@@ -291,7 +291,7 @@ class DeriveApiKeyRequest(BaseModel):
     # short-lived child key, minted in volume without exhausting the
     # parent user's active-key cap.
     ephemeral: bool = Field(default=False)
-    # Issue #139 (devbox): the masked `key_id` of an EXISTING, direct,
+    # littlemex/devbox Issue #139: the masked `key_id` of an EXISTING, direct,
     # ephemeral child of the CALLING key that this new derivation stands in
     # for -- e.g. a long-running job's own key, about to expire, being
     # replaced before it does. Optional and omitted by every caller that is
@@ -827,7 +827,7 @@ def derive_my_api_key(
     children concurrently, so the bound that matters is per-owner mint
     volume, not any one lineage's own churn.
 
-    Issue #139: a caller supplying `replaces_key_id` -- naming an existing,
+    littlemex/devbox Issue #139: a caller supplying `replaces_key_id` -- naming an existing,
     direct, ephemeral child of its own key that it wants a fresh
     replacement for, e.g. a long-running job's own key about to expire --
     is billed to a DIFFERENT pair of limits instead: a per-chain budget
@@ -836,7 +836,7 @@ def derive_my_api_key(
     coarser per-owner backstop (`check_key_replace_owner_rate_limit`, run
     before the lookup so even a bogus `replaces_key_id` is bounded). This
     exists because the owner-wide mint budget does not scale with how many
-    jobs one owner is concurrently running (Issue #139). The replacement
+    jobs one owner is concurrently running (littlemex/devbox Issue #139). The replacement
     must still be no wider than EITHER the parent (every check above,
     unchanged) OR the key it replaces (new, additional checks just below
     this docstring) -- it never revokes the key it replaces; that stays
@@ -861,7 +861,7 @@ def derive_my_api_key(
             "Cognito session",
         )
 
-    # #351 / Issue #139: a REPLACE-shaped call (one naming `replaces_key_id`)
+    # #351 / littlemex/devbox Issue #139: a REPLACE-shaped call (one naming `replaces_key_id`)
     # is billed to the owner-wide REPLACE backstop, not the ordinary mint
     # budget -- see `check_key_replace_owner_rate_limit`'s own docstring.
     # This runs BEFORE the lookup below (and
@@ -885,7 +885,7 @@ def derive_my_api_key(
         # that got me here is no longer good" case in this module uses.
         raise HTTPException(status_code=401, detail="Invalid API key")
 
-    # Issue #139: resolve and validate the key being REPLACED, if any, as
+    # littlemex/devbox Issue #139: resolve and validate the key being REPLACED, if any, as
     # early as possible (right after the owner-wide backstop above, before
     # any of the normal parent-side validation below spends more work on a
     # request that is about to 404 anyway). `replacement_chain_id` stays
@@ -919,7 +919,7 @@ def derive_my_api_key(
         replacement_chain_id = str(
             replacement_target.get("replacement_chain_id") or replacement_target["key_hash"]
         )
-        # Bucketed by the CHAIN (Issue #139), not the owner -- see
+        # Bucketed by the CHAIN (littlemex/devbox Issue #139), not the owner -- see
         # `check_key_replace_rate_limit`'s own docstring. Run before the
         # rest of this handler's normal parent-side validation, same
         # "stop a flooding caller as cheaply as possible" ordering as the
@@ -1017,7 +1017,7 @@ def derive_my_api_key(
         )
 
     if replacement_target is not None:
-        # Issue #139, Opus 5.6 review round 1 (blocker): the checks above
+        # littlemex/devbox Issue #139, Opus 5.6 review round 1 (blocker): the checks above
         # narrow against the PARENT only -- the same checks every ordinary
         # derive already passes. A replace-shaped call must ALSO be no
         # wider than the key it claims to be standing in for; otherwise a
@@ -1109,8 +1109,8 @@ def derive_my_api_key(
             "parent_key_id": parent.get("key_id"),
             "derivations_remaining": body.derivations_remaining,
             "derived": True,
-            # Issue #139: present only on a replace-shaped call -- the
-            # masked key_id this new child stands in for, so an audit
+            # littlemex/devbox Issue #139: None except on a replace-shaped call, where it is
+            # the masked key_id this new child stands in for, so an audit
             # trail can follow one job's key across however many times it
             # was replaced without ever logging a raw key_hash.
             "replaced_key_id": (
