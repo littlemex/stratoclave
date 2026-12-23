@@ -31,13 +31,33 @@ if ! [[ "$WORKERS" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 
-echo "[INFO] Starting uvicorn server (workers=${WORKERS})..."
+# #380 review follow-up: uvicorn never set its own keep-alive timeout before
+# this, so it ran at uvicorn's default (5s) -- well under the ALB's idle
+# timeout (`iac/lib/_common.ts`'s `ALB_IDLE_TIMEOUT_SECONDS`, 60s before
+# #380, 150s after). AWS's own guidance is that a target's keep-alive
+# timeout stay GREATER than the load balancer's idle timeout, or the target
+# can close a pooled connection around the same moment the ALB decides to
+# reuse it, which surfaces as an intermittent 502 on an otherwise healthy
+# backend
+# (https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html#connection-idle-timeout).
+# A real ECS deployment always sets `GATEWAY_UVICORN_KEEPALIVE_TIMEOUT_SECONDS`
+# from `bin/iac.ts` (derived from the same `ALB_IDLE_TIMEOUT_SECONDS`, so the
+# two cannot drift apart); the literal fallback below only matters for a
+# local run or `docker-compose.yml`, where there is no ALB at all -- chosen
+# above AWS's own ALB default (60s) as a safe floor for that case.
+KEEPALIVE="${GATEWAY_UVICORN_KEEPALIVE_TIMEOUT_SECONDS:-75}"
+if ! [[ "$KEEPALIVE" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[FAIL] GATEWAY_UVICORN_KEEPALIVE_TIMEOUT_SECONDS must be a positive integer (got '${KEEPALIVE}')" >&2
+  exit 1
+fi
+
+echo "[INFO] Starting uvicorn server (workers=${WORKERS}, keep-alive=${KEEPALIVE}s)..."
 if [[ "$WORKERS" == "1" ]]; then
   # Single process: exec so uvicorn is PID 1 and receives SIGTERM directly, which
   # is what runs the lifespan shutdown that closes the pooled clients.
-  exec uvicorn main:app --host 0.0.0.0 --port 8000
+  exec uvicorn main:app --host 0.0.0.0 --port 8000 --timeout-keep-alive "$KEEPALIVE"
 fi
 
 # Multi-process: uvicorn's supervisor is PID 1 and forwards signals to its
 # children, so each worker still runs its own lifespan shutdown.
-exec uvicorn main:app --host 0.0.0.0 --port 8000 --workers "$WORKERS"
+exec uvicorn main:app --host 0.0.0.0 --port 8000 --workers "$WORKERS" --timeout-keep-alive "$KEEPALIVE"

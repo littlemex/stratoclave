@@ -15,6 +15,7 @@ import {
   putStringParameter,
   BOTH_MODE_CLOUDFRONT_LISTENER_PORT,
   BOTH_MODE_CLOUDFRONT_TRUSTED_HOPS,
+  ALB_IDLE_TIMEOUT_SECONDS,
 } from '../lib/_common';
 import { resolveRegionConfig } from '../lib/region-config';
 import {
@@ -694,6 +695,22 @@ const backendUvicornWorkers = positiveIntFromEnv(
   'GATEWAY_UVICORN_WORKERS',
   workersForCpuUnits(backendTaskCpu),
 );
+// #380 review follow-up: AWS's own ALB guidance is that a target's keep-alive
+// timeout be GREATER than the load balancer's idle timeout
+// (https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html#connection-idle-timeout)
+// -- otherwise uvicorn can close a pooled connection around the same moment
+// the ALB decides to reuse it, which reads as an intermittent 502 on an
+// otherwise healthy backend. uvicorn's own default keep-alive is 5s; this
+// task never set `--timeout-keep-alive` at all, so it was already running
+// below that guidance against the OLD 60s `ALB_IDLE_TIMEOUT_SECONDS` before
+// this change raised the ALB side to 150s and widened the same gap. Derived
+// from `ALB_IDLE_TIMEOUT_SECONDS` (`iac/lib/_common.ts`) with a flat 5s
+// margin, the same shape `GATEWAY_UVICORN_WORKERS` above already uses to let
+// an operator override a computed default.
+const backendUvicornKeepaliveTimeoutSeconds = positiveIntFromEnv(
+  'GATEWAY_UVICORN_KEEPALIVE_TIMEOUT_SECONDS',
+  ALB_IDLE_TIMEOUT_SECONDS + 5,
+);
 if (backendOpenAiConnections < backendSyncRouteThreads) {
   cdk.Annotations.of(app).addWarning(
     `OPENAI_TRANSPORT_MAX_CONNECTIONS (${backendOpenAiConnections}) is below ` +
@@ -862,6 +879,9 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     // what they exist to escape is one GIL per process rather than a shortage of
     // threads. Defaults to one CPU unit worth of vCPU per worker.
     GATEWAY_UVICORN_WORKERS: String(backendUvicornWorkers),
+    // #380: see backendUvicornKeepaliveTimeoutSeconds's own comment above --
+    // keeps uvicorn's keep-alive timeout above the ALB's idle timeout.
+    GATEWAY_UVICORN_KEEPALIVE_TIMEOUT_SECONDS: String(backendUvicornKeepaliveTimeoutSeconds),
 
     // Cognito
     COGNITO_USER_POOL_ID: cognitoStack.userPoolId,

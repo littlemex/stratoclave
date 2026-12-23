@@ -601,9 +601,14 @@ export class AlbStack extends cdk.Stack {
       // Production defaults to deletion-protected so a stray `cdk destroy`
       // can't wipe the load balancer out from under a live tenant.
       deletionProtection: opts.deletionProtection,
-      // AWS's own default is 60s; made explicit so this value cannot
-      // silently differ between the public and internal ALB, or drift if
-      // AWS ever changes its own default. See `_common.ts`'s doc.
+      // AWS's own default is 60s. #380: that default sat BELOW the
+      // gateway's own #375 first-event budget, so the ALB could idle-time-out
+      // a legitimate in-flight request before the gateway's own guard ever
+      // got to decide anything. Made explicit and carries a margin over
+      // that budget instead — see `_common.ts`'s `ALB_IDLE_TIMEOUT_SECONDS`
+      // / `GATEWAY_FIRST_EVENT_BUDGET_SECONDS` doc — so this value also
+      // cannot silently differ between the public and internal ALB, or
+      // drift back below the budget if AWS ever changes its own default.
       idleTimeout: cdk.Duration.seconds(ALB_IDLE_TIMEOUT_SECONDS),
     });
 

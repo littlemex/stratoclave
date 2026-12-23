@@ -2,6 +2,7 @@ import * as cdk from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import { Template, Match } from 'aws-cdk-lib/assertions';
 import { AlbStack } from '../lib/alb-stack';
+import { ALB_IDLE_TIMEOUT_SECONDS } from '../lib/_common';
 
 /**
  * `lib/alb-stack.ts`'s `buildAlb` is the ONE place every ALB this stack
@@ -71,8 +72,8 @@ describe('AlbStack: cloudfrontOrigin modes share one builder', () => {
     };
     const internetFacing = attrsOf('internet-facing');
     const internal = attrsOf('internal');
-    expect(internetFacing['idle_timeout.timeout_seconds']).toBe('60');
-    expect(internal['idle_timeout.timeout_seconds']).toBe('60');
+    expect(internetFacing['idle_timeout.timeout_seconds']).toBe(String(ALB_IDLE_TIMEOUT_SECONDS));
+    expect(internal['idle_timeout.timeout_seconds']).toBe(String(ALB_IDLE_TIMEOUT_SECONDS));
     expect(internetFacing['routing.http.drop_invalid_header_fields.enabled']).toBe('true');
     expect(internal['routing.http.drop_invalid_header_fields.enabled']).toBe('true');
     expect(internetFacing['routing.http.desync_mitigation_mode']).toBe('defensive');

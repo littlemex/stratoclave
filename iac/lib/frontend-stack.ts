@@ -303,10 +303,11 @@ export class FrontendStack extends cdk.Stack {
               httpPort: 80,
               originProtocolPolicy: 'http-only',
               originSslProtocols: ['TLSv1.2'],
-              // See `_common.ts`'s `ORIGIN_READ_TIMEOUT_SECONDS` doc: 60 s is
-              // the maximum without a service-quota increase, and the SAME
-              // value the VPC origin below carries, so the two paths cannot
-              // silently diverge on it.
+              // See `_common.ts`'s `ORIGIN_READ_TIMEOUT_SECONDS` doc (#380):
+              // this account's current CloudFront quota ceiling WITHOUT
+              // requesting an increase, and the SAME value the VPC origin
+              // below carries, so the two paths cannot silently diverge on
+              // it.
               originReadTimeout: ORIGIN_READ_TIMEOUT_SECONDS,
               // Reuse the origin connection between requests; the default is 5 s,
               // which throws it away between bursts for the same reason the client
@@ -348,10 +349,9 @@ export class FrontendStack extends cdk.Stack {
     // shared-secret header `lib/api-gateway-ingress-stack.ts`'s WAF Web ACL
     // checks before anything reaches the VPC Link. Same origin-side
     // read/keepalive timeouts as the other two origin kinds, for the same
-    // reason (see `albOriginProperty`'s comment) — and the same 60 s ceiling
-    // the API Gateway response-streaming doc itself names as the way to
-    // raise CloudFront's idle timeout past the hard-coded VPC Link requests
-    // need beyond 30 s without a service-quota increase.
+    // reason (see `albOriginProperty`'s comment) — this is the origin the
+    // REAL production topology uses as of 2026-12 (`cloudfrontOrigin:
+    // 'apigw'`), so this is the hop #380's own repro has to clear.
     const apiGatewayOriginProperty: cloudfront.CfnDistribution.OriginProperty | undefined =
       needsApiGatewayOrigin
         ? {
@@ -420,11 +420,14 @@ export class FrontendStack extends cdk.Stack {
           // problem that is neither the caller's nor the gateway's. Measured
           // on 2026-08-25: 21 such responses across an open-loop run whose
           // slowest upstream calls took 15-28 s. See `ORIGIN_READ_TIMEOUT_SECONDS`
-          // above for where that 60 s figure (the maximum without a service-quota
-          // increase) and the keepalive figure are now defined once. The gateway
-          // caps its own non-streaming read below this (see `_openai_transport.py`'s
-          // `DEFAULT_NONSTREAM_READ_TIMEOUT`), so a slow upstream produces our
-          // JSON 502 rather than the CDN's HTML.
+          // above for where that figure (120 s as of #380 — this account's
+          // current CloudFront quota ceiling without a service-quota
+          // increase, equal to the gateway's own first-event budget, see
+          // `GATEWAY_FIRST_EVENT_BUDGET_SECONDS`) and the keepalive figure
+          // are now defined once. The gateway caps its own non-streaming
+          // read below this (see `_openai_transport.py`'s
+          // `DEFAULT_NONSTREAM_READ_TIMEOUT`, 50s), so a slow upstream
+          // produces our JSON 502 rather than the CDN's HTML.
           ...(albOriginProperty ? [albOriginProperty] : []),
           ...(vpcOriginProperty ? [vpcOriginProperty] : []),
           ...(apiGatewayOriginProperty ? [apiGatewayOriginProperty] : []),

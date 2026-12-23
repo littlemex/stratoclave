@@ -4,6 +4,11 @@ import * as os from 'os';
 import * as path from 'path';
 import { Template, Match } from 'aws-cdk-lib/assertions';
 import { hermeticSynthEnv } from './_hermetic-synth';
+import {
+  ALB_IDLE_TIMEOUT_SECONDS,
+  ORIGIN_READ_TIMEOUT_SECONDS,
+  ORIGIN_KEEPALIVE_TIMEOUT_SECONDS,
+} from '../lib/_common';
 
 /**
  * `STRATOCLAVE_ENTRY=both`: CloudFront (via a VPC origin) and PrivateLink
@@ -146,7 +151,7 @@ describe('STRATOCLAVE_ENTRY=both — synthesized templates', () => {
         // construct's own prop, then the two explicit setAttribute calls).
         tpl.hasResourceProperties('AWS::ElasticLoadBalancingV2::LoadBalancer', {
           LoadBalancerAttributes: Match.arrayWith([
-            Match.objectLike({ Key: 'idle_timeout.timeout_seconds', Value: '60' }),
+            Match.objectLike({ Key: 'idle_timeout.timeout_seconds', Value: String(ALB_IDLE_TIMEOUT_SECONDS) }),
             Match.objectLike({ Key: 'routing.http.drop_invalid_header_fields.enabled', Value: 'true' }),
             Match.objectLike({ Key: 'routing.http.desync_mitigation_mode', Value: 'defensive' }),
           ]),
@@ -383,18 +388,26 @@ describe('STRATOCLAVE_ENTRY=both — synthesized templates', () => {
       // them as siblings of it on the origin entry — either placement
       // satisfies what this test is actually checking: the VALUE reached
       // this origin at all, unmodified from the shared constant.
-      test('the VPC origin carries the SAME 60s read/keepalive timeouts as the public-ALB origin, outside any snapshot', () => {
+      test('the VPC origin carries the SAME read/keepalive timeouts as the public-ALB origin, outside any snapshot', () => {
         const albOrigin = dist.Properties.DistributionConfig.Origins.find(
           (o: any) => o.Id === 'ALBVpcOrigin',
         );
-        const values = new Set<unknown>();
+        // #380: OriginReadTimeout and OriginKeepaliveTimeout are no longer
+        // the same number as each other (120 vs 60 — see `_common.ts`'s
+        // `ORIGIN_READ_TIMEOUT_SECONDS` doc for why only the read timeout
+        // moved), so each is collected and checked against its OWN shared
+        // constant rather than folded into one set that assumed they match.
+        const valuesByKey: Record<string, Set<unknown>> = {
+          OriginReadTimeout: new Set(),
+          OriginKeepaliveTimeout: new Set(),
+        };
         const walk = (node: unknown): void => {
           if (Array.isArray(node)) {
             node.forEach(walk);
           } else if (node && typeof node === 'object') {
             for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
               if (key === 'OriginReadTimeout' || key === 'OriginKeepaliveTimeout') {
-                values.add(value);
+                valuesByKey[key].add(value);
               } else {
                 walk(value);
               }
@@ -402,9 +415,13 @@ describe('STRATOCLAVE_ENTRY=both — synthesized templates', () => {
           }
         };
         walk(albOrigin);
-        expect(values.size).toBeGreaterThan(0);
-        for (const v of values) {
-          expect(v).toBe(60);
+        expect(valuesByKey.OriginReadTimeout.size).toBeGreaterThan(0);
+        expect(valuesByKey.OriginKeepaliveTimeout.size).toBeGreaterThan(0);
+        for (const v of valuesByKey.OriginReadTimeout) {
+          expect(v).toBe(ORIGIN_READ_TIMEOUT_SECONDS);
+        }
+        for (const v of valuesByKey.OriginKeepaliveTimeout) {
+          expect(v).toBe(ORIGIN_KEEPALIVE_TIMEOUT_SECONDS);
         }
       });
     });

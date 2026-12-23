@@ -306,6 +306,43 @@ class TestFirstEventTimeoutSizing:
         )
 
 
+class TestFrontDoorTimeoutsCoverTheGatewayBudget:
+    """Pins #380: PR #375 raised THIS gateway's own first-event guard from
+    10s to `READ_TIMEOUT_SECONDS` (120s), but did nothing about whatever is
+    in front of the gateway in the real, deployed topology (CloudFront, the
+    ALB, API Gateway). Read-only checks against the real account (2026-12-23)
+    found the production topology's CloudFront custom origin and the
+    internal ALB were BOTH still at their 60s AWS defaults — well under this
+    budget — so a legitimate call that went quiet for more than 60s could be
+    cut by an intermediary before this gateway's own #375 guard ever got to
+    decide anything.
+
+    `READ_TIMEOUT_SECONDS` is duplicated in `iac/lib/_common.ts` as
+    `GATEWAY_FIRST_EVENT_BUDGET_SECONDS` — TypeScript cannot import a Python
+    constant directly, so, same as `_DEFAULT_FAILOVER_REGIONS` /
+    `DEFAULT_FAILOVER_REGIONS` above, each side pins the number it assumes
+    and a test on EACH side fails the moment the two drift apart. This is
+    the Python side; `iac/test/apigw-entry.test.ts`'s "every hop in front
+    of the gateway stays at or above its first-event budget" describe block
+    is the TypeScript side, and asserts — against a real `cdk synth --all`
+    of the actual production topology — that CloudFront's origin read
+    timeout, the internal ALB's idle timeout, and the API Gateway
+    integration timeout all stay at or above this number.
+    """
+
+    def test_bedrock_read_timeout_matches_the_iac_front_door_budget(self):
+        from mvp._bedrock_clients import READ_TIMEOUT_SECONDS
+
+        assert READ_TIMEOUT_SECONDS == 120, (
+            f"_bedrock_clients.READ_TIMEOUT_SECONDS changed to {READ_TIMEOUT_SECONDS}. "
+            "Update GATEWAY_FIRST_EVENT_BUDGET_SECONDS in iac/lib/_common.ts to match "
+            "(and re-check ORIGIN_READ_TIMEOUT_SECONDS against this account's real "
+            "CloudFront 'Response timeout per origin' quota, L-AECE9FA7 — raising this "
+            "number further widens the #380 gap between the gateway's own guard and "
+            "what is in front of it)."
+        )
+
+
 class TestChainDeadlineStaysAheadOfFirstEventTimeout:
     """Pins the failover side of #354's review findings: raising
     `_FIRST_EVENT_TIMEOUT_S` without also raising `CHAIN_DEADLINE_SECONDS`

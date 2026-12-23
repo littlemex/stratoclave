@@ -262,6 +262,32 @@ export function impliedRatePer5Min(
 }
 
 /**
+ * The gateway's own first-event budget (#354, PR #375):
+ * `backend/mvp/_bedrock_clients.py::READ_TIMEOUT_SECONDS` (120s, the Bedrock
+ * client's documented boundary for "the longest plausible silent stretch
+ * before a first token"), which `backend/mvp/routing/infrarouter.py`
+ * derives `_FIRST_EVENT_TIMEOUT_S` from 1:1.
+ *
+ * CDK (TypeScript) cannot import a Python constant directly, so this is a
+ * second, pinned literal rather than a shared import — the same situation
+ * `region-config.ts`'s `DEFAULT_FAILOVER_REGIONS` is in relative to
+ * `mvp/routing/chains.py::_DEFAULT_FAILOVER_REGIONS`. Both sides pin the
+ * same number and each carries a test that fails the moment it drifts:
+ * `backend/tests/test_infrarouter_faults.py::TestFrontDoorTimeoutsCoverTheGatewayBudget`
+ * pins the Python literal; `test/apigw-entry.test.ts`'s "every hop in front
+ * of the gateway stays at or above its first-event budget" describe block
+ * pins, against a real `cdk synth --all` of the production
+ * (`cloudfrontOrigin: 'apigw'`) topology, that CloudFront, the internal
+ * ALB, and the API Gateway integration all stay at or above it.
+ *
+ * Issue #380: PR #375 raised the gateway's OWN guard from 10s to this
+ * budget, but nothing in front of the gateway moved with it — a legitimate
+ * call that goes this long without a byte can still be cut by an
+ * intermediary before the gateway's own guard ever gets to decide anything.
+ */
+export const GATEWAY_FIRST_EVENT_BUDGET_SECONDS = 120;
+
+/**
  * Timeouts shared between the CloudFront-to-ALB hop and the ALB itself,
  * whichever ALB CloudFront is currently talking to (the public one, or the
  * internal one over a VPC origin — see `lib/alb-stack.ts`'s `buildAlb` and
@@ -270,21 +296,68 @@ export function impliedRatePer5Min(
  * construction rather than by a comment: there is only one place either
  * value could change.
  *
- * `ORIGIN_READ_TIMEOUT_SECONDS` / `ORIGIN_KEEPALIVE_TIMEOUT_SECONDS`: see the
- * comment this carries forward in `lib/frontend-stack.ts` for why 60s
- * (CloudFront's origin read timeout, which is also the gap-between-bytes
- * timeout, not a whole-response cap — streaming responses rely on the
- * backend's own keepalive behaviour between bytes, not on this number, for
- * how long they may run in total).
+ * `ORIGIN_READ_TIMEOUT_SECONDS` (CloudFront's origin read timeout — the
+ * gap-between-bytes timeout, not a whole-response cap — streaming responses
+ * rely on the backend's own keepalive behaviour between bytes, not on this
+ * number, for how long they may run in total): set to
+ * `GATEWAY_FIRST_EVENT_BUDGET_SECONDS` itself, the account's current ceiling
+ * — confirmed read-only against this account's real CloudFront quota
+ * (`aws service-quotas get-service-quota --service-code cloudfront
+ * --quota-code L-AECE9FA7`, "Response timeout per origin", 2026-12-23: both
+ * the AWS default and this account's current value are `1-120 seconds`,
+ * Adjustable=true). 120 is the largest value this stack can set WITHOUT
+ * first requesting a quota increase, so it closes the overwhelming majority
+ * of the #380 gap (previously 60s, half the gateway's own budget) but
+ * leaves NO margin, and the two clocks are not symmetric: CloudFront's
+ * clock on this hop starts BEFORE the gateway's own
+ * `asyncio.wait_for(timeout=120)` does (CloudFront forwards the request
+ * through API Gateway and the NLB/ALB, and the request is then parsed,
+ * authenticated and routed, before the gateway's own timer starts) — so
+ * for ANY legitimate call whose first byte takes close to the full 120s
+ * (which, per #354, is exactly the case this budget exists to cover), this
+ * CDK change narrows the #380 gap from "every such call fails at 60s" down
+ * to "CloudFront's own, earlier-started 120s clock will typically still
+ * expire a little before the gateway's own guard would otherwise have
+ * decided anything" — not a rare, hairline race, and not fully closed.
+ * Closing it needs an ACTUAL CloudFront service-quota increase above 120s
+ * (`L-AECE9FA7`, Adjustable=true) — not requested by this change (an
+ * account-level support request, out of scope for a CDK change, and not
+ * something a read-only check can verify in advance); tracked as a
+ * followup, not silently assumed away.
  *
- * `ALB_IDLE_TIMEOUT_SECONDS`: AWS's own ALB default (60s) was previously
- * left implicit. Making it explicit here, on both ALBs, means a future
- * change to either path shows up as a template diff instead of silently
- * drifting from whatever AWS's default happens to be.
+ * SEPARATELY, and also NOT closed by this change: `_FIRST_EVENT_TIMEOUT_S`
+ * bounds ONE Bedrock attempt. `infrarouter.py`'s own PR #375 documents that
+ * a chain which fails over from one hung target to another can cost the
+ * client up to TWO full `_FIRST_EVENT_TIMEOUT_S` windows of silence before
+ * anything is sent back — a case this fix does not size either timeout
+ * against, because #380's own repro and #354's real-world evidence are
+ * both a SINGLE slow-but-legitimate attempt, not a multi-target failover
+ * chain; sizing CloudFront or the ALB to cover that larger, already-
+ * accepted (per #375) worst case is a separate, larger followup, not this
+ * PR's claim.
+ *
+ * `ORIGIN_KEEPALIVE_TIMEOUT_SECONDS` is a different thing entirely — how
+ * long CloudFront keeps an idle, already-finished connection open for
+ * reuse BETWEEN requests, not a gap inside one in-flight response — so it
+ * is not part of the #380 fix and stays at 60s (well under its own 300s
+ * quota ceiling, `L-7429AF8A`).
+ *
+ * `ALB_IDLE_TIMEOUT_SECONDS`: an ALB's idle timeout carries no AWS quota at
+ * all (1-4000 seconds, set directly); set to
+ * `GATEWAY_FIRST_EVENT_BUDGET_SECONDS` plus a flat 30s margin, so this hop
+ * — unlike CloudFront's — does not race the gateway's own guard for a
+ * SINGLE attempt (the multi-target failover case above still applies here
+ * too). AWS's own guidance is that a target's keep-alive timeout stay
+ * GREATER than this value; `iac/bin/iac.ts`'s
+ * `backendUvicornKeepaliveTimeoutSeconds` derives uvicorn's
+ * `--timeout-keep-alive` from this same constant so the two cannot drift
+ * apart (`backend/entrypoint.sh`) — uvicorn previously ran at its own 5s
+ * default, already below the OLD 60s value here, and this change would
+ * have widened that pre-existing gap further without it.
  */
-export const ORIGIN_READ_TIMEOUT_SECONDS = 60;
+export const ORIGIN_READ_TIMEOUT_SECONDS = GATEWAY_FIRST_EVENT_BUDGET_SECONDS;
 export const ORIGIN_KEEPALIVE_TIMEOUT_SECONDS = 60;
-export const ALB_IDLE_TIMEOUT_SECONDS = 60;
+export const ALB_IDLE_TIMEOUT_SECONDS = GATEWAY_FIRST_EVENT_BUDGET_SECONDS + 30;
 
 /**
  * The listener port on the `STRATOCLAVE_ENTRY=both` shared internal ALB that
