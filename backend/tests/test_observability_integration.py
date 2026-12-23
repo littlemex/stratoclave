@@ -131,9 +131,23 @@ class TestSpanAndRollupWritten:
                     "TENANT#obs-org#RUN#run-obs-1"),
             )["Items"]
 
+        # `update_item`'s combined ADD + SET if_not_exists expression is one atomic
+        # call against real DynamoDB, so a reader there can never observe a partial
+        # item. Against moto, a new item is inserted bare (just the key) and then
+        # mutated one expression action at a time on that SAME live object, so a
+        # concurrent reader can see any prefix of the update, not just "nothing
+        # yet" -- waiting only for the ROLLUP row to EXIST let this predicate turn
+        # true before the write had finished. Waiting for `span_count` alone (as
+        # the sibling test does) narrows that window but does not close it: the
+        # other fields below are separate actions in the same expression and can
+        # still be unapplied when `span_count` is already set. Requiring every
+        # field this test actually reads below closes the gap (#391).
+        rollup_fields_asserted_below = {
+            "span_count", "completed_count", "canceled_count", "output_tokens", "record_type"}
         items = _wait_for_obs(_q, lambda it: (
             len([i for i in it if i["sk"].startswith("SPAN#")]) == 1
-            and len([i for i in it if i["sk"] == "ROLLUP"]) == 1))
+            and any(i["sk"] == "ROLLUP" and rollup_fields_asserted_below <= i.keys()
+                    for i in it)))
         spans = [i for i in items if i["sk"].startswith("SPAN#")]
         rollups = [i for i in items if i["sk"] == "ROLLUP"]
         assert len(spans) == 1, items
