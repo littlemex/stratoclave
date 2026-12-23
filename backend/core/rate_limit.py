@@ -298,57 +298,6 @@ def check_derive_rate_limit(user_id: str) -> None:
     limit, window = _parse_spec(API_KEY_DERIVE_RATE_LIMIT)
     _check("api_key_derive", f"owner:{user_id}", limit, window)
 
-
-# Issue #139 (devbox): one caller re-deriving a fresh child to REPLACE an
-# existing, already-narrow ephemeral child it already holds (e.g. a job
-# runner rotating a long-running job's own key before it expires) is a
-# different threat shape from `check_derive_rate_limit` above -- it mints
-# no NEW lineage, since `mvp/me_api_keys.py::derive_my_api_key` requires the
-# named `replaces_key_id` to already be a direct, ephemeral child of the
-# calling key before this bucket is even reached. The owner-wide 30/hour
-# mint budget would otherwise be shared across every concurrently-running
-# job this owner has, and does not scale with job count -- bucketing
-# replacement by a stable per-chain identifier instead gives EACH job its
-# own independent budget.
-#
-# `API_KEY_REPLACE_RATE_LIMIT` bounds one chain's own replace volume (a
-# runaway reconcile loop replacing the SAME job's key over and over).
-# `API_KEY_REPLACE_OWNER_RATE_LIMIT` is a SEPARATE, coarser backstop on the
-# owner as a whole (Issue #139 review, blocker: without this, a
-# compromised owner key could mint an unbounded
-# NUMBER of chains over time, each individually narrow, and keep every one
-# of them alive indefinitely at its own per-chain rate -- there was nothing
-# capping how many chains could exist). It is checked BEFORE the chain is
-# even looked up, so it also bounds a flood of calls naming a bogus/foreign
-# `replaces_key_id` that never resolves to a real chain at all.
-API_KEY_REPLACE_RATE_LIMIT = os.getenv("STRATOCLAVE_API_KEY_REPLACE_RATE_LIMIT", "12/hour")
-API_KEY_REPLACE_OWNER_RATE_LIMIT = os.getenv(
-    "STRATOCLAVE_API_KEY_REPLACE_OWNER_RATE_LIMIT", "600/hour"
-)
-
-
-def check_key_replace_rate_limit(chain_id: str) -> None:
-    """Per-CHAIN (`replacement_chain_id`, `dynamo/api_keys.py::derive`'s own
-    new attribute) rate check for a replace-shaped `/derive` call. Bucketed
-    by the chain, not the owner or the presented key_hash -- the whole
-    point is that one job's own rotation cadence never competes with any
-    other job's. See this module's own comment above `API_KEY_REPLACE_
-    RATE_LIMIT` for the full threat model."""
-    from core.rate_limit_ddb import _check, _parse_spec
-
-    limit, window = _parse_spec(API_KEY_REPLACE_RATE_LIMIT)
-    _check("api_key_replace", f"chain:{chain_id}", limit, window)
-
-
-def check_key_replace_owner_rate_limit(user_id: str) -> None:
-    """Per-OWNER backstop for replace-shaped `/derive` calls, run BEFORE the
-    named `replaces_key_id` is even looked up -- see this module's own
-    comment above `API_KEY_REPLACE_OWNER_RATE_LIMIT`."""
-    from core.rate_limit_ddb import _check, _parse_spec
-
-    limit, window = _parse_spec(API_KEY_REPLACE_OWNER_RATE_LIMIT)
-    _check("api_key_replace_owner", f"owner:{user_id}", limit, window)
-
 # Sign-in routes keep their OWN per-route address bucket (the `@limiter
 # .limit(LOGIN_RATE_LIMIT)`-style decorator, at the SAME numbers this module
 # always had: 10/minute login, 10/minute respond, 20/minute sso-exchange,
