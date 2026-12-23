@@ -207,6 +207,27 @@ _HOLD_TTL_SECONDS = max(
 # new attempt after `_CHAIN_DEADLINE_S`, and an attempt started just under that
 # deadline can still run a full (connect + read). Hence chain deadline plus one
 # attempt, rather than a multiple of attempts.
+#
+# #354: a single attempt's (connect + read) is NOT the whole worst case
+# anymore, and not for the reason it might look like at first. The router
+# (`infrarouter.route_stream`) wraps invoking the provider AND waiting for
+# the first event under ONE `asyncio.wait_for(timeout=_FIRST_EVENT_TIMEOUT_S)`
+# — from THIS process's point of view, that one call either returns or raises
+# within `_FIRST_EVENT_TIMEOUT_S`, full stop. But this pipeline's money
+# concern is NOT "how long does our own `await` wait" — it is "how long can
+# the underlying real HTTP call still run and still result in a charge,"
+# and `asyncio.wait_for` timing out does NOT stop the real socket call
+# already running in `_attempt_invoke`'s background thread (Python cannot
+# force-kill a thread); it only stops THIS process from waiting on it any
+# longer. The underlying client library applies its `read` timeout PER
+# SOCKET READ, resetting after each successful read — so a peer that is slow
+# to send response headers, then ALSO slow to send the first content chunk,
+# can keep the real call running for (connect + read) for the headers, PLUS
+# another full `read` for the first chunk, regardless of how this pipeline's
+# own code is structured on top of it. `_FIRST_EVENT_TIMEOUT_S` (derived
+# from that same `read` timeout) is the right stand-in for that second,
+# independent read — not because this router starts a second wait_for of
+# its own anymore, but because the underlying transport can.
 from ._bedrock_clients import (
     CONNECT_TIMEOUT_SECONDS as _BEDROCK_CONNECT_SECONDS,
     READ_TIMEOUT_SECONDS as _BEDROCK_READ_SECONDS,
@@ -216,10 +237,14 @@ from ._openai_transport import (
     RETRY_MAX_ATTEMPTS as _openai_RETRY_ATTEMPTS,
     STREAM_READ_TIMEOUT_SECONDS as _openai_READ_SECONDS,
 )
-from .routing.infrarouter import CHAIN_DEADLINE_SECONDS as _ROUTER_CHAIN_DEADLINE
+from .routing.infrarouter import (
+    CHAIN_DEADLINE_SECONDS as _ROUTER_CHAIN_DEADLINE,
+    _FIRST_EVENT_TIMEOUT_S as _ROUTER_FIRST_EVENT_TIMEOUT_S,  # #354: see the comment above
+)
 
 _BEDROCK_ONE_ATTEMPT_SECONDS = (
     (_BEDROCK_CONNECT_SECONDS + _BEDROCK_READ_SECONDS) * _BEDROCK_SDK_ATTEMPTS
+    + _ROUTER_FIRST_EVENT_TIMEOUT_S
 )
 _BEDROCK_WORST_CASE_SECONDS = _ROUTER_CHAIN_DEADLINE + _BEDROCK_ONE_ATTEMPT_SECONDS
 # the OpenAI-compatible endpoint's connect timeout (10s) is a module-private literal in
