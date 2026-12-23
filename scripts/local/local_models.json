@@ -31,6 +31,19 @@
     "                    spelling differs from bedrock_model_id (optional)",
     "  served_by         bedrock (default) | vllm | semantic-router",
     "  endpoint_key      required when served_by=vllm (an allowlist token, never a URL)",
+    "  max_output_tokens required when served_by=vllm: a real OUTPUT-only ceiling,",
+    "                    comfortably below this endpoint's --max-model-len (which bounds",
+    "                    prompt PLUS output together, not output alone -- setting this",
+    "                    field equal to it admits a request that cannot fit once there is",
+    "                    any prompt); optional for bedrock (falls back to the flat legacy",
+    "                    ceiling when unset)",
+    "  thinking_types    must be OMITTED when served_by=vllm -- the loader rejects the key",
+    "                    outright and always computes (\"disabled\",) for that served_by,",
+    "                    because serving/vllm.py never forwards `thinking` to the endpoint",
+    "                    in any configuration, so no other value here could be honest",
+    "                    (a thinking.type the entry does not list gets a clean 400, not",
+    "                    silently dropped); optional for bedrock, where an unset entry",
+    "                    means \"unconfirmed, forward it\" instead",
     "  virtual           true marks a pool placeholder that must never be a billed model",
     "  sr_pool_ref       names the semantic-router pool a virtual entry stands for",
     "  notes             why this entry looks the way it does; carried in the data on purpose",
@@ -427,7 +440,8 @@
       "pricing_key": "vllm",
       "served_by": "vllm",
       "endpoint_key": "ollama-local",
-      "notes": "docs/LOCAL_MODELS.md: self-hosted Ollama (qwen2.5:0.5b) behind the hybrid-serving seam, for local verification only. Never deploy this entry."
+      "max_output_tokens": 4096,
+      "notes": "docs/LOCAL_MODELS.md: self-hosted Ollama (qwen2.5:0.5b) behind the hybrid-serving seam, for local verification only. Never deploy this entry. max_output_tokens=4096 matches this local deployment's own Ollama num_ctx setting, not a live-probed ceiling (there is no Bedrock-style error to probe against a local server); qwen2.5:0.5b's own advertised context is 32K, num_ctx is this box's deliberately smaller local cap, and 4096 leaves no separate headroom below it for the prompt -- fine only because this entry's own test traffic sends short prompts, not a pattern to copy for a real deployment. thinking_types is omitted because served_by=vllm entries must omit it -- the loader always computes (\"disabled\",) for this served_by, so an explicit thinking.type=disabled request passes and any other type gets a clean 400 rather than being silently dropped."
     }
   ]
 }
