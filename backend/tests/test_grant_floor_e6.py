@@ -373,17 +373,23 @@ class TestNoDiscoveredRecordPassesUntouched:
         activated through the ops path (Opus 5.5, Opus 5.6, Fable 5.1, Fable
         5.2, Sonnet 5.6, GPT-6 Sol, GPT-6 Astra, GPT-6.1 Terra -- all shipped
         as `entitlement_required` because that is what their live DynamoDB
-        `ACTIVE#` rows carry) brought the real count to 9. The scoping rule
-        this class protects does not depend on there being exactly one
-        grantable entry: it depends on there being at least one with no
-        discovered record, which remains true, so this now pins the full
-        measured set rather than a single entry."""
+        `ACTIVE#` rows carry) brought the real count to 9. Moving Opus 5.6 to
+        `general` access (the default-model change that made it the shipped
+        fallback) drops the count back to 8: the bundled `general` entry now
+        wins every alias/id lookup over the still-`entitlement_required`
+        `ACTIVE#` row for the same model (`mvp.inference_boundary.compose`'s
+        VARIANT rule), so Opus 5.6 is no longer counted here even though its
+        DynamoDB row is untouched. The scoping rule this class protects does
+        not depend on there being exactly one grantable entry: it depends on
+        there being at least one with no discovered record, which remains
+        true, so this now pins the full measured set rather than a single
+        entry."""
         from mvp.models import registry_entries
 
         grantable = [e for e in registry_entries() if e.access == "entitlement_required"]
         by_family_scope = {(e.model_family, e.profile_scope): e for e in grantable}
-        assert len(grantable) == 9, (
-            f"expected the 9 entitlement_required entries live in production "
+        assert len(grantable) == 8, (
+            f"expected the 8 entitlement_required entries live in production "
             f"as of this change; found {len(grantable)}: "
             f"{sorted(by_family_scope)}."
         )
