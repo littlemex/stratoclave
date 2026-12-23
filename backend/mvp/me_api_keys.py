@@ -58,7 +58,12 @@ from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from core.rate_limit import check_derive_rate_limit, check_rotation_rate_limit
+from core.rate_limit import (
+    check_derive_rate_limit,
+    check_key_replace_owner_rate_limit,
+    check_key_replace_rate_limit,
+    check_rotation_rate_limit,
+)
 
 from dynamo import (
     ApiKeyLimitExceededError,
@@ -286,6 +291,17 @@ class DeriveApiKeyRequest(BaseModel):
     # short-lived child key, minted in volume without exhausting the
     # parent user's active-key cap.
     ephemeral: bool = Field(default=False)
+    # Issue #139 (devbox): the masked `key_id` of an EXISTING, direct,
+    # ephemeral child of the CALLING key that this new derivation stands in
+    # for -- e.g. a long-running job's own key, about to expire, being
+    # replaced before it does. Optional and omitted by every caller that is
+    # minting a brand-new child (unaffected by anything below). When given,
+    # the handler bills this call to a per-chain rate limit instead of the
+    # owner-wide mint budget (`check_key_replace_rate_limit` vs
+    # `check_derive_rate_limit` -- see that route's own docstring and
+    # decisions/key-mint-rate.md for the full design). Does NOT revoke the
+    # named key -- the caller keeps doing that itself, on its own schedule.
+    replaces_key_id: Optional[str] = Field(default=None, max_length=128)
 
     @model_validator(mode="after")
     def _exactly_one_expiry_unit(self) -> "DeriveApiKeyRequest":
@@ -811,6 +827,22 @@ def derive_my_api_key(
     children concurrently, so the bound that matters is per-owner mint
     volume, not any one lineage's own churn.
 
+    Issue #139: a caller supplying `replaces_key_id` -- naming an existing,
+    direct, ephemeral child of its own key that it wants a fresh
+    replacement for, e.g. a long-running job's own key about to expire --
+    is billed to a DIFFERENT pair of limits instead: a per-chain budget
+    (`check_key_replace_rate_limit`, keyed on a stable identifier threaded
+    across however many times this one logical slot gets replaced) plus a
+    coarser per-owner backstop (`check_key_replace_owner_rate_limit`, run
+    before the lookup so even a bogus `replaces_key_id` is bounded). This
+    exists because the owner-wide mint budget does not scale with how many
+    jobs one owner is concurrently running -- see decisions/
+    key-mint-rate.md for the full design and the numbers. The replacement
+    must still be no wider than EITHER the parent (every check above,
+    unchanged) OR the key it replaces (new, additional checks just below
+    this docstring) -- it never revokes the key it replaces; that stays
+    the caller's own job, on its own schedule.
+
     Breadth: a derived key counts toward `MAX_ACTIVE_KEYS_PER_USER` the same
     way an ordinary key does, unless also marked `ephemeral` -- no new
     carve-out, `ApiKeysRepository.derive()` reuses `count_active()` exactly
@@ -830,11 +862,21 @@ def derive_my_api_key(
             "Cognito session",
         )
 
-    # #351: bucketed by OWNER (not lineage, not key_hash -- see
-    # `check_derive_rate_limit`'s own docstring), run before any other
-    # validation below so a flooding caller is stopped as cheaply as
-    # possible, the same ordering `check_identity_rate_limit`'s callers use.
-    check_derive_rate_limit(user.user_id)
+    # #351 / Issue #139: a REPLACE-shaped call (one naming `replaces_key_id`)
+    # is billed to the owner-wide REPLACE backstop, not the ordinary mint
+    # budget -- see `check_key_replace_owner_rate_limit`'s own docstring and
+    # decisions/key-mint-rate.md. This runs BEFORE the lookup below (and
+    # before `replaces_key_id` is known to even resolve to a real key), so
+    # a flood of calls naming a bogus/foreign id is still bounded. An
+    # ordinary derive (no `replaces_key_id`) is unaffected: bucketed by
+    # OWNER via `check_derive_rate_limit`, exactly as before this Issue,
+    # run before any other validation so a flooding caller is stopped as
+    # cheaply as possible, the same ordering `check_identity_rate_limit`'s
+    # callers use.
+    if body.replaces_key_id is not None:
+        check_key_replace_owner_rate_limit(user.user_id)
+    else:
+        check_derive_rate_limit(user.user_id)
 
     repo = ApiKeysRepository()
     parent = repo.get_by_hash(user.api_key_hash)
@@ -843,6 +885,47 @@ def derive_my_api_key(
         # and this read -- same opaque shape every other "the credential
         # that got me here is no longer good" case in this module uses.
         raise HTTPException(status_code=401, detail="Invalid API key")
+
+    # Issue #139: resolve and validate the key being REPLACED, if any, as
+    # early as possible (right after the owner-wide backstop above, before
+    # any of the normal parent-side validation below spends more work on a
+    # request that is about to 404 anyway). `replacement_chain_id` stays
+    # `None` for an ordinary derive and is threaded into `repo.derive()`
+    # unchanged at the bottom of this handler.
+    replacement_target = None
+    replacement_chain_id: Optional[str] = None
+    if body.replaces_key_id is not None:
+        replacement_target = repo.find_by_user_and_key_id(user.user_id, body.replaces_key_id)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        target_expires_at = replacement_target.get("expires_at") if replacement_target else None
+        eligible = (
+            replacement_target is not None
+            and str(replacement_target.get("parent_key_hash")) == user.api_key_hash
+            and replacement_target.get("ephemeral") is True
+            and body.ephemeral is True
+            and not replacement_target.get("revoked_at")
+            and (target_expires_at is None or target_expires_at > now_iso)
+        )
+        if not eligible:
+            # Unified 404 (not "found but ineligible" vs "not found"): the
+            # same enumeration-defense shape `by-key-id` already uses --
+            # this must not tell a caller whether a given key_id exists
+            # under a DIFFERENT owner, or exists but has already expired.
+            raise HTTPException(
+                status_code=404,
+                detail="replaces_key_id not found, not a direct ephemeral "
+                "child of the calling key, or no longer live -- mint a "
+                "brand-new key instead (omit replaces_key_id)",
+            )
+        replacement_chain_id = str(
+            replacement_target.get("replacement_chain_id") or replacement_target["key_hash"]
+        )
+        # Bucketed by the CHAIN (Issue #139), not the owner -- see
+        # `check_key_replace_rate_limit`'s own docstring. Run before the
+        # rest of this handler's normal parent-side validation, same
+        # "stop a flooding caller as cheaply as possible" ordering as the
+        # owner-wide check above.
+        check_key_replace_rate_limit(replacement_chain_id)
 
     parent_scopes_raw = parent.get("scopes")
     if not isinstance(parent_scopes_raw, list):
@@ -934,6 +1017,39 @@ def derive_my_api_key(
             "key (ephemeral keys can never be rotated)",
         )
 
+    if replacement_target is not None:
+        # Issue #139, Opus 5.6 review round 1 (blocker): the checks above
+        # narrow against the PARENT only -- the same checks every ordinary
+        # derive already passes. A replace-shaped call must ALSO be no
+        # wider than the key it claims to be standing in for; otherwise a
+        # caller could legitimately hold a narrow leaf and use
+        # `replaces_key_id` to swap in anything else the PARENT alone could
+        # authorize, at the cheaper per-chain rate, defeating the "this is
+        # just a narrow key's own rotation" premise the cheaper bucket
+        # relies on. These are ADDITIONAL ceilings on top of the
+        # parent-side ones above, never a substitute for them.
+        target_scopes = [str(s) for s in (replacement_target.get("scopes") or [])]
+        for scope in requested_scopes:
+            if scope not in target_scopes:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"scope {scope!r} is not held by the key being "
+                    "replaced; a replacement must be no wider than what it "
+                    "replaces",
+                )
+        try:
+            target_derivations_remaining = int(
+                replacement_target.get("derivations_remaining") or 0
+            )
+        except (TypeError, ValueError):
+            target_derivations_remaining = 0
+        if body.derivations_remaining > target_derivations_remaining:
+            raise HTTPException(
+                status_code=422,
+                detail="derivations_remaining must be at most the replaced "
+                f"key's own ({target_derivations_remaining})",
+            )
+
     if body.expires_in_minutes is not None:
         expires_at = (
             datetime.now(timezone.utc) + timedelta(minutes=body.expires_in_minutes)
@@ -958,6 +1074,7 @@ def derive_my_api_key(
             derivations_remaining=body.derivations_remaining,
             name=body.name,
             ephemeral=body.ephemeral,
+            replacement_chain_id=replacement_chain_id,
         )
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
@@ -993,6 +1110,13 @@ def derive_my_api_key(
             "parent_key_id": parent.get("key_id"),
             "derivations_remaining": body.derivations_remaining,
             "derived": True,
+            # Issue #139: present only on a replace-shaped call -- the
+            # masked key_id this new child stands in for, so an audit
+            # trail can follow one job's key across however many times it
+            # was replaced without ever logging a raw key_hash.
+            "replaced_key_id": (
+                replacement_target.get("key_id") if replacement_target else None
+            ),
         },
     )
     return DeriveApiKeyResponse(
