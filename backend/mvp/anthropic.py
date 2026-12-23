@@ -1289,18 +1289,17 @@ def messages(
             sanitized_message=sanitize_exception_message(str(e)),
             forwarded_fields=tuple(sorted((kwargs.get("additionalModelRequestFields") or {}).keys())),
         )
-        # "invalid_request_error" (Anthropic's own wire vocabulary for a 4xx
-        # the caller can fix) rather than this route's existing bare
-        # `f"Bedrock error: {message}"` string when status is 400: every OTHER
-        # 400 in this file uses a structured `{"type": ..., "message": ...}`
-        # detail (see `invalid_model`/`invalid_request`/`unsupported_tool`
-        # above), and a free-floating string here would be the one 400 a
-        # caller parsing `detail["type"]` cannot handle the same way.
-        detail: Any = (
-            {"type": "invalid_request_error", "message": message}
-            if status == 400
-            else f"Bedrock error: {message}"
-        )
+        # "invalid_request_error" for a 400 (the REQUEST was rejected),
+        # "api_error" for a 502 (Anthropic's own wire vocabulary either way)
+        # -- every OTHER error this file raises uses this SAME structured
+        # `{"type": ..., "message": ...}` detail (see `invalid_model`/
+        # `invalid_request`/`unsupported_tool` above, and the "upstream
+        # response carried no readable usage" 502 below), and this route's
+        # previous bare `f"Bedrock error: {message}"` string for the 502
+        # case was the one error here a caller parsing `detail["type"]`
+        # could not handle the same way as every other one.
+        error_type = "invalid_request_error" if status == 400 else "api_error"
+        detail: Any = {"type": error_type, "message": message}
         raise HTTPException(status_code=status, detail=detail)
     except Exception as e:
         _run_ending(hold.claim_unobserved(exc=e))
