@@ -455,18 +455,20 @@ class TestMessagesRouteRejectsBeforeAnyStreamByte:
         assert resp.status_code == 400
         mock_bedrock.return_value.converse.assert_not_called()
 
-    def test_nonstreaming_rejection_releases_the_reservation_instead_of_leaking_it(
+    def test_nonstreaming_rejection_never_reserves_so_nothing_is_released(
         self, api_client,
     ):
-        """A 400 from the #387 check must not strand the credit hold that
-        `_reserve_credit_for_model` already took before this check runs: the
-        request never reached Bedrock, so there is nothing to bill, and
-        `Hold.claim_not_submitted()` -- the SAME mechanism every other
-        abandoned-before-dispatch failure in this file uses -- must return it.
-        Patches the release closure's target directly (`mvp.anthropic
-        ._release_pool`, the `release=` callable `Hold._return_reservation`
-        calls), the same seam a leak would actually go through, rather than
-        re-deriving a ledger balance."""
+        """#397 review (Finding 4): this test used to prove a 400 from the
+        #387 check released a credit hold `_reserve_credit_for_model` had
+        already opened. `api_client`'s own fixture (`seed_active_tenant`)
+        seeds no routing config at all, so there is PROVABLY no cascade this
+        specific request could ever have been rerouted through --
+        `reserve_credit_for_model`'s own no-chain fast-fail (`mvp._pipeline`,
+        #397) now rejects it before a hold is ever opened, exactly like the
+        #395 ceiling check's identical no-chain case. `_release_pool`
+        asserted never called is the proof that matters now: nothing was
+        ever reserved, so there was nothing to leak and nothing to
+        release."""
         client, mock_bedrock, _, _ = api_client
         with patch("mvp.anthropic._release_pool") as mock_release:
             resp = client.post("/v1/messages", json={
@@ -478,14 +480,15 @@ class TestMessagesRouteRejectsBeforeAnyStreamByte:
 
         assert resp.status_code == 400
         mock_bedrock.return_value.converse.assert_not_called()
-        mock_release.assert_called_once()
+        mock_release.assert_not_called()
 
-    def test_streaming_rejection_releases_the_reservation_instead_of_leaking_it(
+    def test_streaming_rejection_never_reserves_so_nothing_is_released(
         self, api_client,
     ):
-        """Same proof as the non-streaming case above, for the streaming
-        route -- the reservation is taken before the `if body.stream:` branch
-        splits, so the leak risk (and the fix) is identical on both sides."""
+        """Same change, same reasoning, as the non-streaming case above --
+        the no-chain fast-fail runs before the `if body.stream:` branch
+        splits, so neither side ever opens a hold for this fixture's
+        requests."""
         client, mock_bedrock, _, mock_routing = api_client
         with patch("mvp.anthropic._release_pool") as mock_release:
             resp = client.post("/v1/messages", json={
@@ -499,7 +502,7 @@ class TestMessagesRouteRejectsBeforeAnyStreamByte:
         assert resp.status_code == 400
         mock_bedrock.return_value.converse_stream.assert_not_called()
         mock_routing.return_value.converse_stream.assert_not_called()
-        mock_release.assert_called_once()
+        mock_release.assert_not_called()
 
 
 class TestChatCompletionsRouteRejectsBeforeAnyStreamByte:
@@ -574,14 +577,15 @@ class TestChatCompletionsRouteRejectsBeforeAnyStreamByte:
         kwargs = mock_chat_bedrock.return_value.converse_stream.call_args.kwargs
         assert kwargs["additionalModelRequestFields"]["thinking"] == {"type": "adaptive"}
 
-    def test_nonstreaming_rejection_releases_the_reservation_instead_of_leaking_it(
+    def test_nonstreaming_rejection_never_reserves_so_nothing_is_released(
         self, api_client,
     ):
-        """Same proof as `mvp.anthropic.messages`'s equivalent test: the #387
-        check's 400 must release the reservation the route already took,
-        through the identical `Hold.claim_not_submitted()` mechanism, patched
-        at the seam a real leak would actually go through
-        (`mvp.chat_completions._release_pool`)."""
+        """Same change, same reasoning, as the Messages route's identical
+        test (see its docstring for why): `api_client`'s fixture seeds no
+        routing config, so `reserve_credit_for_model`'s own no-chain
+        fast-fail (`mvp._pipeline`, #397) rejects this request before any
+        hold is opened, exactly as the route's own now-removed early check
+        used to."""
         client, _, mock_chat_bedrock, _ = api_client
         with patch("mvp.chat_completions._release_pool") as mock_release:
             resp = client.post("/v1/chat/completions", json={
@@ -592,9 +596,9 @@ class TestChatCompletionsRouteRejectsBeforeAnyStreamByte:
 
         assert resp.status_code == 400
         mock_chat_bedrock.return_value.converse.assert_not_called()
-        mock_release.assert_called_once()
+        mock_release.assert_not_called()
 
-    def test_streaming_rejection_releases_the_reservation_instead_of_leaking_it(
+    def test_streaming_rejection_never_reserves_so_nothing_is_released(
         self, api_client,
     ):
         client, _, mock_chat_bedrock, _ = api_client
@@ -608,4 +612,4 @@ class TestChatCompletionsRouteRejectsBeforeAnyStreamByte:
 
         assert resp.status_code == 400
         mock_chat_bedrock.return_value.converse_stream.assert_not_called()
-        mock_release.assert_called_once()
+        mock_release.assert_not_called()

@@ -66,6 +66,7 @@ from . import _money
 from .task_tag import asserted as _asserted_task_tag
 from . import provider_outcome as _provider_outcome
 from ._pipeline import (
+    NoChainCapabilityRejection,
     eligibility_listing_context,
     release_pool as _release_pool,
     reserve_credit,
@@ -93,8 +94,26 @@ from .models import (
 # functions from this module. New code should import directly from
 # `mvp._pipeline`.
 _reserve_credit = reserve_credit
-_reserve_credit_for_model = reserve_credit_for_model
 _settle_reservation_and_log = settle_reservation_and_log
+
+
+def _reserve_credit_for_model(*args, **kwargs):
+    """Thin wrapper around `mvp._pipeline.reserve_credit_for_model` (#397):
+    translates its no-chain fast-fail's format-agnostic
+    `NoChainCapabilityRejection` into THIS route's own flat
+    `{"type": ..., "message": ...}` 400 shape — the same shape the existing,
+    POST-cascade #395/#387 check below already builds around
+    `max_output_tokens_rejection`/`rejected_thinking_type`'s plain message.
+    Keeping the translation HERE, rather than around the large call site
+    below, means that call site needs no reindentation and no exception
+    handling of its own."""
+    try:
+        return reserve_credit_for_model(*args, **kwargs)
+    except NoChainCapabilityRejection as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"type": "invalid_request_error", "message": exc.message},
+        ) from None
 
 
 logger = get_logger(__name__)
@@ -976,34 +995,21 @@ def messages(
             detail={"type": "invalid_model", "message": str(e)},
         )
 
-    # #395: reject a `max_tokens` above THIS model's own real ceiling here,
-    # against the NAMED model, before any reservation is attempted — the
-    # common case (no cascade) never pays for a reservation it is only going
-    # to release. A cascade can still re-point the invocation at a different
-    # model with a different ceiling; that case is re-checked against the
-    # FINAL model further down, next to the #387 thinking-type check, for the
-    # same reason that check is deferred (see its own comment).
-    #
-    # `resolve_model(model_id)` failing here is defensive only — `model_id`
-    # already passed `resolve_bedrock_model`'s own registry check above — but
-    # unlike every POST-cascade re-resolve in this file (which skips its check
-    # on this same `ValueError`, reasoning that a cascade-selected id cannot
-    # really miss), this is the FIRST check a request sees, so it fails
-    # CLOSED: `max_output_tokens_rejection(None, ...)` applies the same flat
-    # ceiling every model was held to before #395, rather than silently
-    # falling through to the much larger pathological-input guard.
-    try:
-        _named_entry = resolve_model(model_id)
-    except ValueError:
-        _named_entry = None
-    _named_ceiling, _named_message = max_output_tokens_rejection(
-        _named_entry, body.max_tokens, model_id,
-    )
-    if body.max_tokens > _named_ceiling:
-        raise HTTPException(
-            status_code=400,
-            detail={"type": "invalid_request_error", "message": _named_message},
-        )
+    # #395/#397: there used to be a `max_tokens`-vs-ceiling check HERE, against
+    # the NAMED model, before any reservation — on the theory that the common,
+    # non-cascaded case would never pay for a reservation it was only going to
+    # release. #397 found the real cost of that ordering: a cascade (P0-11) can
+    # reroute a request to a DIFFERENT model with a HIGHER ceiling than the one
+    # the caller named (quota exhaustion, a breaker downgrade, SAAR/VSR), and a
+    # check run here, before the cascade ever gets to make that choice, would
+    # reject a request the model it ends up on would have served just fine —
+    # the exact bug #397 reports. The cascade itself is now capability-aware
+    # (`required_max_output_tokens` on `reserve_credit_for_model`, below), so it
+    # already prefers a candidate whose own confirmed ceiling covers this
+    # request; the single remaining check, against the FINAL, cascade-resolved
+    # model, runs further down next to the #387 thinking-type check — see its
+    # own comment for why that is now the ONLY point this is checked, not a
+    # second one layered on top of it.
 
     # Hard-ceiling reservation bound (docs/design/hard-ceiling.md section 3a):
     # build the CANONICAL Bedrock payload NOW, before anything else — routing
@@ -1247,6 +1253,15 @@ def messages(
         # `shadow` (section 9b): reserve the legacy estimate, not the bound —
         # see the note above `_bound_state`.
         shadow_mode=(_bound_state == "shadow"),
+        # #397: steer the P0-11 cascade itself towards a candidate that can
+        # actually serve THIS request, instead of only finding out after the
+        # fact — see `reserve_credit_for_model`'s own docstring for exactly
+        # what these two narrow and when they do not.
+        required_max_output_tokens=body.max_tokens,
+        required_thinking_type=(
+            body.thinking.get("type")
+            if isinstance(getattr(body, "thinking", None), dict) else None
+        ),
     )
 
     # The reservation may have cascaded to a fallback model (P0-11). Invoke the
@@ -1311,40 +1326,51 @@ def messages(
     except ValueError:
         _entry = None
 
-    # #395: re-check `max_tokens` against the cascade-resolved model — the
-    # NAMED model was already checked above, before the reservation, but a
-    # cascade can still land on a model with a lower ceiling than the one the
-    # caller named (e.g. a cascade from a 128000-ceiling model to a
-    # 32000-ceiling one). Known, accepted limitation, same shape as #387's own
-    # thinking-type re-check immediately below: a cascade CAN turn a request
-    # that was valid for the named model into a 400 against the final one.
-    # Narrowing the cascade's own candidate set to models that can serve the
-    # requested `max_tokens` would close this, but that is a change to the
-    # cascade's selection policy (P0-11), not to this issue's root cause (a
-    # single hardcoded flat ceiling evaluated before any model was known);
-    # left for a follow-up (#397). The message below names the reroute when
+    # #395/#397: the ONLY `max_tokens`-vs-ceiling check on this route, run
+    # against the FINAL, cascade-resolved model — see the removed early check's
+    # own comment, above, for why there is no longer a second one against the
+    # named model. `reserve_credit_for_model`'s `required_max_output_tokens`
+    # already steered the cascade away from a candidate that cannot serve this
+    # value when a servable one existed in the chain, so reaching a rejection
+    # here means EVERY admissible candidate's own confirmed ceiling is below
+    # `body.max_tokens` — a fact about the request, not a routing accident.
+    # This is therefore a safety net, not the primary enforcement point.
+    #
+    # Called UNCONDITIONALLY on `_entry`, including when it is `None` —
+    # `max_output_tokens_rejection(None, ...)` already falls back to the
+    # UNCONFIRMED ceiling rather than skipping (that is the whole point of its
+    # own fail-CLOSED design, see its docstring). The #387 thinking-type
+    # re-check right below this one DOES still skip on `_entry is None`, and
+    # that is intentionally left alone — an unconfirmed `thinking_types` is
+    # #388's own deliberate "forward unvalidated" policy, not a flat ceiling
+    # this function already knows how to apply safely without an entry. Before
+    # #397, this skip-on-`None` was harmless here too: the EARLY check against
+    # the NAMED model (removed above) had already enforced the flat ceiling in
+    # that same, practically-unreachable case. Now that this is the ONLY
+    # ceiling check on the route, skipping here would silently fail OPEN to
+    # the much larger Pydantic absolute guard instead — exactly what #397
+    # itself says never to do. The message below names the reroute when
     # `_pre_cascade_model_id` shows one actually happened, so a caller who
     # gets this 400 is not left thinking the model they named is the one
     # that rejected them.
-    if _entry is not None:
-        _final_ceiling, _final_message = max_output_tokens_rejection(
-            _entry, body.max_tokens, model_id,
-        )
-        if body.max_tokens > _final_ceiling:
-            if _pre_cascade_model_id != model_id:
-                _final_message += (
-                    f" (This request was rerouted from '{_pre_cascade_model_id}' "
-                    f"to '{model_id}' before this check ran, so this limit is "
-                    f"'{model_id}'s, not the model you named.)"
-                )
-            # Nothing left this process — the provider was never called — so
-            # the reservation is returned, not settled as a zero-cost call.
-            # See the comment on `hold` above.
-            _run_ending(hold.claim_not_submitted())
-            raise HTTPException(
-                status_code=400,
-                detail={"type": "invalid_request_error", "message": _final_message},
+    _final_ceiling, _final_message = max_output_tokens_rejection(
+        _entry, body.max_tokens, model_id,
+    )
+    if body.max_tokens > _final_ceiling:
+        if _pre_cascade_model_id != model_id:
+            _final_message += (
+                f" (This request was rerouted from '{_pre_cascade_model_id}' "
+                f"to '{model_id}' before this check ran, so this limit is "
+                f"'{model_id}'s, not the model you named.)"
             )
+        # Nothing left this process — the provider was never called — so
+        # the reservation is returned, not settled as a zero-cost call.
+        # See the comment on `hold` above.
+        _run_ending(hold.claim_not_submitted())
+        raise HTTPException(
+            status_code=400,
+            detail={"type": "invalid_request_error", "message": _final_message},
+        )
 
     # #387: a `thinking.type` Bedrock's own schema for THIS model rejects (e.g.
     # `"enabled"` on a model that only accepts `"adaptive"`) must 400 here, before

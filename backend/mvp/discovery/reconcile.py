@@ -822,6 +822,45 @@ def main(argv: Optional[list[str]] = None, *,
         result = run_pass(bedrock=bedrock, sts=sts)
         apply_errors = _apply(result) if args.apply else []
         reasons = _strict_reasons(result, apply_errors=apply_errors)
+        # #397 item 2: catch up every ALREADY-ACTIVE row this gateway is
+        # serving from that predates the live capability probe (i.e. it has
+        # no confirmed `max_output_tokens`/`thinking_types` to this day) —
+        # a SEPARATE pass from the discovery one above (it reads/writes the
+        # ACTIVE-row store, never the discovered-record one), run from the
+        # SAME CLI invocation so one `--apply` both discovers new candidates
+        # and backfills what earlier activations left unconfirmed. Dry-run
+        # does NOT call Bedrock at all here — unlike the discovery pass
+        # above, a live capability probe has a real (if tiny) cost, and a
+        # dry run should not spend it just to preview a result it is not
+        # going to store; see `backfill_active_entry_capabilities`'s own
+        # docstring for the `NOT_PROBED_DRY_RUN` outcome this produces
+        # instead. Deliberately NOT folded into `reasons`/`exit_code`/`--strict`'s own
+        # vocabulary — those are this CLI's discovery contract, documented by
+        # name in `--strict`'s own help text above, and a backfill finding no
+        # new facts for a genuinely-unconfirmable model is not a discovery
+        # fault for an operator to act on the same way an actionable blocker
+        # is.
+        from .activation import (
+            ActivationStoreUnavailable,
+            BackfillResult,
+            backfill_active_entry_capabilities,
+        )
+
+        # #397 review: this pass reads/writes a DIFFERENT store than the
+        # discovery pass above, so a problem reaching IT (the activated-entry
+        # table specifically) must not take down the discovery report this
+        # CLI exists for — including a `--apply`-less dry run, which the
+        # discovery pass above already keeps independent of every live
+        # store's availability. `backfill_error` (recorded, not raised) is
+        # the one signal an operator needs: "the catch-up pass itself could
+        # not run this time", distinct from `still_missing` ("ran, found
+        # rows it could not — or chose not to, on a dry run — confirm").
+        backfill_error: Optional[str] = None
+        try:
+            backfill_results = backfill_active_entry_capabilities(apply=args.apply)
+        except ActivationStoreUnavailable as exc:
+            backfill_results = []
+            backfill_error = str(exc)
     exit_code = 2 if (args.strict and reasons) else (1 if not result.records else 0)
 
     if args.json:
@@ -862,6 +901,18 @@ def main(argv: Optional[list[str]] = None, *,
             "applied": bool(args.apply and not apply_errors),
             "apply_errors": apply_errors,
             "strict_reasons": reasons,
+            "capability_backfill_error": backfill_error,
+            "capability_backfill": [
+                {
+                    "profile_id": r.profile_id,
+                    "bedrock_model_id": r.bedrock_model_id,
+                    "outcome": r.outcome,
+                    "max_output_tokens": r.max_output_tokens,
+                    "thinking_types": (list(r.thinking_types)
+                                      if r.thinking_types is not None else None),
+                }
+                for r in backfill_results
+            ],
         }
         print(json.dumps(payload, indent=1, sort_keys=True), file=report_stream)
         return exit_code
@@ -897,6 +948,38 @@ def main(argv: Optional[list[str]] = None, *,
             print(f"\napplied — stored {len(result.records)} record(s)")
     else:
         print("\n(dry run — nothing stored; re-run with --apply)")
+
+    # #397 item 2: every ACTIVE row this pass found still missing a confirmed
+    # capability — before or after this run's own attempt to fill it in.
+    #
+    # "Still missing" is computed from the row's own FINAL field values, not
+    # from its `outcome` label (#397 review) — a row can learn ONE of the two
+    # fields and still be `BACKFILLED` (the probe genuinely improved it), yet
+    # still lack the other (the probe could not conclusively confirm that
+    # one). Filtering on the outcome label alone hid exactly that partial
+    # case from this report. `SKIPPED_NOT_MESSAGES` rows are excluded
+    # outright: both fields being `None` there is the permanent, by-design
+    # state for a `responses`-protocol entry (no Bedrock refusal exists to
+    # learn a ceiling from for that protocol), not a gap this report should
+    # ever flag as something to go re-probe.
+    backfilled = [r for r in backfill_results if r.outcome == BackfillResult.BACKFILLED]
+    still_missing = [r for r in backfill_results
+                     if r.outcome != BackfillResult.SKIPPED_NOT_MESSAGES
+                     and (r.max_output_tokens is None or r.thinking_types is None)]
+    if backfill_error is not None:
+        print(f"\n[ERROR] capability backfill (#397) could not run this pass: "
+             f"{backfill_error}")
+    elif backfill_results:
+        print(f"\ncapability backfill (#397): {len(backfilled)} row(s) backfilled, "
+             f"{len(still_missing)} row(s) still missing a confirmed "
+             f"max_output_tokens/thinking_types")
+        for r in backfilled:
+            print(f"  backfilled {r.profile_id} ({r.bedrock_model_id}): "
+                 f"max_output_tokens={r.max_output_tokens} "
+                 f"thinking_types={r.thinking_types}")
+        for r in still_missing:
+            print(f"  still unconfirmed: {r.profile_id} ({r.bedrock_model_id}) — "
+                 f"{r.outcome}{'' if args.apply else ' (re-run with --apply to probe)'}")
     if args.strict and reasons:
         print("\n[STRICT] exit 2 for: " + ", ".join(reasons))
     return exit_code

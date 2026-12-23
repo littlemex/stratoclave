@@ -2206,6 +2206,23 @@ def _err_403(reason: str) -> HTTPException:
     )
 
 
+class NoChainCapabilityRejection(Exception):
+    """Raised by `reserve_credit_for_model`'s no-routing-config fast-fail
+    (#397) instead of an `HTTPException` built here, because the 400's own
+    SHAPE is protocol-specific — `/v1/messages` wants a flat `{"type": ...,
+    "message": ...}` detail, `/v1/chat/completions` wants it wrapped in
+    `{"error": {...}}` — and this function is called by both. This mirrors
+    how the POST-cascade #395/#387 check already works: `max_output_tokens_
+    rejection`/`rejected_thinking_type` hand EACH route a plain message, and
+    each route builds its OWN `HTTPException` around it; this is the same
+    split for the one check this function raises itself, rather than this
+    shared function picking one route's shape for both."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
 def _err_503(reason: str) -> HTTPException:
     """503 for a routing input the gateway could not read.
 
@@ -2372,8 +2389,25 @@ def reserve_credit_for_model(
     payload_hash: Optional[str] = None,
     extra_input_tokens: int = 0,
     shadow_mode: bool = False,
+    required_max_output_tokens: Optional[int] = None,
+    required_thinking_type: Optional[str] = None,
+    required_max_output_param: str = "max_tokens",
 ) -> ReservationContext:
     """Reserve credit for a request, with per-model quota + cascading fallback.
+
+    `required_max_output_tokens`/`required_thinking_type` (#397): on the
+    ROUTING-CONFIG-PRESENT path below, forwarded to `_resolve_candidate_chain`'s
+    own capability filter so the P0-11 cascade itself prefers a candidate that
+    can actually serve this request's `max_tokens`/`thinking.type`, rather than
+    only finding out after landing on one that cannot — see that function's
+    docstring for exactly how this narrows (and when it does not). On the
+    no-routing-config passthrough (just below in this function), there is no
+    cascade for a capability filter to steer, so these two instead feed a
+    direct, scoped pre-reservation check against that branch's own single
+    candidate — see that branch's own comment for why restoring the fast-fail
+    there is safe. `None` (every caller that has no opinion, or a route whose
+    protocol has no confirmed ceiling to require) is byte-identical to today
+    on BOTH paths: no filter, no pre-reservation check, either way.
 
     **Hard-ceiling reservation bound** (docs/design/hard-ceiling.md). `input_bytes`
     is the UTF-8 byte count of the CANONICAL outbound payload's non-image
@@ -2817,6 +2851,40 @@ def reserve_credit_for_model(
                                grants=ent_grants)
         if refusal is not None:
             raise _err_403(refusal)
+        # #397: with NO chain at all (this branch's own condition), there is
+        # PROVABLY no cascade that could ever reroute this request to a model
+        # with a different ceiling/`thinking_types` than `entry`'s own -- the
+        # one case #397's root fix (the capability filter inside
+        # `_resolve_candidate_chain`, below) cannot help with, because that
+        # function is never even called on this path. Checking here, before
+        # `reserve_credit` ever runs, restores the original #395/#387
+        # property this exact branch was the primary target of ("the common,
+        # non-cascaded case never pays for a reservation it is only going to
+        # release") for the one case where restoring it is fully safe -- it
+        # does not reintroduce #397's bug, since there is no cascade here to
+        # pre-empt. A tenant WITH a chain configured still goes through the
+        # capability-aware cascade below exactly as #397 fixed it; only the
+        # single-candidate, no-config passthrough regains the fast-fail.
+        from ._converse_types import rejected_thinking_type as _po_rejected_thinking_type
+        from .models import max_output_tokens_rejection as _po_max_output_tokens_rejection
+
+        if required_max_output_tokens is not None:
+            _po_ceiling, _po_message = _po_max_output_tokens_rejection(
+                entry, required_max_output_tokens, model_name,
+                param=required_max_output_param,
+            )
+            if required_max_output_tokens > _po_ceiling:
+                raise NoChainCapabilityRejection(_po_message)
+        if required_thinking_type is not None:
+            _po_bad_type = _po_rejected_thinking_type(
+                entry.thinking_types, {"type": required_thinking_type},
+            )
+            if _po_bad_type is not None:
+                raise NoChainCapabilityRejection(
+                    f"{model_name} does not support thinking.type="
+                    f"{_po_bad_type!r}; this model accepts "
+                    f"{sorted(entry.thinking_types) if entry.thinking_types else []}."
+                )
         # GUARD, NOT DECORATION: this `reserve_credit` call is the one place in
         # this branch that spends money. No text scan catches an OMITTED
         # check the way C5 catches a DUPLICATED one, so the only thing that
@@ -2851,6 +2919,8 @@ def reserve_credit_for_model(
         user_cfg=user_cfg,
         breaker_max_tier=breaker_max_tier,
         wire_protocol=wire_protocol,
+        required_max_output_tokens=required_max_output_tokens,
+        required_thinking_type=required_thinking_type,
     )
     # SAAR soft preference (Fable review-1 C2): move the session's warm model to
     # the HEAD of the already-resolved candidate list so it is tried first (prefix-
@@ -3230,6 +3300,8 @@ def _resolve_candidate_chain(
     user_cfg,
     breaker_max_tier: Optional[int],
     wire_protocol: Optional[str] = None,
+    required_max_output_tokens: Optional[int] = None,
+    required_thinking_type: Optional[str] = None,
 ) -> list:
     """Ordered list of models to attempt for a request (P0-11 cascade).
 
@@ -3262,9 +3334,31 @@ def _resolve_candidate_chain(
     Allowlist membership is decided on the model, not on its spelling: the admin
     write path stores canonical ids, so a client naming the same model by another
     alias is naming an allowed model.
+
+    CAPABILITY FILTER (#397 root fix). `required_max_output_tokens` and
+    `required_thinking_type`, when given, narrow `servable` ONE MORE STEP to
+    the candidates whose OWN confirmed ceiling/`thinking_types` can actually
+    honour this specific request — the requested model is NOT exempt here,
+    unlike the servability filter above: a cascade must be free to skip PAST
+    a named model that cannot serve this value, which is exactly the case
+    #397 names ("the max_tokens / thinking capability checks run against the
+    originally requested model, not the final one"). Unlike every filter
+    above, an empty result from THIS filter alone is not treated as a refusal
+    here — it falls back to the capability-UNFILTERED `servable` list, so a
+    request no candidate anywhere can serve still reaches the existing,
+    correctly-worded post-reservation #395/#387 check (`mvp.anthropic`,
+    `mvp.chat_completions`), which 400s naming the real ceiling/accepted
+    types instead of this function raising a generic 403. This keeps the
+    "every filter narrows" rule for POLICY (allowlist/protocol/breaker) while
+    treating "can any candidate serve this VALUE" as a routing preference,
+    not a policy refusal — the same distinction `max_output_tokens_rejection`
+    already draws between an operator's allowlist and a caller's own request
+    shape.
     """
+    from ._converse_types import rejected_thinking_type
     from .eligibility import MODEL_NOT_ALLOWED
     from .models import canonical_model_id as _canonical_model_id
+    from .models import max_output_tokens_ceiling
     from .models import resolve_model as _resolve_registry
     from .routing.model_resolver import _resolve_chain
 
@@ -3342,7 +3436,39 @@ def _resolve_candidate_chain(
         logger.info("no_servable_candidate", tenant_id=_tenant_id,
                     requested_model=requested_model, wire_protocol=wire_protocol)
         raise _err_403(MODEL_NOT_ALLOWED)
-    return servable
+
+    if required_max_output_tokens is None and required_thinking_type is None:
+        return servable
+
+    def _capability_fit(model: str) -> bool:
+        # NOT exempt for the requested model — see this function's own
+        # docstring (#397): the whole point is to let the cascade skip PAST a
+        # named model this specific request does not fit, which a route-level
+        # exemption (mirroring `_servable`'s) would defeat outright.
+        try:
+            entry = _resolve_registry(model)
+        except ValueError:
+            return False
+        if (required_max_output_tokens is not None
+                and max_output_tokens_ceiling(entry) < required_max_output_tokens):
+            return False
+        if (required_thinking_type is not None
+                and rejected_thinking_type(entry.thinking_types,
+                                           {"type": required_thinking_type}) is not None):
+            return False
+        return True
+
+    capability_fit = [m for m in servable if _capability_fit(m)]
+    # An empty result here is NOT a refusal (contrast the `servable` check
+    # above): it means no candidate ANYWHERE in the policy-admitted chain can
+    # serve this request's specific `max_tokens`/`thinking.type`, which is a
+    # fact about the REQUEST, not about tenant policy. Falling back to the
+    # capability-unfiltered list lets the cascade proceed exactly as before
+    # and reach the existing, correctly-worded post-reservation check in
+    # `mvp.anthropic`/`mvp.chat_completions`, which 400s naming the real
+    # ceiling/accepted types — a far more useful answer than this function
+    # substituting a generic 403 for what is actually a 400-shaped problem.
+    return capability_fit or servable
 
 
 def reserve_credit(

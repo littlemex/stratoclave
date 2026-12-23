@@ -491,6 +491,14 @@ _PROVIDER_CALLS_EXEMPT = {
     ("mvp/routing/infrarouter.py", "_attempt_invoke"),
     # An admin's probe of a model's availability: not a tenant's call, no hold.
     ("mvp/discovery/probe.py", "_call_messages"),
+    # #397: the same "admin probe, not a tenant call, no hold" exemption as
+    # `_call_messages` above, for the two live capability-derivation probes
+    # (`probe_capabilities`'s own helpers) run at activation / backfill time —
+    # deliberately provoking a `ValidationException` to read a model's real
+    # `max_output_tokens`/`thinking_types` out of Bedrock's own refusal, never
+    # on a tenant's request path.
+    ("mvp/discovery/probe.py", "_probe_max_output_tokens"),
+    ("mvp/discovery/probe.py", "_probe_thinking_types"),
 }
 
 
