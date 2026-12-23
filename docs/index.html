@@ -714,7 +714,7 @@ X-Stratoclave-Attempt-Id: e339...</pre></div>
       <ol class="nm-track" id="nm-track">
         <li><span class="nm-dot"></span><div><b data-t="nm.s1">Discovered</b><span data-t="nm.s1p">Found in your account's Bedrock models, with its price read from AWS.</span></div></li>
         <li><span class="nm-dot"></span><div><b data-t="nm.s2">Candidate</b><span data-t="nm.s2p">An administrator picks it in the console and gives it an alias.</span></div></li>
-        <li><span class="nm-dot"></span><div><b data-t="nm.s3">Probed with a real call</b><span data-t="nm.s3p">One call per mode, sync and stream, and the charge is checked in the ledger.</span><span class="nm-checks" translate="no"><i>sync</i><i>stream</i></span></div></li>
+        <li><span class="nm-dot"></span><div><b data-t="nm.s3">Probed with a real call</b><span data-t="nm.s3p">One call per mode, sync and stream, and the charge is checked in the ledger. The same probe reads the model's real output ceiling and accepted thinking types out of Bedrock's own refusals, so a model promoted this way is confirmed, not left on the flat fallback.</span><span class="nm-checks" translate="no"><i>sync</i><i>stream</i></span></div></li>
         <li><span class="nm-dot"></span><div><b data-t="nm.s4">Live</b><span data-t="nm.s4p">Granted to tenants and listed in the gateway's model list. Clients call it by name through the same three APIs.</span></div></li>
       </ol>
       <figure class="browser nm-shot">
@@ -941,7 +941,7 @@ component, under the axioms stated at the top of each test file above.</pre>
     <p class="muted" style="font-size:13px;margin:10px 2px 0" data-t="mc.measured">Every Bedrock figure here was confirmed live (<code>converse</code> and <code>InvokeModel</code>, us-east-1, 2026-12-23): the stated ceiling accepted and one token over it refused with Bedrock's own <code>ValidationException</code>, and each declared thinking type tried against the model directly.</p>
     <div class="chips rv" style="margin-top:20px">
       <div class="chip"><b data-t="mc.c1">Unconfirmed fails closed, not open</b><span data-t="mc.c1p">A model with no confirmed ceiling keeps the old flat fallback (65,536) rather than inheriting the highest one ever confirmed, so an unconfirmed model never silently gets more room than it may actually have.</span></div>
-      <div class="chip"><b data-t="mc.c2">Checked again after a cascade</b><span data-t="mc.c2p">The requested value is checked against the model you named and, separately, against whichever model a cascade or failover actually lands on, so a chain that lands on a tighter model cannot ship past that model's own ceiling.</span></div>
+      <div class="chip"><b data-t="mc.c2">Filtered into the cascade itself, not only checked after</b><span data-t="mc.c2p">The requested ceiling and thinking type narrow the cascade's own candidate list before any reservation opens, so a chain already prefers a model this request fits over the one you named if that one is too tight. When no candidate anywhere can serve the value, the filter steps aside and the existing check against whichever model the chain finally reaches still refuses, naming that model's real ceiling and accepted types.</span></div>
       <div class="chip"><b data-t="mc.c3">A self-hosted entry must declare its ceiling</b><span data-t="mc.c3p">The 65,536 fallback is a Bedrock fact with no relationship to your own <code>--max-model-len</code>, so a <code>served_by: "vllm"</code> entry with no <code>max_output_tokens</code> fails to load, the same way a missing <code>endpoint_key</code> already does.</span></div>
       <div class="chip"><b data-t="mc.c4">A self-hosted entry cannot declare thinking types</b><span data-t="mc.c4p">This adapter never forwards <code>thinking</code> to a self-hosted endpoint, so letting an entry declare a type here would accept a request and silently drop the capability it was charged for. The registry computes this field for every such entry instead, and a caller asking for any type other than no thinking at all gets the same clean refusal, before any budget is touched, that a Bedrock model with a confirmed, unsupported type gets.</span></div>
     </div>
@@ -1683,7 +1683,7 @@ Object.assign(window.__JA, {
 'nm.lede': 'ゲートウェイはアカウントの Bedrock のモデル一覧と AWS 自身の価格 API を読み、新しいモデルを候補としてコンソールに表示します。管理者が実際に 1 回呼んで確かめ、昇格させると、約 1 分ですべてのゲートウェイに組み込まれます。コードの変更も再デプロイも要りません。いまある予算、枠、タグは、最初のリクエストからそのまま効きます。',
 'nm.s1': '発見', 'nm.s1p': 'アカウントの Bedrock のモデルから見つけ、価格を AWS から読み込みます。',
 'nm.s2': '候補', 'nm.s2p': '管理者がコンソールで選び、呼び出し用の名前を付けます。',
-'nm.s3': '実際に呼んで確認', 'nm.s3p': '同期とストリーミングで 1 回ずつ呼び、台帳に課金が記録されることを確かめます。',
+'nm.s3': '実際に呼んで確認', 'nm.s3p': '同期とストリーミングで 1 回ずつ呼び、台帳に課金が記録されることを確かめます。同じ確認の呼び出しで、実際の出力上限と受け付ける思考の種類も Bedrock 自身の拒否から読み取るので、この経路で昇格したモデルは確認済みになり、固定のフォールバック値のままにはなりません。',
 'nm.s4': '利用開始', 'nm.s4p': 'テナントに付与され、ゲートウェイのモデル一覧に載ります。クライアントは同じ 3 つの API から名前で呼べます。',
 'nm.shot': 'コンソールのモデル発見画面。2 つの候補モデルについて、呼び出し方式ごとの確認状態を表示している。',
 'nm.d': 'リリースが必要になる場合',
@@ -1745,8 +1745,8 @@ Object.assign(window.__JA, {
   'mc.measured': 'ここに載せた Bedrock の数値はすべて実機で確認済みです (<code>converse</code> と <code>InvokeModel</code>、us-east-1、2026-12-23)。載せた上限はそのまま通り、1 トークン超えると Bedrock 自身の <code>ValidationException</code> で拒否され、申告した思考の種類はそれぞれモデルに直接試しました。',
   'mc.c1': '未確認は閉じる側に倒す、開ける側ではない',
   'mc.c1p': '上限が未確認のモデルは、これまでの確認済みの中で一番大きい値を引き継ぐのではなく、古い固定値 (65,536) のままです。未確認のモデルが、実際より広い余地をこっそり持つことはありません。',
-  'mc.c2': 'カスケードの後にもう一度確かめる',
-  'mc.c2p': '指定した値は、名指ししたモデルに対してだけでなく、カスケードやフェイルオーバーが実際に行き着いたモデルに対しても別途確かめます。より狭いモデルに行き着いた連鎖が、そのモデル自身の上限を超えて出力することはありません。',
+  'mc.c2': 'カスケード自身の候補選びに組み込み、後からだけ確かめるのではない',
+  'mc.c2p': '指定した上限と思考の種類は、予約が開く前にカスケード自身の候補一覧を絞り込みます。名指ししたモデルが狭すぎる場合、連鎖はその時点で既にこのリクエストに合うモデルを優先します。どの候補も値に合わない場合はこの絞り込みを外し、連鎖が最終的に行き着いたモデルに対する既存の確認がそのまま働いて、そのモデルの実際の上限と対応する種類を示して拒否します。',
   'mc.c3': '自前のエンドポイントは自分の上限を申告しなければならない',
   'mc.c3p': '65,536 というフォールバックは Bedrock 側の事実で、自分の <code>--max-model-len</code> とは何の関係もありません。<code>max_output_tokens</code> を書かずに <code>served_by: "vllm"</code> のエントリを読み込もうとすると、<code>endpoint_key</code> が無いときと同じように読み込みの時点で失敗します。',
   'mc.c4': '自前のエンドポイントは思考の種類を申告できない',
