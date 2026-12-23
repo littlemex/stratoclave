@@ -192,7 +192,7 @@ class TestChatCompletions:
     def test_non_streaming_chat_completions_reaches_the_self_hosted_endpoint(self, api_client):
         client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
         resp = client.post("/v1/chat/completions", json={
-            "model": VLLM_ALIAS, "stream": False,
+            "model": VLLM_ALIAS, "stream": False, "max_tokens": 16,
             "messages": [{"role": "user", "content": "ping"}],
         })
         assert resp.status_code == 200, resp.text
@@ -205,7 +205,7 @@ class TestChatCompletions:
     def test_streaming_chat_completions_reaches_the_self_hosted_endpoint(self, api_client):
         client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
         with client.stream("POST", "/v1/chat/completions", json={
-            "model": VLLM_ALIAS, "stream": True,
+            "model": VLLM_ALIAS, "stream": True, "max_tokens": 16,
             "messages": [{"role": "user", "content": "ping"}],
         }) as resp:
             assert resp.status_code == 200, resp.read()
@@ -226,7 +226,7 @@ class TestChatCompletions:
 class TestCapabilityChecksApplyToVllmEntries:
     @pytest.mark.parametrize("path,body_extra", [
         ("/v1/messages", {"max_tokens": 16}),
-        ("/v1/chat/completions", {}),
+        ("/v1/chat/completions", {"max_tokens": 16}),
     ])
     def test_thinking_is_rejected_cleanly_not_forwarded(self, api_client, path, body_extra):
         client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
