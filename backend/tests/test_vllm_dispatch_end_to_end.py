@@ -41,6 +41,14 @@ from mvp.serving import vllm as _vllm
 VLLM_MODEL_ID = "vtest-7b-instruct"
 VLLM_ALIAS = "vllm-e2e-test-model"
 VLLM_ENDPOINT_KEY = "e2e-test-vllm"
+# A second, `wire_protocol="responses"` vLLM entry -- not one any shipped
+# registry entry actually combines (`served_by="vllm"` with `wire_protocol=
+# "responses"`), but exactly the combination `chat_completions.chat_completions`'s
+# own gate exists to keep unservable (see its module comment). A distinct
+# alias/model id from the normal entry above, so registering it alongside
+# cannot change any OTHER test's resolution.
+VLLM_RESPONSES_MODEL_ID = "vtest-7b-instruct-responses-protocol"
+VLLM_RESPONSES_ALIAS = "vllm-e2e-responses-protocol-model"
 
 
 @dataclass
@@ -62,15 +70,18 @@ def _vllm_entry(**over) -> ModelEntry:
     `/v1/messages` (`resolve_bedrock_model` filters on `provider`, not
     `served_by` -- see `docs/LOCAL_MODELS.md`) and `/v1/chat/completions`
     (which resolves the whole registry). `max_output_tokens=256` and
-    `thinking_types=()` are set explicitly rather than left to the loader's
-    own defaults (this test constructs `ModelEntry` directly, bypassing
-    `_parse_entry`), so this file's assertions hold regardless of whether
-    the sibling PR that changes those loader defaults has landed yet."""
+    `thinking_types=("disabled",)` are set explicitly rather than left to the
+    loader's own defaults (this test constructs `ModelEntry` directly,
+    bypassing `_parse_entry`), matching exactly what `models._parse_entry`/
+    `_parse_thinking_types` compute for a loaded `served_by="vllm"` entry
+    today (#400: `max_output_tokens` is required, `thinking_types` is always
+    `("disabled",)` -- the one value a vLLM entry can truthfully claim to
+    honor, since the adapter never forwards `thinking` in any configuration)."""
     base = dict(
         provider="anthropic", bedrock_model_id=VLLM_MODEL_ID, bedrock_region="",
         aliases=(VLLM_ALIAS,), wire_protocol="messages", pricing_key="vllm",
         served_by="vllm", endpoint_key=VLLM_ENDPOINT_KEY,
-        max_output_tokens=256, thinking_types=(),
+        max_output_tokens=256, thinking_types=("disabled",),
     )
     base.update(over)
     return ModelEntry(**base)
@@ -116,7 +127,13 @@ def api_client(dynamodb_mock, seed_active_tenant, monkeypatch, vllm_backend):
     would be exactly the #1 gap this file exists to close staying open."""
     monkeypatch.setitem(_PERMS_CACHE, "user", (["messages:send", "usage:read-self"], time.time() + 3600))
 
-    monkeypatch.setattr("mvp.models._REGISTRY", (_vllm_entry(),))
+    monkeypatch.setattr("mvp.models._REGISTRY", (
+        _vllm_entry(),
+        _vllm_entry(
+            bedrock_model_id=VLLM_RESPONSES_MODEL_ID, aliases=(VLLM_RESPONSES_ALIAS,),
+            wire_protocol="responses",
+        ),
+    ))
     invalidate_composed_registry()
     chains.reset_catalog()
 
@@ -185,7 +202,7 @@ class TestMessagesNonStreaming:
 
 
 # ---------------------------------------------------------------------------
-# Gap #3: /v1/chat/completions, both modes
+# Gap #2: /v1/chat/completions, both modes
 # ---------------------------------------------------------------------------
 
 class TestChatCompletions:
@@ -216,6 +233,44 @@ class TestChatCompletions:
             for c in chunks if c.get("choices")
         )
         assert text == "pong"
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+
+    def test_omitted_max_tokens_falls_back_to_chat_completions_own_4096_default_and_is_rejected(
+        self, api_client,
+    ):
+        """`/v1/chat/completions`'s request model defaults `max_tokens` to 4096
+        when the field is absent entirely -- a default ABOVE this entry's own
+        256 ceiling. The omitted-field request must be rejected the SAME way
+        an explicit `max_tokens=4097` would be (#395's check runs on the
+        resolved value either way), not silently coerced down to the ceiling
+        and not exempted from the check for having named no value at all."""
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+        before = _balance()
+        resp = client.post("/v1/chat/completions", json={
+            "model": VLLM_ALIAS, "stream": False,
+            "messages": [{"role": "user", "content": "ping"}],
+        })
+        assert resp.status_code == 400, resp.text
+        assert "256" in json.dumps(resp.json())
+        assert calls == [], "a request rejected on the default max_tokens must never reach the endpoint"
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+        assert _balance() == before
+
+    def test_responses_protocol_on_a_vllm_entry_is_rejected_before_dispatch(self, api_client):
+        """A `served_by="vllm"` entry only becomes servable here on
+        `wire_protocol="messages"` (#401's whole point) -- `wire_protocol=
+        "responses"` has no self-hosted equivalent (`_openai_chat_completion`
+        speaks Bedrock's own OpenAI-Responses surface directly) and must stay
+        rejected exactly the way it already was before this entry became
+        servable at all."""
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+        resp = client.post("/v1/chat/completions", json={
+            "model": VLLM_RESPONSES_ALIAS, "stream": False, "max_tokens": 16,
+            "messages": [{"role": "user", "content": "ping"}],
+        })
+        assert resp.status_code == 400, resp.text
+        assert "messages" in json.dumps(resp.json()).lower()
+        assert calls == []
         _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
 
 
@@ -266,18 +321,39 @@ class TestCapabilityChecksApplyToVllmEntries:
         })
         assert resp.status_code == 200, resp.text
 
+    @pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
+    def test_thinking_disabled_is_accepted_not_rejected(self, api_client, path):
+        """The loader computes `thinking_types=("disabled",)` for every
+        `served_by="vllm"` entry (#400) specifically so an explicit, honest
+        `thinking.type="disabled"` request is NOT caught by the same check
+        that rejects `"enabled"` -- this entry never thinks, so "please
+        don't think" is already true by construction. A fixture that
+        defaulted to `thinking_types=()` (plain membership test, matches
+        nothing) would make this request fail for the wrong reason; this
+        test is the one that would have caught that."""
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+        resp = client.post(path, json={
+            "model": VLLM_ALIAS, "stream": False, "max_tokens": 16,
+            "messages": [{"role": "user", "content": "ping"}],
+            "thinking": {"type": "disabled"},
+        })
+        assert resp.status_code == 200, resp.text
+        assert len(calls) == 1
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+
 
 # ---------------------------------------------------------------------------
 # Servability: flag off / endpoint not allowlisted -> clean 400, no charge
 # ---------------------------------------------------------------------------
 
 class TestServabilityRejectionReleasesCredit:
-    def test_flag_off_rejects_before_dispatch_and_releases_credit(self, api_client, monkeypatch):
+    @pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
+    def test_flag_off_rejects_before_dispatch_and_releases_credit(self, api_client, monkeypatch, path):
         client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
         monkeypatch.setenv("HYBRID_SERVING_ENABLED", "false")
         _vllm.reset_for_test()
         before = _balance()
-        resp = client.post("/v1/messages", json={
+        resp = client.post(path, json={
             "model": VLLM_ALIAS, "max_tokens": 16, "stream": False,
             "messages": [{"role": "user", "content": "ping"}],
         })
@@ -285,3 +361,205 @@ class TestServabilityRejectionReleasesCredit:
         assert calls == []
         _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
         assert _balance() == before
+
+    @pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
+    def test_endpoint_not_allowlisted_rejects_before_dispatch_and_releases_credit(
+        self, api_client, monkeypatch, path,
+    ):
+        """Distinct from the flag-off case above: hybrid serving stays ON, but
+        the operator's own `STRATOCLAVE_VLLM_ENDPOINTS` allowlist no longer
+        names this entry's `endpoint_key` (e.g. the endpoint was decommissioned
+        from config without the registry entry being removed). `endpoint_is_
+        servable` must catch this the same way it catches the flag being off --
+        both are "not currently servable", and the direct-dispatch check this
+        file exists to prove re-checks the SAME function flag-off does."""
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+        monkeypatch.setenv("STRATOCLAVE_VLLM_ENDPOINTS", json.dumps({}))
+        _vllm.reset_for_test()
+        before = _balance()
+        resp = client.post(path, json={
+            "model": VLLM_ALIAS, "max_tokens": 16, "stream": False,
+            "messages": [{"role": "user", "content": "ping"}],
+        })
+        assert resp.status_code == 400, resp.text
+        assert calls == []
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+        assert _balance() == before
+
+
+# ---------------------------------------------------------------------------
+# Upstream failure modes on the direct, non-streaming dispatch
+# (`vllm_invoke_blocking`): every one of these previously fell into the same
+# unconditional 502 `bedrock_error_code(e) is None` fallback, which could not
+# tell a deterministic bad request (`VllmClientError`, a 4xx the self-hosted
+# endpoint itself raised) apart from a genuine transport/connectivity failure.
+# ---------------------------------------------------------------------------
+
+def _broken_backend(monkeypatch, handler):
+    """Same wiring `vllm_backend` uses, with a caller-supplied handler so each
+    failure mode below can drive its own upstream behaviour."""
+    client = httpx.Client(base_url="http://vllm.test", transport=httpx.MockTransport(handler))
+    _vllm.reset_for_test()
+    monkeypatch.setattr(_vllm, "_client_for", lambda key: (client, "http://vllm.test"))
+
+
+class TestUpstreamFailureModesOnDirectDispatch:
+    @pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
+    def test_upstream_4xx_is_a_clean_400_not_a_retryable_502(self, api_client, monkeypatch, path):
+        """A `VllmClientError` (the endpoint's own 4xx -- e.g. prompt +
+        max_tokens over its `--max-model-len`) means the request was rejected,
+        never ran, and cannot be fixed by retrying or failing over. Getting a
+        502 for this would look retryable to a client that retries 5xx,
+        reserving credit again for a request that can never succeed."""
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append({"path": request.url.path})
+            return httpx.Response(400, json={"error": "prompt too long for --max-model-len"})
+
+        _broken_backend(monkeypatch, handler)
+        resp = client.post(path, json={
+            "model": VLLM_ALIAS, "stream": False, "max_tokens": 16,
+            "messages": [{"role": "user", "content": "ping"}],
+        })
+        assert resp.status_code == 400, resp.text
+        assert json.dumps(resp.json()).count("invalid_request_error") == 1
+        assert len(calls) == 1
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+
+    @pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
+    @pytest.mark.parametrize("upstream_status", [500, 429])
+    def test_upstream_5xx_and_429_are_502_not_400(self, api_client, monkeypatch, path, upstream_status):
+        """A 5xx or a 429 from the endpoint is a transport/capacity failure,
+        not a rejected request -- it must stay an `api_error`/502, the
+        opposite classification from the 4xx case above, so a caller cannot
+        confuse "fix your request" with "try again"."""
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append({"path": request.url.path})
+            return httpx.Response(upstream_status, text="unavailable")
+
+        _broken_backend(monkeypatch, handler)
+        resp = client.post(path, json={
+            "model": VLLM_ALIAS, "stream": False, "max_tokens": 16,
+            "messages": [{"role": "user", "content": "ping"}],
+        })
+        assert resp.status_code == 502, resp.text
+        assert json.dumps(resp.json()).count("api_error") == 1
+        assert len(calls) == 1
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+
+    @pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
+    def test_connect_failure_is_a_502_failover_class_error(self, api_client, monkeypatch, path):
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection refused", request=request)
+
+        _broken_backend(monkeypatch, handler)
+        resp = client.post(path, json={
+            "model": VLLM_ALIAS, "stream": False, "max_tokens": 16,
+            "messages": [{"role": "user", "content": "ping"}],
+        })
+        assert resp.status_code == 502, resp.text
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+
+    @pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
+    def test_empty_stream_is_a_502_not_a_fabricated_empty_success(self, api_client, monkeypatch, path):
+        """A 200 that closes with zero SSE data frames must not come back as
+        a successful, empty response -- `_translate_sse`'s own "empty stream:
+        vllm" RuntimeError exists for exactly this, and this is the direct
+        (non-router) path's only test of it."""
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append({"path": request.url.path})
+            return httpx.Response(200, content=b"", headers={"content-type": "text/event-stream"})
+
+        _broken_backend(monkeypatch, handler)
+        resp = client.post(path, json={
+            "model": VLLM_ALIAS, "stream": False, "max_tokens": 16,
+            "messages": [{"role": "user", "content": "ping"}],
+        })
+        assert resp.status_code == 502, resp.text
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+
+    @pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
+    def test_malformed_sse_frame_is_a_502(self, api_client, monkeypatch, path):
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append({"path": request.url.path})
+            body = b'data: {"choices": [{"delta": {"role": "assistant"}}]}\n\ndata: not-json\n\n'
+            return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+        _broken_backend(monkeypatch, handler)
+        resp = client.post(path, json={
+            "model": VLLM_ALIAS, "stream": False, "max_tokens": 16,
+            "messages": [{"role": "user", "content": "ping"}],
+        })
+        assert resp.status_code == 502, resp.text
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+
+    @pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
+    def test_malformed_usage_chunk_is_a_502_not_a_billed_zero(self, api_client, monkeypatch, path):
+        """A non-numeric `prompt_tokens`/`completion_tokens` in the usage
+        chunk must not crash into an unhandled 500, and must not be coerced
+        into a silently-wrong charge -- it is a broken stream, the same
+        FAILOVER-class error a malformed SSE frame is."""
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append({"path": request.url.path})
+            chunks = [
+                {"choices": [{"delta": {"role": "assistant"}, "finish_reason": None}]},
+                {"choices": [{"delta": {"content": "pong"}, "finish_reason": "stop"}]},
+                {"choices": [], "usage": {"prompt_tokens": "not-a-number", "completion_tokens": 2}},
+            ]
+            body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+            return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+        _broken_backend(monkeypatch, handler)
+        resp = client.post(path, json={
+            "model": VLLM_ALIAS, "stream": False, "max_tokens": 16,
+            "messages": [{"role": "user", "content": "ping"}],
+        })
+        assert resp.status_code == 502, resp.text
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+
+    def test_clean_end_without_usage_holds_rather_than_settles_zero(self, api_client, monkeypatch):
+        """A stream that ends cleanly (role, content, `finish_reason: stop`,
+        `[DONE]`) but never sends vLLM's own usage chunk must not settle as a
+        free call -- `anthropic.messages`'s own comment calls that exact shape
+        (a billed call recorded as free and fully observed) the C8.1 defect.
+        The existing `usage_from_bedrock(None) -> 502 + claim_unobserved`
+        handling, already proven for a malformed Bedrock response, must run
+        unchanged when `vllm_invoke_blocking` is the one that omitted the key."""
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append({"path": request.url.path})
+            chunks = [
+                {"choices": [{"delta": {"role": "assistant"}, "finish_reason": None}]},
+                {"choices": [{"delta": {"content": "pong"}, "finish_reason": "stop"}]},
+            ]
+            body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+            return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+        _broken_backend(monkeypatch, handler)
+        resp = client.post("/v1/messages", json={
+            "model": VLLM_ALIAS, "stream": False, "max_tokens": 16,
+            "messages": [{"role": "user", "content": "ping"}],
+        })
+        assert resp.status_code == 502, resp.text
+        assert "usage" in json.dumps(resp.json()).lower()
+        assert len(calls) == 1, "the endpoint WAS reached -- this is an observed-but-unbillable call"
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+        # Whether SUBMITTED_UNSETTLED then holds the reservation or returns it
+        # is `_money.Hold.claim_unobserved`'s own policy (`STRATOCLAVE_
+        # UNOBSERVED_HOLDS`, `_outcome.refunds_immediately`), already covered
+        # by `test_credit_ledger_stateful.py` -- not re-asserted here with a
+        # guessed figure. This test's job is only the 502 + "no readable
+        # usage" + "the endpoint really was called once" proof above.
+

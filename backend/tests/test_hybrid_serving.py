@@ -50,6 +50,25 @@ def test_vllm_timeouts_are_derived_from_bedrocks_own_budget_not_a_second_number(
     assert vllm._READ_TIMEOUT_S >= 60.0
 
 
+def test_the_real_constructed_client_actually_carries_the_new_timeouts(monkeypatch):
+    """The assertions above compare two MODULE-LEVEL CONSTANTS to each other --
+    they would still pass even if `_client_for` never read `_CONNECT_TIMEOUT_S`/
+    `_READ_TIMEOUT_S` at all (a copy/paste typo using a literal instead of the
+    name, say). This drives the real `_client_for` -- the one function every
+    vLLM call site actually gets its `httpx.Client` from -- and reads the
+    `httpx.Timeout` it built, so a drift between "the constant is right" and
+    "the constant is USED" fails here instead of silently shipping."""
+    monkeypatch.setenv("HYBRID_SERVING_ENABLED", "true")
+    monkeypatch.setenv("STRATOCLAVE_VLLM_ENDPOINTS", json.dumps({"vllm-primary": "http://vsr:8000"}))
+    vllm.reset_for_test()
+    client, _base = vllm._client_for("vllm-primary")
+    try:
+        assert client.timeout.connect == float(_bedrock_clients.CONNECT_TIMEOUT_SECONDS)
+        assert client.timeout.read == float(_bedrock_clients.READ_TIMEOUT_SECONDS)
+    finally:
+        vllm.reset_for_test()
+
+
 # --------------------------------------------------------------------------
 # Endpoint allowlist / servability (SSRF guard)
 # --------------------------------------------------------------------------
@@ -318,6 +337,45 @@ def test_converse_to_openai_maps_system_and_inference():
     assert out["temperature"] == 0.2
     assert out["top_p"] == 0.9
     assert out["stop"] == ["X"]
+
+
+def test_converse_to_openai_rejects_tool_config_instead_of_silently_dropping_it():
+    """A `toolConfig` key means the CALLER asked for tool use. There is no
+    pre-reserve filter anywhere in `models.py`/`chains.py` that inspects a
+    REQUEST's own `tools` and makes a vLLM entry unservable for carrying them
+    -- only this function's own check does, so this is the one place in the
+    whole vLLM path a tool-bearing request is rejected rather than silently
+    answered as plain text with the tools quietly discarded."""
+    payload = {
+        "messages": [{"role": "user", "content": [{"text": "hi"}]}],
+        "toolConfig": {"tools": [{"toolSpec": {"name": "get_weather"}}]},
+    }
+    with pytest.raises(vllm.VllmClientError, match="tool use"):
+        vllm._converse_to_openai("vllm-llama-3", payload)
+
+
+def test_converse_to_openai_rejects_non_text_content_blocks_instead_of_emitting_them_as_empty():
+    """A `toolUse`/`toolResult` block from an earlier turn of an agentic loop
+    can appear even when the CURRENT request's own top-level `tools` is
+    absent (the check above only catches a request that currently declares
+    `tools`). Silently rendering it as empty text would make that turn's real
+    content vanish without a trace -- the same shape of defect C13.1 names
+    for a dropped parameter -- so it is rejected instead."""
+    payload = {
+        "messages": [{"role": "assistant", "content": [
+            {"toolUse": {"toolUseId": "t1", "name": "get_weather", "input": {}}},
+        ]}],
+    }
+    with pytest.raises(vllm.VllmClientError, match="non-text content"):
+        vllm._converse_to_openai("vllm-llama-3", payload)
+
+
+def test_converse_to_openai_still_accepts_plain_text_only_messages():
+    """The two rejections above must not have widened into rejecting the
+    ordinary case this function exists to serve."""
+    payload = {"messages": [{"role": "user", "content": [{"text": "hi"}]}]}
+    out = vllm._converse_to_openai("vllm-llama-3", payload)
+    assert out["messages"] == [{"role": "user", "content": "hi"}]
 
 
 # --------------------------------------------------------------------------

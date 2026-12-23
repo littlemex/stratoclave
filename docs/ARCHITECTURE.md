@@ -801,17 +801,23 @@ formatting, usage parsing — so the endpoint exists in exactly one place.
 - Non-Claude Converse entries are reachable here only. `resolve_bedrock_model()`
   filters the registry on `provider == "anthropic"`, so `/v1/messages` cannot see
   Nemotron, Qwen3 or Ergo and never has to answer for a non-Anthropic wire shape.
-- Entries the route cannot serve are rejected before the reservation: a
-  `served_by == "vllm"` entry whose `wire_protocol` is `responses` (there is no
-  self-hosted equivalent of Bedrock's own OpenAI-Responses surface — a vLLM
-  entry is only servable here on `wire_protocol == "messages"`, dispatched
-  directly to `backend/mvp/serving/vllm.py` the same way a Bedrock entry is
-  dispatched directly to Bedrock, with no InfraRouter failover either way),
-  `virtual` pool placeholders (never a charge-of-record model), and a
-  `served_by == "vllm"` entry whose endpoint is not currently servable
-  (`HYBRID_SERVING_ENABLED` off, or its `endpoint_key` not allowlisted) all
-  return HTTP 400, and an unknown `wire_protocol` returns 500 rather than
-  defaulting to a transport.
+- Two categories of entry the route cannot serve at all are rejected before
+  the reservation, with HTTP 400: a `served_by == "vllm"` entry whose
+  `wire_protocol` is `responses` (there is no self-hosted equivalent of
+  Bedrock's own OpenAI-Responses surface — a vLLM entry is only servable here
+  on `wire_protocol == "messages"`, dispatched directly to
+  `backend/mvp/serving/vllm.py` the same way a Bedrock entry is dispatched
+  directly to Bedrock, with no InfraRouter failover either way), and `virtual`
+  pool placeholders (never a charge-of-record model). An unknown
+  `wire_protocol` returns 500 rather than defaulting to a transport.
+- A third category — a `served_by == "vllm"` entry whose endpoint is not
+  currently servable (`HYBRID_SERVING_ENABLED` off, or its `endpoint_key` not
+  allowlisted) — bypasses the chain/catalog's own servability filter (this
+  direct-dispatch path has no catalog to filter it), so it can only be
+  re-checked after the reservation is opened; it also returns HTTP 400, with
+  the reservation released via `claim_not_submitted()` before the response is
+  sent, the same release path #387's thinking-type check and #395's
+  max_output_tokens check already use.
 - On a streamed OpenAI-compatible request the gateway forces
   `stream_options.include_usage`. Without it an OpenAI-compatible stream carries
   no usage block, so every streamed request would settle at zero — a full refund

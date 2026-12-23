@@ -579,7 +579,14 @@ def chat_completions(
         or (_entry_served_by == "vllm" and entry.wire_protocol != "messages")
         or getattr(entry, "virtual", False)
     ):
-        raise HTTPException(status_code=400, detail={"error": {"message": f"model '{body.model}' is not servable by this route", "type": "invalid_request_error", "code": "invalid_model"}})
+        if _entry_served_by == "vllm" and entry.wire_protocol != "messages":
+            _msg = (
+                f"model '{body.model}' is not servable by this route: self-hosted "
+                f"models require wire_protocol=\"messages\" here"
+            )
+        else:
+            _msg = f"model '{body.model}' is not servable by this route"
+        raise HTTPException(status_code=400, detail={"error": {"message": _msg, "type": "invalid_request_error", "code": "invalid_model"}})
     if entry.wire_protocol not in ("messages", "responses"):
         # Fail fast rather than defaulting to a transport: a new wire_protocol that
         # silently fell through to one of these two would be misrouted.
@@ -1016,11 +1023,21 @@ def chat_completions(
         # call `.get` on `None` and crash inside this `except` block instead of
         # returning the intended 502 -- `bedrock_error_code` checks the shape
         # at every step rather than assuming it.
-        status, message = bedrock_client_error_status_and_message(
-            error_code=bedrock_error_code(e),
-            sanitized_message=sanitize_exception_message(str(e)),
-            forwarded_fields=tuple(sorted((kwargs.get("additionalModelRequestFields") or {}).keys())),
-        )
+        #
+        # `VllmClientError` is split out first, same reasoning as `mvp.
+        # anthropic.messages`'s identical branch: it means the self-hosted
+        # endpoint rejected the REQUEST (a 4xx it returned), not that the
+        # transport failed, and `bedrock_error_code` returning `None` for it
+        # must not fall into the generic "every other non-ClientError
+        # exception here is a 502" path below.
+        if _is_vllm and isinstance(e, _vllm.VllmClientError):
+            status, message = 400, sanitize_exception_message(str(e))
+        else:
+            status, message = bedrock_client_error_status_and_message(
+                error_code=bedrock_error_code(e),
+                sanitized_message=sanitize_exception_message(str(e)),
+                forwarded_fields=tuple(sorted((kwargs.get("additionalModelRequestFields") or {}).keys())),
+            )
         # "invalid_request_error" when the REQUEST was the problem (400): the
         # existing "api_error"/"upstream_error" labels both say "it broke
         # upstream", which is false for a request Bedrock rejected outright and

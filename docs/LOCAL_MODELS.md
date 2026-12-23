@@ -37,8 +37,11 @@ bound to `127.0.0.1` only, behind a local gateway with
 | `POST /v1/chat/completions` | either, on a `wire_protocol="responses"` entry | **Rejected before any reservation** (`400 invalid_model`). There is no self-hosted equivalent of Bedrock's own OpenAI-Responses surface; see below. |
 | `thinking` on an entry whose `thinking_types` does not list it | either route | `400`, before the local model is ever called. No charge. |
 | `max_tokens` above the entry's own `max_output_tokens` | either route | `400`, before the local model is ever called. No charge. |
-| Over-budget request | `stream: true` | `402`, before the local model is ever called. No charge. |
+| Over-budget request | either route, either mode | `402`, before the local model is ever called. No charge. |
 | Local server stopped mid-flight | `stream: true` | Clean in-band SSE error, no fabricated success — but the reservation is still charged (see below; this is not specific to hybrid serving). |
+| Local server stopped mid-flight | `stream: false` | Clean `502` from `vllm_invoke_blocking`'s own exception taxonomy (connect/timeout/5xx/429 → `ConnectionError`/`TimeoutError`; a malformed frame or a clean end with no usage chunk → the same), not a fabricated success — the reservation is still charged, same posture as the streaming row above. |
+| Local server rejects the request itself (its own `4xx`, e.g. prompt + `max_tokens` over its `--max-model-len`) | either mode | Clean `400`, not `502` — the request was rejected, never ran, and retrying/failing over cannot help; the reservation is released the same way a `400` from this gateway's own pre-dispatch checks above is. |
+| `tools`/`tool_choice`, or a prior turn's `toolUse`/`toolResult` content block | either route | `400`, before the local model is ever called. No charge. P0 is text-only on this transport; see `backend/mvp/serving/vllm.py`'s `_converse_to_openai`. |
 
 ## Step by step
 

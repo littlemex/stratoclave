@@ -1493,14 +1493,26 @@ def messages(
         # already takes for them -- reusing it here keeps the status/
         # message mapping identical across both transports for the one
         # error taxonomy that is not `ClientError`-shaped.
+        #
+        # `VllmClientError` is split out FIRST, ahead of that shared
+        # fallback: it means the self-hosted endpoint rejected the REQUEST
+        # (a 4xx it returned), not that the connection/transport failed, and
+        # the generic `error_code is None -> 502` path below cannot tell the
+        # two apart. A deterministic bad request reported as 502 looks
+        # retryable to an SDK that retries 5xx, which would reserve credit
+        # again for a request that can never succeed -- see
+        # `_sse_error_type_and_message`'s identical reasoning.
         _run_ending(hold.claim_unobserved(exc=e))
         from core.error_handler import sanitize_exception_message
 
-        status, message = bedrock_client_error_status_and_message(
-            error_code=bedrock_error_code(e),
-            sanitized_message=sanitize_exception_message(str(e)),
-            forwarded_fields=tuple(sorted((kwargs.get("additionalModelRequestFields") or {}).keys())),
-        )
+        if isinstance(e, _vllm.VllmClientError):
+            status, message = 400, sanitize_exception_message(str(e))
+        else:
+            status, message = bedrock_client_error_status_and_message(
+                error_code=bedrock_error_code(e),
+                sanitized_message=sanitize_exception_message(str(e)),
+                forwarded_fields=tuple(sorted((kwargs.get("additionalModelRequestFields") or {}).keys())),
+            )
         error_type = "invalid_request_error" if status == 400 else "api_error"
         raise HTTPException(status_code=status, detail={"type": error_type, "message": message})
     except Exception as e:
