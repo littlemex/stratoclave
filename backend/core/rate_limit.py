@@ -307,16 +307,15 @@ def check_derive_rate_limit(user_id: str) -> None:
 # named `replaces_key_id` to already be a direct, ephemeral child of the
 # calling key before this bucket is even reached. The owner-wide 30/hour
 # mint budget would otherwise be shared across every concurrently-running
-# job this owner has, and does not scale with job count (decisions/
-# key-mint-rate.md's own worked arithmetic, Issue #139) -- bucketing
+# job this owner has, and does not scale with job count -- bucketing
 # replacement by a stable per-chain identifier instead gives EACH job its
 # own independent budget.
 #
 # `API_KEY_REPLACE_RATE_LIMIT` bounds one chain's own replace volume (a
 # runaway reconcile loop replacing the SAME job's key over and over).
 # `API_KEY_REPLACE_OWNER_RATE_LIMIT` is a SEPARATE, coarser backstop on the
-# owner as a whole (decisions/key-mint-rate.md, Opus 5.6 review round 1,
-# blocker: without this, a compromised owner key could mint an unbounded
+# owner as a whole (Issue #139 review, blocker: without this, a
+# compromised owner key could mint an unbounded
 # NUMBER of chains over time, each individually narrow, and keep every one
 # of them alive indefinitely at its own per-chain rate -- there was nothing
 # capping how many chains could exist). It is checked BEFORE the chain is
