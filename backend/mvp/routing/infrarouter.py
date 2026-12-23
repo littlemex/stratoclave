@@ -42,9 +42,21 @@ _MAX_DELAY_S = 2.0
 # every attempt through this guard failed over, retried, and failed over
 # again (#354). Deriving this from the SAME documented boundary — instead
 # of a second, independent number that can silently drift shorter than
-# what Bedrock itself is explicitly allowed to take — means a legitimate
-# call is never cut off before the transport's own client would have given
-# up on it anyway. `_peek_first_event` remains a useful backstop for a
+# what Bedrock itself is explicitly allowed to take — meant, before the
+# round-3 fix below unified `_attempt_invoke` and `_peek_first_event`
+# under one `wait_for`, that a legitimate call was never cut off before
+# the transport's own client would have given up on the first-event read
+# specifically (back then this guard timed only the peek). After
+# unification, `_FIRST_EVENT_TIMEOUT_S` is a budget for BOTH steps
+# together (opening the connection and receiving headers, THEN waiting for
+# the first content event) — so a connection that is slow to open can now
+# leave less than a full `READ_TIMEOUT_SECONDS` for the first-event wait,
+# and this guard can in principle fire before the transport's own
+# connect-timeout-plus-read-timeout budget would have. That tradeoff is
+# accepted deliberately (see the round-3 comment on `CHAIN_DEADLINE_SECONDS`
+# below): the alternative is exactly the bug the round-3 fix closes, where
+# a hang is not always caught within `_FIRST_EVENT_TIMEOUT_S` of this
+# attempt starting. `_peek_first_event` remains a useful backstop for a
 # genuinely hung connection (in particular for the vLLM branch, whose own
 # much tighter `_READ_TIMEOUT_S` in `serving/vllm.py` reaps a dead
 # connection well before this guard would ever need to fire).
@@ -77,9 +89,21 @@ _FIRST_EVENT_TIMEOUT_S = float(_BEDROCK_READ_TIMEOUT_S)
 # earlier version of this fix left `_attempt_invoke` unbounded before the
 # peek's own (separate) timer started, which could silently add far more
 # than 2.0s before the deadline check below ever saw it. With that unified,
-# `+ 2.0` only needs to cover this loop's own per-attempt overhead (cooldown
-# bookkeeping, building the next attempt's kwargs) — genuinely small,
-# non-network time.
+# a hang on a GIVEN attempt is always caught within `_FIRST_EVENT_TIMEOUT_S`
+# of that attempt starting, so `+ 2.0` does not need to absorb any part of
+# `_FIRST_EVENT_TIMEOUT_S` itself. It still needs to cover more than "this
+# loop's own per-attempt overhead" alone, though: an EARLIER attempt on the
+# SAME target that failed fast (a retryable error, not a hang) also spends
+# wall-clock time — its own latency plus this loop's backoff sleep between
+# retries — before this attempt even starts, and that time comes out of the
+# same budget. `+ 2.0` covers cooldown bookkeeping, building the next
+# attempt's kwargs, AND one such earlier fast-failing attempt's latency
+# plus backoff — not network time for the CURRENT attempt, which is what
+# `_FIRST_EVENT_TIMEOUT_S` itself already bounds, but not zero-cost either.
+# A target whose earlier attempts are slow-to-fail (not hung) can still
+# exhaust this margin before a hang on a later attempt is even reached;
+# unchanged from before this PR (the same margin, 2.0, sat between 10.0 and
+# the old 12.0), so this is a pre-existing limitation, not a regression.
 #
 # This does NOT make failover "fast" again — once started, the NEXT
 # attempt's own invoke+peek is bounded independently (this deadline is not

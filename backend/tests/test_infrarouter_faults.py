@@ -386,6 +386,84 @@ class TestChainDeadlineStaysAheadOfFirstEventTimeout:
         assert routed.attempt_facts[-1].outcome == "success"
         assert len(events) == 2
 
+    def test_a_slow_to_open_then_hanging_primary_still_fails_over(self, monkeypatch):
+        """Round-3 review (#354): the test above feeds a stream that is
+        already "open" (converse_stream returns immediately) and only then
+        hangs. That exercises the margin's own fixed overhead, but does
+        NOT exercise what `route_stream`'s round-3 fix actually changed —
+        whether time spent INSIDE `_attempt_invoke` (i.e. inside
+        `converse_stream` itself, before a stream object even exists)
+        counts against `_FIRST_EVENT_TIMEOUT_S` or is free, unbounded time
+        tacked on BEFORE that guard's own clock starts.
+
+        Values are chosen so the two possible designs disagree on the
+        outcome, not just on timing: with `_FIRST_EVENT_TIMEOUT_S = 1.0`
+        and `_CHAIN_DEADLINE_S = 1.5`, a primary whose `converse_stream`
+        itself blocks for 0.8s before returning a stream that then never
+        yields --
+          - the PRE-round-3 design (two independent timers: an unbounded
+            `_attempt_invoke` followed by `_peek_first_event`'s own,
+            separate `wait_for(_FIRST_EVENT_TIMEOUT_S)`) only discovers the
+            hang at 0.8 + 1.0 = 1.8s -- past the 1.5s chain deadline, so
+            the very next deadline check breaks out of the `for target`
+            loop WITHOUT ever attempting the healthy second target;
+          - the round-3 design (one `wait_for(_invoke_and_peek(),
+            timeout=_FIRST_EVENT_TIMEOUT_S)` wrapping the invoke AND the
+            peek together) discovers the hang at exactly 1.0s -- still
+            inside the 1.5s deadline -- and fails over.
+
+        This is the test the round-3 review asked for: a regression test
+        that would have failed against the pre-round-3 code, not merely
+        one that happens to still pass under both.
+        """
+        from unittest.mock import MagicMock, patch
+
+        from mvp.routing import chains, infrarouter
+
+        shrunk_first_event_s = 1.0
+        slow_open_s = 0.8  # time converse_stream() itself blocks before returning
+        monkeypatch.setattr(infrarouter, "_FIRST_EVENT_TIMEOUT_S", shrunk_first_event_s)
+        monkeypatch.setattr(infrarouter, "_CHAIN_DEADLINE_S", shrunk_first_event_s + 0.5)
+
+        monkeypatch.setenv("BEDROCK_REGION", "us-east-1")
+        monkeypatch.setenv("STRATOCLAVE_FAILOVER_REGIONS", "us-west-2")
+        chains.reset_catalog()
+
+        def slow_then_hang(**_kwargs):
+            time.sleep(slow_open_s)
+            return {"stream": infrarouter._never_yields()}
+
+        def mock_client(region):
+            c = MagicMock()
+            if region == "us-east-1":
+                c.converse_stream.side_effect = slow_then_hang
+            else:
+                c.converse_stream.return_value = {"stream": _mock_stream()}
+            return c
+
+        with patch("mvp.routing.infrarouter.bedrock_client", side_effect=mock_client):
+            async def run():
+                routed = await route_stream(_req(rid="rslowhang"))
+                events = [e async for e in routed.events]
+                return routed, events
+
+            routed, events = asyncio.run(run())
+
+        chains.reset_catalog()
+
+        assert routed.target.region == "us-west-2", (
+            "a primary that is slow to open its stream, and then hangs, "
+            "must still fail over to the healthy second target -- it must "
+            "not consume so much of the chain deadline opening the "
+            "connection that no attempt at the second target is ever made"
+        )
+        assert any(
+            a.outcome == "failover" and a.target.region == "us-east-1"
+            for a in routed.attempt_facts
+        ), "the slow-then-hung primary must be classified as a failover attempt"
+        assert routed.attempt_facts[-1].outcome == "success"
+        assert len(events) == 2
+
 
 class TestFirstEventCommit:
     def test_mid_stream_failure_no_retry(self):
