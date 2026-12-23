@@ -473,6 +473,7 @@ sclv claude -- "Summarize this repository"</pre></div>
         <details class="more" style="margin-top:0;border-top:0"><summary data-t="ob.other">Other tools and the three endpoints</summary><div class="body">
         <div class="tabs" translate="no" role="tablist" aria-label="Setup by tool" data-t-aria="tools.tablist">
           <button role="tab" aria-selected="true" aria-controls="tp0" id="tb0">codex</button>
+          <button role="tab" aria-selected="false" aria-controls="tp3" id="tb3" tabindex="-1">opencode</button>
           <button role="tab" aria-selected="false" aria-controls="tp1" id="tb1" tabindex="-1">Anthropic SDK</button>
           <button role="tab" aria-selected="false" aria-controls="tp2" id="tb2" tabindex="-1">OpenAI SDK</button>
         </div>
@@ -480,6 +481,11 @@ sclv claude -- "Summarize this repository"</pre></div>
           <div class="codewrap"><div class="codehead"><button class="copy" type="button" data-t="copy">Copy</button></div>
 <pre class="term">sclv codex -- "Summarize this repository"</pre></div>
           <p class="muted" style="font-size:14px;margin-top:10px" data-t="tools.n3">Mints a key that can only call the Responses API; your <code>~/.codex/config.toml</code> is untouched.</p>
+        </div>
+        <div role="tabpanel" id="tp3" aria-labelledby="tb3" hidden>
+          <div class="codewrap"><div class="codehead"><button class="copy" type="button" data-t="copy">Copy</button></div>
+<pre class="term">sclv opencode -- run "Summarize this repository"</pre></div>
+          <p class="muted" style="font-size:14px;margin-top:10px" data-t="tools.n4">Mints a key covering both the Messages and the Responses scopes, because one opencode session can switch between an Anthropic and an OpenAI model; your <code>opencode.json</code> is never touched.</p>
         </div>
         <div role="tabpanel" id="tp1" aria-labelledby="tb1" hidden>
           <div class="codewrap"><div class="codehead"><button class="copy" type="button" data-t="copy">Copy</button></div>
@@ -1047,8 +1053,9 @@ STRATOCLAVE_PRIVATE_ALLOWED_PRINCIPALS=arn:aws:iam::123456789012:root</pre></div
       <div class="tf-step">
         <div class="tf-n">1</div>
         <h3 data-t="ag.s1">A key for one subprocess</h3>
-        <div class="codewrap"><pre class="term wrap">stratoclave claude --model claude-opus-5-5 -- "Refactor this module"
-stratoclave codex --model openai.gpt-5.6-sol -- "Add tests for this module"</pre></div>
+        <div class="codewrap"><pre class="term wrap">stratoclave claude --model claude-opus-5 -- "Refactor this module"
+stratoclave codex --model openai.gpt-5.6-sol -- "Add tests for this module"
+stratoclave opencode --model openai.gpt-6.2-sol -- run "Review this module"</pre></div>
         <p class="muted" data-t="ag.s1p">The wrapper mints an ephemeral <code>sk-stratoclave-*</code> key limited to <code>messages:send</code> (or <code>responses:send</code> for codex) with a 30-minute expiry (the ephemeral-key ceiling is 60 minutes), hands it to the subprocess as <code>ANTHROPIC_API_KEY</code> or <code>STRATOCLAVE_OPENAI_KEY</code>, and revokes it on exit.</p>
       </div>
       <div class="tf-step">
@@ -1349,6 +1356,7 @@ Object.assign(window.__JA, {
 'tools.n1': 'アプリのコードは変えません。キーは CLI か Web コンソールで発行します。',
 'tools.n2': 'Chat Completions を使うときは、向け先を <code>https://your-deployment/v1</code> にします。',
 'tools.n3': 'Responses API だけを呼べるキーを発行します。<code>~/.codex/config.toml</code> は書き換えません。',
+'tools.n4': 'opencode は 1 つのセッションで Anthropic と OpenAI のモデルを切り替えられるので、Messages と Responses の両方を呼べるキーを発行します。<code>opencode.json</code> は書き換えません。',
 
 'ui.eyebrow': 'Web コンソール',
 'ui.h': '台帳が知っていることを、1 つの画面で。',

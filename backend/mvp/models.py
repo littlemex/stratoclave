@@ -38,9 +38,14 @@ logger = get_logger(__name__)
 
 # MVP default for the Anthropic Messages route. OpenAI route uses its own
 # default sourced from `DEFAULT_CODEX_MODEL` env, resolved at the CLI/CDK layer.
+# The literal fallback here is kept in sync with
+# iac/lib/region-config.ts::DEFAULT_BEDROCK_MODEL_FALLBACK and
+# well_known.py::_DEFAULT_CLI_MODEL_FALLBACK -- same env var, same model, so a
+# deployment that never sets DEFAULT_BEDROCK_MODEL resolves requests against
+# the same model the CLI was told to advertise.
 DEFAULT_MODEL = os.getenv(
     "DEFAULT_BEDROCK_MODEL",
-    "us.anthropic.claude-opus-4-7",
+    "us.anthropic.claude-opus-5",
 )
 
 

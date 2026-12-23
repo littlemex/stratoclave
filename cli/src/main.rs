@@ -91,8 +91,10 @@ enum Commands {
     /// Launch opencode (sst/opencode) via Stratoclave proxy
     Opencode {
         /// Override the starting model (`provider/model` is resolved
-        /// automatically; pass just the model id, e.g. "openai.gpt-6.2-sol"
-        /// or "us.anthropic.claude-opus-4-7").
+        /// automatically; pass just the model id). Omit to start on the
+        /// deployment's advertised Anthropic default; see `GET /v1/models`
+        /// and `GET /openai/v1/models` on your own deployment for the
+        /// current list.
         #[arg(long)]
         model: Option<String>,
         /// Attribution group id (x-sc-group-id header), [A-Za-z0-9._:-]{1,64}.
@@ -121,8 +123,9 @@ enum Commands {
     },
     /// Launch OpenAI codex via Stratoclave proxy
     Codex {
-        /// Override model ID (e.g. openai.gpt-5.6-sol). Omit to use the
-        /// deployment's advertised default, or `stratoclave.default_codex_model`.
+        /// Override model ID. Omit to use the deployment's advertised
+        /// default (`stratoclave.default_codex_model`, from
+        /// `GET /.well-known/stratoclave-config`).
         #[arg(long)]
         model: Option<String>,
         /// Attribution group id (x-sc-group-id header), [A-Za-z0-9._:-]{1,64}.

@@ -8,6 +8,17 @@
 use anyhow::{anyhow, Result};
 use std::env;
 
+/// Last-resort default for `default_model` when neither an env var nor
+/// `~/.stratoclave/config.toml` names one — i.e. a CLI that has never run
+/// `stratoclave setup` against this (or any) deployment. Kept in sync with
+/// the backend's own last-resort (`well_known.py::_DEFAULT_CLI_MODEL_FALLBACK`,
+/// `"us.anthropic.claude-opus-5"` there — same model, the CLI spells it
+/// without the `us.` inference-profile prefix, both are registered aliases
+/// of the same registry entry) only in the sense that both must resolve to a
+/// model this gateway actually serves; the two literals are allowed to drift
+/// in exact spelling; they must not drift into naming different tiers.
+const DEFAULT_MODEL_FALLBACK: &str = "claude-opus-5";
+
 /// Last-resort default for `default_codex_model` when neither an env var nor
 /// `~/.stratoclave/config.toml` names one — i.e. a CLI that has never run
 /// `stratoclave setup` against this (or any) deployment. Kept in sync with
@@ -73,7 +84,7 @@ impl MvpConfig {
                     .as_ref()
                     .and_then(|c| c.default_model.clone())
             })
-            .unwrap_or_else(|| "claude-opus-4-7".to_string());
+            .unwrap_or_else(|| DEFAULT_MODEL_FALLBACK.to_string());
 
         // 3. Default codex / OpenAI model.
         let default_codex_model = env::var("STRATOCLAVE_DEFAULT_CODEX_MODEL")

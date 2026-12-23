@@ -969,7 +969,7 @@ Response shape (schema_version = `"1"`):
     "region": "us-east-1"
   },
   "cli": {
-    "default_model": "us.anthropic.claude-opus-4-7",
+    "default_model": "us.anthropic.claude-opus-5",
     "callback_port": 18080,
     "codex": {
       "default_model": "openai.gpt-5.6-sol",

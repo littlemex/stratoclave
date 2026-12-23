@@ -103,6 +103,17 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Changed
 
+- The CLI's advertised default model moves from `us.anthropic.claude-opus-4-7` to
+  `us.anthropic.claude-opus-5`: the `.well-known/stratoclave-config` fallback
+  (`well_known.py::_DEFAULT_CLI_MODEL_FALLBACK`), the Anthropic Messages route's own
+  fallback (`models.py::DEFAULT_MODEL`), and the CLI's own last-resort default
+  (`cli/src/mvp/config.rs`) all now agree with the fallback `iac` has used since Opus 5
+  was onboarded (`iac/lib/region-config.ts::DEFAULT_BEDROCK_MODEL_FALLBACK`). Only a
+  deployment that never sets `DEFAULT_BEDROCK_MODEL` and a CLI that never ran
+  `stratoclave setup` are affected; either one moves the applicable fallback. Set
+  `DEFAULT_BEDROCK_MODEL` (backend/iac) or `STRATOCLAVE_DEFAULT_MODEL` (CLI) to keep the
+  previous default.
+
 - `STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED` is on by default outside a local environment,
   and the CDK app writes `true` unless `-c stsScopeProbeRequired=false` is given. After
   upgrading, a sign-in with temporary AWS credentials needs CLI 0.2.2 or later and a
