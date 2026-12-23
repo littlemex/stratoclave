@@ -273,7 +273,11 @@ class TestFieldBoundsAreNoLongerThePerModelCap:
 
 @dataclass
 class _FakeUser:
-    user_id: str = "user-22222222-2222-2222-2222-222222222222"
+    # Must match `seed_active_tenant`'s seeded identity (user_id +
+    # tenant_id="default-org"), the same pairing #387's own test file uses --
+    # a mismatch here makes the identity-provisioning check 403 before this
+    # fix's max_tokens check ever runs, independent of anything it does.
+    user_id: str = "user-11111111-1111-1111-1111-111111111111"
     org_id: str = "default-org"
     email: str = "test@example.com"
     roles: Optional[list] = None
