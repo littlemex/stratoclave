@@ -53,13 +53,15 @@ run_case() {
 
   local W
   W="$(mktemp -d)"
-  mkdir -p "$W/scripts" "$W/lib"
-  cp "$TARGET" "$W/scripts/generate-config.sh"
-  chmod +x "$W/scripts/generate-config.sh"
   # generate-config.sh sources ../../iac/scripts/lib/stack-names.sh
-  # relative to its own directory -- replicate that depth: W/scripts is
-  # cli/scripts, so the lib needs to land at W/iac/scripts/lib/.
-  mkdir -p "$W/iac/scripts/lib"
+  # relative to its own directory. That's two levels up from where it
+  # actually lives (cli/scripts -> cli -> repo root), so the isolated
+  # copy must sit at the same depth below $W -- not directly under
+  # $W/scripts, which is only one level and sends the real script's
+  # "../../" one directory too high (out of $W entirely).
+  mkdir -p "$W/cli/scripts" "$W/iac/scripts/lib"
+  cp "$TARGET" "$W/cli/scripts/generate-config.sh"
+  chmod +x "$W/cli/scripts/generate-config.sh"
   cp "$REPO_ROOT/iac/scripts/lib/stack-names.sh" "$W/iac/scripts/lib/stack-names.sh"
 
   cat > "$W/outputs.json" <<EOF
@@ -74,8 +76,8 @@ run_case() {
 }
 EOF
 
-  CONFIG_TOML="$W/scripts/config.toml"
-  LAST_OUT="$(cd "$W" && STRATOCLAVE_PREFIX="$prefix_env" OUTPUTS_FILE="$W/outputs.json" CONFIG_OUTPUT="$CONFIG_TOML" bash "$W/scripts/generate-config.sh" 2>&1)"
+  CONFIG_TOML="$W/cli/scripts/config.toml"
+  LAST_OUT="$(cd "$W" && STRATOCLAVE_PREFIX="$prefix_env" OUTPUTS_FILE="$W/outputs.json" CONFIG_OUTPUT="$CONFIG_TOML" bash "$W/cli/scripts/generate-config.sh" 2>&1)"
   LAST_RC=$?
   if [ -f "$CONFIG_TOML" ]; then
     CONFIG_TOML_CONTENTS="$(cat "$CONFIG_TOML")"
@@ -98,9 +100,9 @@ assert_contains "custom-prefix client_id reached config.toml" "$CONFIG_TOML_CONT
 
 echo "=== outputs.json keyed by the OLD PascalCase names: must still fail clearly, not silently write an empty config.toml ==="
 W2="$(mktemp -d)"
-mkdir -p "$W2/scripts" "$W2/iac/scripts/lib"
-cp "$TARGET" "$W2/scripts/generate-config.sh"
-chmod +x "$W2/scripts/generate-config.sh"
+mkdir -p "$W2/cli/scripts" "$W2/iac/scripts/lib"
+cp "$TARGET" "$W2/cli/scripts/generate-config.sh"
+chmod +x "$W2/cli/scripts/generate-config.sh"
 cp "$REPO_ROOT/iac/scripts/lib/stack-names.sh" "$W2/iac/scripts/lib/stack-names.sh"
 cat > "$W2/outputs.json" <<'EOF'
 {
@@ -108,7 +110,7 @@ cat > "$W2/outputs.json" <<'EOF'
   "StratoclaveAlbStack": { "AlbDnsName": "stub-alb.us-east-1.elb.amazonaws.com" }
 }
 EOF
-LAST_OUT="$(cd "$W2" && OUTPUTS_FILE="$W2/outputs.json" CONFIG_OUTPUT="$W2/scripts/config.toml" bash "$W2/scripts/generate-config.sh" 2>&1)"
+LAST_OUT="$(cd "$W2" && OUTPUTS_FILE="$W2/outputs.json" CONFIG_OUTPUT="$W2/cli/scripts/config.toml" bash "$W2/cli/scripts/generate-config.sh" 2>&1)"
 LAST_RC=$?
 assert_eq "PascalCase-keyed outputs.json: script fails" "1" "$LAST_RC"
 assert_contains "failure message names the stack key it looked under" "$LAST_OUT" "stratoclave-cognito"
