@@ -1146,8 +1146,8 @@
    "anchor": "boundary:'not' is the limit stated in the sentence"
   },
   {
-   "id": "cl-e91923a74c6c",
-   "claim": "- Entries the route cannot serve are rejected before the reservation: `served_by != \"bedrock\"` (self-hosted vLLM has no Bedrock region) and `virtual` pool placeholders (never a charge-of-record model) return HTTP 400, and an unknown `wire_protocol` returns 500 rather than defaulting to a transport.",
+   "id": "cl-c75512a57507",
+   "claim": "- Entries the route cannot serve are rejected before the reservation: a `served_by == \"vllm\"` entry whose `wire_protocol` is `responses` (there is no self-hosted equivalent of Bedrock's own OpenAI-Responses surface — a vLLM entry is only servable here on `wire_protocol == \"messages\"`, dispatched directly to `backend/mvp/serving/vllm.py` the same way a Bedrock entry is dispatched directly to Bedrock, with no InfraRouter failover either way), `virtual` pool placeholders (never a charge-of-record model), and a `served_by == \"vllm\"` entry whose endpoint is not currently servable (`HYBRID_SERVING_ENABLED` off, or its `endpoint_key` not allowlisted) all return HTTP 400, and an unknown `wire_protocol` returns 500 rather than defaulting to a transport.",
    "anchor": "contract:C1.3@1c9459ea,C13.1@71541376"
   },
   {

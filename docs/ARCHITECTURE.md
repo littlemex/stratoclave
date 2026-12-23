@@ -801,11 +801,17 @@ formatting, usage parsing — so the endpoint exists in exactly one place.
 - Non-Claude Converse entries are reachable here only. `resolve_bedrock_model()`
   filters the registry on `provider == "anthropic"`, so `/v1/messages` cannot see
   Nemotron, Qwen3 or Ergo and never has to answer for a non-Anthropic wire shape.
-- Entries the route cannot serve are rejected before the reservation:
-  `served_by != "bedrock"` (self-hosted vLLM has no Bedrock region) and
-  `virtual` pool placeholders (never a charge-of-record model) return HTTP 400,
-  and an unknown `wire_protocol` returns 500 rather than defaulting to a
-  transport.
+- Entries the route cannot serve are rejected before the reservation: a
+  `served_by == "vllm"` entry whose `wire_protocol` is `responses` (there is no
+  self-hosted equivalent of Bedrock's own OpenAI-Responses surface — a vLLM
+  entry is only servable here on `wire_protocol == "messages"`, dispatched
+  directly to `backend/mvp/serving/vllm.py` the same way a Bedrock entry is
+  dispatched directly to Bedrock, with no InfraRouter failover either way),
+  `virtual` pool placeholders (never a charge-of-record model), and a
+  `served_by == "vllm"` entry whose endpoint is not currently servable
+  (`HYBRID_SERVING_ENABLED` off, or its `endpoint_key` not allowlisted) all
+  return HTTP 400, and an unknown `wire_protocol` returns 500 rather than
+  defaulting to a transport.
 - On a streamed OpenAI-compatible request the gateway forces
   `stream_options.include_usage`. Without it an OpenAI-compatible stream carries
   no usage block, so every streamed request would settle at zero — a full refund

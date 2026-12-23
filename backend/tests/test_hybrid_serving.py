@@ -23,10 +23,31 @@ import json
 
 import pytest
 
+from mvp import _bedrock_clients
 from mvp.routing import chains
 from mvp.routing.classify import classify
 from mvp.routing.types import Disposition, Target
 from mvp.serving import vllm
+
+
+# --------------------------------------------------------------------------
+# Read/connect timeout (first-event budget symmetry with Bedrock)
+# --------------------------------------------------------------------------
+
+def test_vllm_timeouts_are_derived_from_bedrocks_own_budget_not_a_second_number():
+    """These used to be an independently-chosen 2.0/8.0 pair, short enough
+    that a real (non-trivial) self-hosted model's first token under load
+    could exceed it and fail over as if the endpoint were dead. They must
+    track `_bedrock_clients`'s own constants -- the same documented
+    "longest plausible silent stretch before a first token" the router's own
+    `_FIRST_EVENT_TIMEOUT_S` derives from -- rather than hold a second, independent
+    copy that can silently drift back to something too short."""
+    assert vllm._CONNECT_TIMEOUT_S == float(_bedrock_clients.CONNECT_TIMEOUT_SECONDS)
+    assert vllm._READ_TIMEOUT_S == float(_bedrock_clients.READ_TIMEOUT_SECONDS)
+    # Not merely equal by coincidence of two small literals: both must be
+    # the real, nontrivial production budget (minutes, not single-digit
+    # seconds) for this assertion to mean what it says.
+    assert vllm._READ_TIMEOUT_S >= 60.0
 
 
 # --------------------------------------------------------------------------

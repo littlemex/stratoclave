@@ -1090,9 +1090,6 @@
   "cl-e8bbe2d2fa24": {
    "first_seen": "seeded from contracts/claims/anchored.json at the point the ratchet was introduced (CONTRACT-claim-coverage item 3)"
   },
-  "cl-e91923a74c6c": {
-   "first_seen": "seeded from contracts/claims/anchored.json at the point the ratchet was introduced (CONTRACT-claim-coverage item 3)"
-  },
   "cl-e9197975739b": {
    "first_seen": "seeded from contracts/claims/anchored.json at the point the ratchet was introduced (CONTRACT-claim-coverage item 3)"
   },
@@ -1659,6 +1656,9 @@
   },
   "cl-6c63835927ea": {
    "first_seen": "docs/DEPLOYMENT.md, Upgrade step: re-run discovery after a rate-card parser fix section (PR #367): states the Caution paragraph's own limit on trusting reconcile --apply's exit code, and the remedy (read the full dry-run output, not only the target profile) that actually matches the risk it names"
+  },
+  "cl-c75512a57507": {
+   "first_seen": "added when docs/ARCHITECTURE.md's chat_completions servability sentence was reworded to describe the widened served_by=\"vllm\" dispatch (messages wire_protocol only, servability-checked before the reservation)"
   }
  },
  "retired": {
@@ -1911,6 +1911,11 @@
    "disposition": "reworded-to",
    "target": "cl-3753105bd497",
    "why": "merging the VPC BPA pre-flight refusal bullets into one per-condition list (PR #353, STRATOCLAVE_ECS_EGRESS 2-phase migration) folded this general summary sentence into cl-3753105bd497, the more specific lead-in sentence that already states what check_vpc_bpa_compatibility reads and when it runs"
+  },
+  "cl-e91923a74c6c": {
+   "disposition": "reworded-to",
+   "target": "cl-c75512a57507",
+   "why": "the sentence was reworded from \"served_by != bedrock is rejected\" to describe the new, narrower rejection (a served_by=\"vllm\" entry is rejected only on wire_protocol=\"responses\" or when its endpoint is not currently servable; otherwise it is now dispatched) now that a served_by=\"vllm\" entry on wire_protocol=\"messages\" is servable from this route"
   }
  },
  "detector": {

@@ -1416,12 +1416,50 @@ def messages(
     if _attempt_md:
         kwargs["requestMetadata"] = _attempt_md
 
+    # Hybrid serving (P0): a served_by="vllm" entry has no route through
+    # `_bedrock_client().converse()` at all -- only the STREAMING branch
+    # above reaches `serving/vllm.py`, via the router. This mirrors that
+    # servability check (`chains._build_catalog`'s own: flag off, or
+    # `endpoint_key` not in the operator allowlist, is unservable) here,
+    # because this call bypasses the chain/catalog entirely and would
+    # otherwise dispatch to a self-hosted endpoint regardless of the master
+    # switch. Checked AFTER the hold is opened (same reasoning as the #395/
+    # #387 checks above) but BEFORE `provider_call_starting()`, so a request
+    # rejected here is "never dispatched" (`claim_not_submitted`), not
+    # "dispatched, outcome unknown" (`claim_unobserved`).
+    _is_vllm = _entry is not None and _entry.served_by == "vllm"
+    # Empty when `_is_vllm` is False: `except () as e:` matches nothing, so the
+    # Bedrock branch's error handling is completely unchanged (a bare
+    # `ConnectionError`/`TimeoutError` there still falls through to the
+    # generic `except Exception` below, exactly as before this file ever
+    # knew about vLLM). Populated inside the `if _is_vllm:` block below so a
+    # name lookup in the `except` clause for the Bedrock branch can never
+    # depend on an import that branch never ran.
+    _vllm_exc_types: tuple = ()
+    if _is_vllm:
+        from .serving import vllm as _vllm
+
+        _vllm_exc_types = (ConnectionError, TimeoutError, RuntimeError, _vllm.VllmClientError)
+        if not _vllm.endpoint_is_servable(_entry.endpoint_key):
+            _run_ending(hold.claim_not_submitted())
+            raise HTTPException(
+                status_code=400,
+                detail={"type": "invalid_model", "message": f"model '{model_id}' is not currently servable"},
+            )
+
     try:
         # About to reach the provider transport: from here a failure may have
         # been billed, before here it cannot have been. See
         # `Hold.provider_call_starting`.
         hold.provider_call_starting()
-        resp = _bedrock_client().converse(**kwargs)
+        if _is_vllm:
+            from .routing.types import Target as _Target
+
+            target = _Target(model_id=model_id, region="self-hosted", served_by="vllm",
+                              endpoint_key=_entry.endpoint_key)
+            resp = _vllm.vllm_invoke_blocking(target, kwargs)
+        else:
+            resp = _bedrock_client().converse(**kwargs)
     except ClientError as e:
         _run_ending(hold.claim_unobserved(exc=e))
         # Sanitize the upstream message before returning it: Bedrock errors
@@ -1445,6 +1483,26 @@ def messages(
         error_type = "invalid_request_error" if status == 400 else "api_error"
         detail: Any = {"type": error_type, "message": message}
         raise HTTPException(status_code=status, detail=detail)
+    except _vllm_exc_types as e:
+        # vLLM's own exception taxonomy (serving/vllm.py's module docstring):
+        # connect failure/timeout, a dead-stream RuntimeError, a malformed
+        # SSE/usage frame, or a VllmClientError (a 4xx the self-hosted
+        # endpoint itself raised). `bedrock_error_code(e)` returns `None`
+        # for all of these (no `.response` attribute), which is the SAME
+        # fallback the streaming path's `_sse_error_type_and_message`
+        # already takes for them -- reusing it here keeps the status/
+        # message mapping identical across both transports for the one
+        # error taxonomy that is not `ClientError`-shaped.
+        _run_ending(hold.claim_unobserved(exc=e))
+        from core.error_handler import sanitize_exception_message
+
+        status, message = bedrock_client_error_status_and_message(
+            error_code=bedrock_error_code(e),
+            sanitized_message=sanitize_exception_message(str(e)),
+            forwarded_fields=tuple(sorted((kwargs.get("additionalModelRequestFields") or {}).keys())),
+        )
+        error_type = "invalid_request_error" if status == 400 else "api_error"
+        raise HTTPException(status_code=status, detail={"type": error_type, "message": message})
     except Exception as e:
         _run_ending(hold.claim_unobserved(exc=e))
         raise
