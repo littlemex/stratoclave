@@ -10,13 +10,15 @@ us-east-1, 2026-12-23): requesting an absurdly high `maxTokens` against every
 Converse (`wire_protocol="messages"`) model family in the registry and
 reading the real ceiling back out of Bedrock's own `ValidationException`
 ("The maximum tokens you requested exceeds the model limit of N"), then
-confirming the boundary both ways (`N` accepted, `N+1` rejected) for a
-sample including `claude-sonnet-5` and `claude-opus-5-6`. Six Claude 3.x /
-Opus-4 families could not be probed this way -- Bedrock answers
-`ResourceNotFoundException` ("this model version has reached the end of its
-life") for all six -- so they stay unconfirmed. The OpenAI-compatible
-Responses surface (`wire_protocol="responses"`) enforces no ceiling at all up
-to 50,000,000 for any model tried, so every `responses` entry stays
+confirming the boundary both ways (`N` accepted, `N+1` rejected) for every
+directly-probed Claude entry, including `claude-sonnet-5` and
+`claude-opus-5-6`. Six Claude 3.x / Opus-4 families could not be probed this
+way -- Bedrock answers `ResourceNotFoundException` ("this model version has
+reached the end of its life") for all six -- so they stay unconfirmed. The
+OpenAI-compatible Responses surface (`wire_protocol="responses"`) enforces no
+ceiling at all up to 50,000,000 for every `responses` entry the probe could
+reach -- every one except `gpt-6.3-astra`, throttled at every value tried and
+so never actually confirmed either way -- so every `responses` entry stays
 unconfirmed too; see `mvp.models.ModelEntry.max_output_tokens`'s own
 docstring for the full probe writeup.
 
@@ -71,6 +73,7 @@ from mvp.models import (
     UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING,
     load_registry,
     max_output_tokens_ceiling,
+    max_output_tokens_rejection,
     resolve_model,
 )
 from mvp.openai_responses import router as responses_router
@@ -120,6 +123,65 @@ class TestMaxOutputTokensCeiling:
         entry = _entry(max_output_tokens=32000)
         assert max_output_tokens_ceiling(entry) == 32000
         assert max_output_tokens_ceiling(entry) < UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING
+
+
+class TestMaxOutputTokensRejection:
+    """Direct tests of `max_output_tokens_rejection` itself -- added after
+    Opus 5.6's second review of this PR pointed out that no test exercised
+    this function directly: every route test below only exercises it
+    THROUGH an HTTP call, and `max_output_tokens_ceiling` (tested above) now
+    has no production caller of its own, so a break in `max_output_tokens_
+    rejection`'s OWN fallback arithmetic -- as opposed to the route-level
+    wiring around it -- would not necessarily be caught anywhere."""
+
+    def test_entry_none_fails_closed_to_the_legacy_flat_ceiling(self):
+        """`entry=None` must behave exactly like a registered-but-
+        unconfirmed entry, not fall through to some larger number -- this is
+        the fail-closed behaviour #395's fix added for a model the registry
+        itself could not resolve."""
+        ceiling, message = max_output_tokens_rejection(None, 999_999, "some-unresolvable-id")
+        assert ceiling == UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING
+        assert str(UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING) in message
+
+    def test_entry_none_message_does_not_claim_a_fact_about_the_model(self):
+        """An unresolvable model's message must not claim the fallback
+        number IS that model's real ceiling -- nothing was ever confirmed
+        about it."""
+        _, message = max_output_tokens_rejection(None, 999_999, "some-unresolvable-id")
+        assert "has not been confirmed" in message
+        assert "is the maximum" not in message
+
+    def test_unconfirmed_entry_fails_closed_and_names_the_model(self):
+        ceiling, message = max_output_tokens_rejection(_entry(), 999_999, "us.anthropic.claude-opus-5")
+        assert ceiling == UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING
+        assert "us.anthropic.claude-opus-5" in message
+        assert "has not been confirmed" in message
+
+    def test_confirmed_entry_uses_its_own_number_and_neutral_wording(self):
+        """The confirmed branch must use Bedrock's own neutral framing
+        ("exceeds the model limit of N") rather than asserting the number
+        IS the model's maximum achievable output -- that stronger claim is
+        true for most confirmed entries but false for
+        `qwen.qwen3-next-80b-a3b`, whose confirmed 262144 is a shared
+        input+output context window, not an independently usable output
+        allowance (see that entry's own `notes`). One message shape has to
+        be honest for every confirmed entry, Qwen included."""
+        ceiling, message = max_output_tokens_rejection(_entry(max_output_tokens=32000), 40_000, "us.anthropic.claude-opus-5")
+        assert ceiling == 32000
+        assert "32000" in message
+        assert "us.anthropic.claude-opus-5" in message
+        assert "is the maximum" not in message
+        assert "exceeds" in message
+
+    def test_param_name_is_echoed_for_a_non_default_field(self):
+        """`/openai/v1/responses` spells this field `max_output_tokens`, not
+        `max_tokens` -- the message must name the field the CALLER actually
+        sent, not assume the Anthropic spelling."""
+        _, message = max_output_tokens_rejection(
+            _entry(max_output_tokens=32000), 40_000, "us.anthropic.claude-opus-5", param="max_output_tokens",
+        )
+        assert "max_output_tokens" in message
+        assert message.count("max_tokens") == 0
 
 
 # ---------------------------------------------------------------------------
@@ -264,9 +326,10 @@ class TestFieldBoundsAreNoLongerThePerModelCap:
 
         Checks BOTH `/v1/messages`'s field and `/v1/chat/completions`'s --
         the highest confirmed ceilings on record (262144: `qwen3-next-80b`,
-        `nemotron-super-3-120b`, `ergo-1.0`) belong to non-Anthropic entries
-        that the Claude-only Messages route can never resolve to in the
-        first place, so checking only that route's field would miss them."""
+        `nemotron-super-3-120b`; 131072: `ergo-1.0`) belong to non-Anthropic
+        entries that the Claude-only Messages route can never resolve to in
+        the first place, so checking only that route's field would miss
+        them."""
         from mvp.anthropic import AnthropicMessagesRequest as _MessagesReq
         from mvp.chat_completions import ChatCompletionsRequest as _ChatReq
 
@@ -447,6 +510,62 @@ class TestMessagesRouteEnforcesThePerModelCeiling:
         mock_bedrock.return_value.converse_stream.assert_not_called()
         mock_routing.return_value.converse_stream.assert_not_called()
 
+    def test_an_unconfirmed_model_is_held_to_the_legacy_flat_ceiling_not_the_pydantic_guard(self, api_client):
+        """Added after Opus 5.6's second review of this PR pointed out that
+        every route test above only exercised a CONFIRMED model's ceiling --
+        none proved the UNCONFIRMED branch's own number end to end. Picks an
+        end-of-life Claude entry (`max_output_tokens=None`, genuinely
+        unconfirmed, not a stand-in for a confirmed value) still resolvable
+        by the registry even though Bedrock itself would now refuse to serve
+        it; the mocked `converse` call here stands in for that real call, so
+        this test is purely about the #395 check, not about EOL handling."""
+        client, mock_bedrock, _, _ = api_client
+        eol_claude = "us.anthropic.claude-opus-4-20250514-v1:0"
+
+        resp = client.post("/v1/messages", json={
+            "model": eol_claude,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING,
+        })
+        assert resp.status_code == 200
+        mock_bedrock.return_value.converse.assert_called_once()
+
+        resp = client.post("/v1/messages", json={
+            "model": eol_claude,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING + 1,
+        })
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert detail["type"] == "invalid_request_error"
+        assert str(UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING) in detail["message"]
+        assert "has not been confirmed" in detail["message"]
+
+    def test_the_named_model_check_fails_closed_when_resolve_model_itself_raises(self, api_client, monkeypatch):
+        """The NAMED-model check's own `try/except ValueError` around
+        `resolve_model` (the defensive branch `max_output_tokens_rejection`'s
+        docstring says "cannot happen for an id the registry itself just
+        resolved") is exercised directly here by forcing it to raise, rather
+        than only trusted by reading the code -- proves the fail-CLOSED
+        behaviour (65536, not the 1,000,000 Pydantic guard) end to end, not
+        just in `max_output_tokens_rejection`'s own unit tests above."""
+        client, mock_bedrock, _, _ = api_client
+
+        def _boom(model_id):
+            raise ValueError(f"no such model: {model_id}")
+
+        monkeypatch.setattr("mvp.anthropic.resolve_model", _boom)
+        resp = client.post("/v1/messages", json={
+            "model": SONNET_5,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING + 1,
+        })
+
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert str(UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING) in detail["message"]
+        mock_bedrock.return_value.converse.assert_not_called()
+
     def test_early_rejection_never_reserves_so_nothing_is_released(self, api_client):
         """The NAMED-model check runs BEFORE any reservation, so a request it
         rejects never opens a hold -- there is nothing to release. Proven by
@@ -468,6 +587,34 @@ class TestMessagesRouteEnforcesThePerModelCeiling:
         mock_reserve.assert_not_called()
         mock_release.assert_not_called()
 
+    def test_reserve_mock_target_is_live_on_an_accepted_request(self, api_client):
+        """Positive control for the patch target `mock_reserve.assert_not_
+        called()` above relies on -- Opus 5.6's second review of this PR
+        pointed out that an `assert_not_called()` passes vacuously if the
+        patched name is not the one the route actually calls (this file's
+        `mvp.anthropic` keeps underscore-aliased names for backward
+        compatibility, so a stale alias is a real risk, not a hypothetical
+        one). An ACCEPTED request must call the SAME patched name at least
+        once, proving the mock is wired to the real call site rather than a
+        name the route no longer uses. `wraps=` the real function rather than
+        replacing it, so the request is accepted exactly as it would be
+        unpatched -- this test is about the PATCH TARGET, not about
+        reimplementing reservation."""
+        import mvp.anthropic as anthropic_module
+
+        client, mock_bedrock, _, _ = api_client
+        real_reserve = anthropic_module._reserve_credit_for_model
+        with patch("mvp.anthropic._reserve_credit_for_model", wraps=real_reserve) as mock_reserve:
+            resp = client.post("/v1/messages", json={
+                "model": SONNET_5,
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 128000,
+            })
+
+        assert resp.status_code == 200
+        mock_bedrock.return_value.converse.assert_called_once()
+        mock_reserve.assert_called_once()
+
     def test_cascade_to_a_lower_ceiling_model_releases_the_reservation_and_400s(
         self, api_client, monkeypatch,
     ):
@@ -476,10 +623,10 @@ class TestMessagesRouteEnforcesThePerModelCeiling:
         on Opus 4.1 (32000) afterwards must still 400, and -- unlike the
         early-rejection case above -- must go through the real release path
         since a hold now exists. This is the gap Opus 5.6's review of this
-        PR found: both `test_rejection_releases_...` tests above only
-        exercised the early, pre-reservation path and would still pass with
-        the post-cascade check (or its `claim_not_submitted()` call) deleted
-        entirely."""
+        PR found: both `test_early_rejection_never_reserves_so_nothing_is_
+        released` tests above only exercised the early, pre-reservation path
+        and would still pass with the post-cascade check (or its
+        `claim_not_submitted()` call) deleted entirely."""
         client, mock_bedrock, _, _ = api_client
         monkeypatch.setattr(
             "mvp.anthropic._selected_bedrock_model", lambda *a, **kw: OPUS_4_1,
@@ -494,8 +641,53 @@ class TestMessagesRouteEnforcesThePerModelCeiling:
         assert resp.status_code == 400
         detail = resp.json()["detail"]
         assert "32000" in detail["message"]
+        # The message must say THIS request was rerouted -- a caller who
+        # named `claude-sonnet-5` and gets rejected at Opus 4.1's 32000 is
+        # not otherwise told the model that rejected them is not the one
+        # they asked for.
+        assert "rerouted" in detail["message"]
+        assert SONNET_5 in detail["message"]
+        assert OPUS_4_1 in detail["message"]
         mock_bedrock.return_value.converse.assert_not_called()
         mock_release.assert_called_once()
+
+    def test_cascade_rejection_actually_refunds_the_balance_not_just_calls_release(
+        self, api_client, monkeypatch,
+    ):
+        """Opus 5.6's second review of this PR pointed out that the test
+        above only proves `_release_pool` was CALLED, not that the tenant's
+        balance actually came back -- a broken release that still calls the
+        function once (e.g. with the wrong amount, or against the wrong
+        key) would pass it. This test does not mock `_release_pool` at all:
+        it lets the real release run against the same DynamoDB mock the
+        reservation debited, and reads the tenant's own `credit_used` field
+        before and after to prove it is restored, not just that some
+        function ran once."""
+        from dynamo.user_tenants import UserTenantsRepository
+
+        user_id = "user-11111111-1111-1111-1111-111111111111"
+        tenant_id = "default-org"
+        repo = UserTenantsRepository()
+        before = repo.get(user_id, tenant_id, consistent_read=True)["credit_used"]
+
+        client, mock_bedrock, _, _ = api_client
+        monkeypatch.setattr(
+            "mvp.anthropic._selected_bedrock_model", lambda *a, **kw: OPUS_4_1,
+        )
+        resp = client.post("/v1/messages", json={
+            "model": SONNET_5,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 128000,
+        })
+
+        assert resp.status_code == 400
+        mock_bedrock.return_value.converse.assert_not_called()
+        after = repo.get(user_id, tenant_id, consistent_read=True)["credit_used"]
+        assert after == before, (
+            "the reservation this rejected request opened must be fully "
+            f"refunded, not left debited: credit_used was {before} before "
+            f"and {after} after"
+        )
 
 
 class TestChatCompletionsRouteEnforcesThePerModelCeiling:
@@ -615,8 +807,31 @@ class TestChatCompletionsRouteEnforcesThePerModelCeiling:
         assert resp.status_code == 400
         detail = resp.json()["detail"]
         assert "32000" in detail["error"]["message"]
+        assert "rerouted" in detail["error"]["message"]
+        assert SONNET_5 in detail["error"]["message"]
+        assert OPUS_4_1 in detail["error"]["message"]
         mock_chat_bedrock.return_value.converse.assert_not_called()
         mock_release.assert_called_once()
+
+    def test_reserve_mock_target_is_live_on_an_accepted_request(self, api_client):
+        """Same positive control as the Messages route's identical test --
+        proves `mvp.chat_completions.reserve_credit_for_model` (imported
+        unaliased here, unlike `mvp.anthropic`'s own underscore alias) is the
+        name the route actually calls."""
+        import mvp.chat_completions as chat_module
+
+        client, _, mock_chat_bedrock, _ = api_client
+        real_reserve = chat_module.reserve_credit_for_model
+        with patch("mvp.chat_completions.reserve_credit_for_model", wraps=real_reserve) as mock_reserve:
+            resp = client.post("/v1/chat/completions", json={
+                "model": SONNET_5,
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 128000,
+            })
+
+        assert resp.status_code == 200
+        mock_chat_bedrock.return_value.converse.assert_called_once()
+        mock_reserve.assert_called_once()
 
 
 class TestResponsesRouteEnforcesThePerModelCeilingWhenOneIsConfirmed:

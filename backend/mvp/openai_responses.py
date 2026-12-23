@@ -622,10 +622,17 @@ async def create_response(
     # route's hold lifecycle to add safely. That gap is real but currently
     # inert: no `responses`-protocol entry has a confirmed `max_output_tokens`
     # yet (the live probe found the OpenAI-compatible endpoint enforces no
-    # ceiling up to 50,000,000 for any of them — see `ModelEntry
+    # ceiling up to 50,000,000 for every `responses` entry it could reach —
+    # all but `gpt-6.3-astra`, which was throttled at every value tried and so
+    # was never actually confirmed either way; see `ModelEntry
     # .max_output_tokens`), so `max_output_tokens_rejection` falls back to the
     # same flat number for every one and a cascade between two `responses`
-    # entries can never disagree.
+    # entries can never disagree. "Currently" is load-bearing, same as in
+    # `mvp.chat_completions`'s identical gap: an operator activating
+    # `max_output_tokens` on a `responses` entry (the loader accepts this
+    # today with no extra restriction for that wire protocol) would make a
+    # cascade on THIS route able to under-reject from that moment on — the
+    # operator action flips this from inert to live, not a code change.
     _named_ceiling, _named_message = max_output_tokens_rejection(
         entry, body.max_output_tokens, entry.bedrock_model_id, param="max_output_tokens",
     )

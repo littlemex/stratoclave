@@ -1254,6 +1254,10 @@ def messages(
     # so the Bedrock call, the pool debit, and the per-model quota all agree. The
     # cascade only ever selects a registry-resolvable `messages`-protocol model
     # (servability filter), so this re-resolve cannot land on the wrong model.
+    # `_pre_cascade_model_id` is kept only so the #395 re-check below can say,
+    # honestly, whether THIS request was rerouted — not to change the
+    # reservation/invoke logic, which already used the cascaded id either way.
+    _pre_cascade_model_id = model_id
     model_id = _selected_bedrock_model(tenants_repo, model_id)
     # Content bytes never depend on which model was selected — only this one
     # field does (see `_survey_and_hash_converse_kwargs`'s module comment) —
@@ -1318,12 +1322,21 @@ def messages(
     # requested `max_tokens` would close this, but that is a change to the
     # cascade's selection policy (P0-11), not to this issue's root cause (a
     # single hardcoded flat ceiling evaluated before any model was known);
-    # left for a follow-up.
+    # left for a follow-up (#397). The message below names the reroute when
+    # `_pre_cascade_model_id` shows one actually happened, so a caller who
+    # gets this 400 is not left thinking the model they named is the one
+    # that rejected them.
     if _entry is not None:
         _final_ceiling, _final_message = max_output_tokens_rejection(
             _entry, body.max_tokens, model_id,
         )
         if body.max_tokens > _final_ceiling:
+            if _pre_cascade_model_id != model_id:
+                _final_message += (
+                    f" (This request was rerouted from '{_pre_cascade_model_id}' "
+                    f"to '{model_id}' before this check ran; retry pinned to "
+                    f"'{_pre_cascade_model_id}' to avoid the reroute.)"
+                )
             # Nothing left this process — the provider was never called — so
             # the reservation is returned, not settled as a zero-cost call.
             # See the comment on `hold` above.

@@ -167,28 +167,41 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
-- `/v1/messages`, `/v1/chat/completions` and `/openai/v1/responses` no longer cap
-  `max_tokens`/`max_output_tokens` at one flat 65536 for every model. Claude Code
-  2.1.348's own default `max_tokens` for `claude-sonnet-5` is 128000 — higher than the
-  flat cap — so every Claude Code call through this gateway 422'd on its first model
-  call. `ModelEntry.max_output_tokens` (`defaults/models.json`) now carries each
-  model's own real Bedrock ceiling, live-probed against `converse`
-  (`ValidationException`'s own message states the exact number) the same way #387
-  populated `thinking_types`; `None` means "not yet confirmed" and falls back to the
-  old flat 65536, so an unconfirmed model's behaviour does not regress. Each route's
-  Pydantic field bound moves from 65536 to 1,000,000 (a pathological-input guard,
-  comfortably above the highest confirmed ceiling, 262144 — not a per-model fact), and
-  the real check runs after the model is resolved, against `mvp.models
-  .max_output_tokens_rejection`, before any reservation (`/v1/messages`,
-  `/v1/chat/completions`, `/openai/v1/responses`) and again after a cascade's final
-  model selection (`/v1/messages`, `/v1/chat/completions`), returning `400
-  invalid_request_error` before any streaming starts. Twenty-five entries (every
-  live Anthropic, Amazon and self-hosted-foundation-model family) gained a confirmed
-  ceiling; six Claude 3.x/Opus-4 families now answer Bedrock's own
+- `/v1/messages`, `/v1/chat/completions` and `/openai/v1/responses` no longer reject
+  a `max_tokens`/`max_output_tokens`/`max_completion_tokens` above 65536 with the
+  same flat `422` for every model. Claude Code 2.1.348's own default `max_tokens`
+  for `claude-sonnet-5` is 128000 — higher than the flat cap — so every Claude Code
+  call through this gateway 422'd on its first model call. `ModelEntry
+  .max_output_tokens` (`defaults/models.json`) now carries each model's own real
+  Bedrock ceiling for 19 entries, live-probed one `converse` call at a time
+  (`ValidationException`'s own message states the exact number, in `us-east-1`
+  only); six more (`fable-5`'s `global.*` id and its five `jp.*` regional siblings)
+  inherit the same number from the sibling entry each is otherwise identical to,
+  rather than being probed independently — see each entry's own `notes`. `None`
+  means "not yet independently confirmed", for three different reasons depending on
+  the entry (see `max_output_tokens_rejection`'s docstring), and falls back to the
+  old flat 65536: an unconfirmed model's `max_tokens`/`max_output_tokens` bound does
+  not regress, though `/v1/chat/completions`'s modern `max_completion_tokens`
+  spelling is now checked against that same fallback for the first time ever on an
+  unconfirmed model — previously it had no bound there at all (see
+  `_build_openai_chat_payload`'s comment). Each route's Pydantic field bound moves
+  from 65536 to 1,000,000 (a pathological-input guard, comfortably above the highest
+  confirmed ceiling, 262144 — not a per-model fact), and the real check runs after
+  the model is resolved, against `mvp.models.max_output_tokens_rejection`, before
+  any reservation (`/v1/messages`, `/v1/chat/completions`, `/openai/v1/responses`)
+  and again after a cascade's final model selection (`/v1/messages`,
+  `/v1/chat/completions`), returning `400 invalid_request_error` before any
+  streaming starts. Twenty-five entries total (19 independently probed, 6 inherited;
+  every live Anthropic and Amazon model, plus two Bedrock-hosted foundation models,
+  Nvidia Nemotron and Qwen, that are not served through an inference profile) now
+  carry a recorded ceiling; six Claude 3.x/Opus-4 families now answer Bedrock's own
   `ResourceNotFoundException` ("reached the end of its life") and stay unconfirmed
-  rather than guessed, and every `responses`-protocol model stays unconfirmed too —
-  the OpenAI-compatible endpoint enforced no ceiling up to 50,000,000 for any of them
-  in the live probe. #395
+  rather than guessed. Every `responses`-protocol model stays unconfirmed too — the
+  OpenAI-compatible endpoint enforced no ceiling up to 50,000,000 for every one of
+  them the live probe could reach, which is every one except `gpt-6.3-astra`
+  (throttled at every value tried, so never actually confirmed either way) — so
+  `/openai/v1/responses` itself is still effectively held to the same flat 65536
+  today; only the status code it answers with changed. #395
 
 - `compose()` no longer crashes startup on a bounded deployment
   (`STRATOCLAVE_INFERENCE_REGIONS` set) that already has an `ACTIVE` row, through the

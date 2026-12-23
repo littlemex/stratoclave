@@ -582,7 +582,14 @@ def chat_completions(
     # to `_openai_chat_completion` before any hold exists) and no `responses`
     # entry has a confirmed ceiling yet (see `ModelEntry.max_output_tokens`),
     # so this is a documented, currently-inert gap for that branch, not a
-    # silent one.
+    # silent one. "Currently" is load-bearing: the gap is INERT only because
+    # no shipped entry's loader-accepted `max_output_tokens` differs between
+    # two models a cascade could pick between on this branch. An operator
+    # activating `max_output_tokens` on a `responses` entry (the loader in
+    # `mvp.models` accepts this today with no extra restriction) would, from
+    # that moment, make this branch's cascade able to under-reject the SAME
+    # way #395 itself did before this fix — the operator action is what would
+    # flip this from inert to live, not a code change.
     _requested_out = _requested_max_output(body)
     _named_ceiling, _named_message = max_output_tokens_rejection(
         entry, _requested_out, model_id, param=_requested_max_output_param(body),
@@ -804,6 +811,9 @@ def chat_completions(
         )
 
     selected_id = _selected_bedrock_model(tenants_repo, model_id)
+    # Kept only so the #395 re-check below can name the reroute in its
+    # rejection message when one actually happened; `None` means it did not.
+    _cascaded_from_model_id = model_id if selected_id != model_id else None
     if selected_id != model_id:
         model_id = selected_id
         kwargs["modelId"] = model_id
@@ -869,12 +879,19 @@ def chat_completions(
     # the same shape of tradeoff #387's thinking-type re-check immediately
     # below already accepts. Narrowing the cascade itself is a change to its
     # selection policy (P0-11), not to #395's root cause, and is left for a
-    # follow-up.
+    # follow-up (#397). `_cascaded_from_model_id` lets the message below
+    # name the reroute when one actually happened.
     if _capability_entry is not None:
         _final_ceiling, _final_message = max_output_tokens_rejection(
             _capability_entry, _requested_out, model_id, param=_requested_max_output_param(body),
         )
         if _requested_out > _final_ceiling:
+            if _cascaded_from_model_id is not None:
+                _final_message += (
+                    f" (This request was rerouted from '{_cascaded_from_model_id}' "
+                    f"to '{model_id}' before this check ran; retry pinned to "
+                    f"'{_cascaded_from_model_id}' to avoid the reroute.)"
+                )
             # Nothing left this process — the provider was never called — so
             # the reservation is returned, not settled as a zero-cost call.
             # See the comment on `hold` above.
@@ -1160,6 +1177,23 @@ def _build_openai_chat_payload(
     # overwrite a value the caller actually asked for.
     payload.pop("max_tokens", None)
     payload["max_completion_tokens"] = _requested_max_output(body)
+    # This dict is sent to the OpenAI-compatible endpoint as-is (see
+    # `_openai_chat_completion`'s raw `client.post(..., json=payload, ...)`
+    # below) -- nothing re-validates `max_completion_tokens` against any
+    # Pydantic bound downstream of this function. Before #395, THAT meant a
+    # `responses`-model caller sending `max_completion_tokens` through this
+    # route had no cap at all on this field: `ChatCompletionsRequest` never
+    # declared it, so `extra="allow"` let any value through untouched. #395's
+    # early check (above this function's call site, in `chat_completions`)
+    # is therefore this field's FIRST validation on this route, not a
+    # tightening of an existing one. For a `responses` model it now rejects
+    # above the flat `UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING` fallback (same
+    # as every other unconfirmed model gets) even though the live probe this
+    # fix's PR records found the real upstream accepts up to 50,000,000 for
+    # most of them -- a deliberately conservative choice (closing a
+    # previously-wide-open gap, consistent with every other unconfirmed
+    # model's own behavior) over a correct one (we do not know each
+    # `responses` entry's real per-model ceiling, only a lower bound on it).
 
     # Inject usage reporting only when the caller did not already ask for it, so
     # we know whether the terminal usage chunk is ours to swallow or theirs to see.

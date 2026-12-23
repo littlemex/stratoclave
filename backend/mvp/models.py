@@ -281,8 +281,16 @@ class ModelEntry:
     # maximum tokens you requested exceeds the model limit of N") — confirmed
     # live (`converse`, us-east-1, 2026-12-23) by requesting an absurdly high
     # `maxTokens` against every US-scoped family in this file and reading the
-    # number back out of the rejection, then confirming the boundary both ways
-    # (`N` accepted, `N+1` rejected) for a sample of them. The `ap-northeast-1`
+    # number back out of the rejection, then separately confirming the
+    # boundary both ways (`N` accepted, `N+1` rejected) for EVERY directly-
+    # probed entry, not a sample of them -- except three non-Anthropic ones
+    # (`us.amazon.ergo-1.0`, `nvidia.nemotron-super-3-120b`,
+    # `qwen.qwen3-next-80b-a3b`) where `N+1`'s rejection is still the
+    # authoritative evidence for the number itself, but `N` did not cleanly
+    # succeed on retry for a reason unrelated to the ceiling's correctness
+    # (throttling, a backend error, or, for Qwen, a different Bedrock error
+    # about shared context length rather than output size) -- see each such
+    # entry's own `notes` for exactly what was observed. The `ap-northeast-1`
     # (`jp.*`) and `global.*` siblings of an already-probed US entry were NOT
     # independently probed in their own region/scope — their value is
     # inherited from the sibling that was (see each such entry's own `notes`
@@ -597,22 +605,36 @@ def max_output_tokens_rejection(
     to the much larger Pydantic pathological-input guard (1,000,000) that
     bound's comment explicitly says is not a per-model cap.
 
-    The message itself only claims a number IS the model's real ceiling when
-    `entry.max_output_tokens` is actually confirmed. For an unconfirmed
-    model, claiming the fallback number "is the maximum this model can
-    produce" would be false -- the live probe this fix's PR records found
-    Bedrock's `responses` transport enforces no ceiling at all up to
-    50,000,000 for the entries that fall into this branch, so the honest
-    message says the gateway's own enforced limit, not a fact about the
-    model.
+    The message itself never claims a confirmed number IS the model's own
+    maximum achievable output -- for `qwen.qwen3-next-80b-a3b` specifically,
+    262144 is a real, Bedrock-confirmed ceiling on `max_tokens` (Bedrock's
+    `ValidationException` names it at 262145), but it is the model's shared
+    input+output context window, not an independently usable output
+    allowance (see that entry's `notes`), so a claim like "is the maximum
+    this model can produce" would be false for it even though 262144 is a
+    genuine, enforced limit. The message instead says "exceeds the model
+    limit of N", matching the wording Bedrock's own `ValidationException`
+    uses, which is true for every entry regardless of why N is the limit.
+
+    For an unconfirmed model, claiming the fallback number "is the maximum
+    this model can produce" would be false for a different reason -- the
+    live probe this fix's PR records found Bedrock's `responses` transport
+    enforces no ceiling at all up to 50,000,000 for every `responses`-protocol
+    entry it could reach (all but `gpt-6.3-astra`, which was throttled at
+    every value tried and so was never actually confirmed either way). The
+    six end-of-life Claude entries (see `ModelEntry.max_output_tokens`) are
+    unconfirmed for a third, unrelated reason: they are `messages`-protocol
+    models Bedrock now refuses outright (`ResourceNotFoundException`), never
+    part of the `responses` probe at all. All three groups get the same
+    fallback number and the same honest message: the gateway's own enforced
+    limit, not a fact about the model.
     """
+    ceiling = max_output_tokens_ceiling(entry) if entry is not None else UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING
     confirmed = entry.max_output_tokens if entry is not None else None
-    ceiling = confirmed if confirmed is not None else UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING
     if confirmed is not None:
         message = (
-            f"{param}: {requested} > {ceiling}, which is the maximum "
-            f"number of tokens {model_id} can produce in one response. Try "
-            f"again with a lower {param} value."
+            f"{param}: {requested} > {ceiling}, which exceeds {model_id}'s "
+            f"output limit. Try again with a lower {param} value."
         )
     else:
         message = (
