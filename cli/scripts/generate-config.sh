@@ -11,6 +11,10 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 OUTPUTS_FILE="${OUTPUTS_FILE:-${1:-${SCRIPT_DIR}/../../iac/outputs.json}}"
 CONFIG_OUTPUT="${CONFIG_OUTPUT:-${SCRIPT_DIR}/../config.toml}"
+# shellcheck source=../../iac/scripts/lib/stack-names.sh
+source "${SCRIPT_DIR}/../../iac/scripts/lib/stack-names.sh"
+COGNITO_STACK_NAME="$(stratoclave_stack_name cognito)"
+ALB_STACK_NAME="$(stratoclave_stack_name alb)"
 
 echo "[INFO] Reading CDK outputs from: $OUTPUTS_FILE"
 
@@ -26,22 +30,31 @@ if ! command -v jq &>/dev/null; then
   exit 1
 fi
 
-# Extract values from outputs.json
-CLIENT_ID=$(jq -r '.StratoclaveCognitoStack.UserPoolClientId // empty' "$OUTPUTS_FILE")
-COGNITO_DOMAIN=$(jq -r '.StratoclaveCognitoStack.CognitoDomain // empty' "$OUTPUTS_FILE")
-ALB_DNS=$(jq -r '.StratoclaveAlbStack.AlbDnsName // empty' "$OUTPUTS_FILE")
+# Extract values from outputs.json. outputs.json is keyed by the real
+# CloudFormation stack name `cdk deploy --outputs-file` wrote it under --
+# the kebab-case, STRATOCLAVE_PREFIX-qualified name bin/iac.ts's
+# stackName() produces, not CDK's unprefixed PascalCase default (#379).
+# Stack names are passed as jq --arg data, not interpolated into the
+# filter string, so a prefix containing a character jq's filter syntax
+# would otherwise treat specially cannot change what gets queried.
+CLIENT_ID=$(jq -r --arg s "$COGNITO_STACK_NAME" '.[$s].UserPoolClientId // empty' "$OUTPUTS_FILE")
+COGNITO_DOMAIN=$(jq -r --arg s "$COGNITO_STACK_NAME" '.[$s].CognitoDomain // empty' "$OUTPUTS_FILE")
+ALB_DNS=$(jq -r --arg s "$ALB_STACK_NAME" '.[$s].AlbDnsName // empty' "$OUTPUTS_FILE")
 
 # Validate extracted values
 MISSING=()
-[ -z "$CLIENT_ID" ] && MISSING+=("StratoclaveCognitoStack.UserPoolClientId")
-[ -z "$COGNITO_DOMAIN" ] && MISSING+=("StratoclaveCognitoStack.CognitoDomain")
-[ -z "$ALB_DNS" ] && MISSING+=("StratoclaveAlbStack.AlbDnsName")
+[ -z "$CLIENT_ID" ] && MISSING+=("${COGNITO_STACK_NAME}.UserPoolClientId")
+[ -z "$COGNITO_DOMAIN" ] && MISSING+=("${COGNITO_STACK_NAME}.CognitoDomain")
+[ -z "$ALB_DNS" ] && MISSING+=("${ALB_STACK_NAME}.AlbDnsName")
 
 if [ ${#MISSING[@]} -gt 0 ]; then
   echo "[ERROR] Missing required values in outputs.json:"
   for m in "${MISSING[@]}"; do
     echo "  - $m"
   done
+  echo "[ERROR] Looked under stack names '$COGNITO_STACK_NAME' / '$ALB_STACK_NAME' (STRATOCLAVE_PREFIX=${STRATOCLAVE_PREFIX:-stratoclave})."
+  echo "        If outputs.json was generated with a different STRATOCLAVE_PREFIX, set the same one"
+  echo "        here, or inspect the top-level keys actually present with: jq 'keys' \"$OUTPUTS_FILE\""
   exit 1
 fi
 

@@ -291,6 +291,13 @@ on_error() {
 trap 'on_error $LINENO' ERR
 
 # --- Stack names (kebab-case, matches iac/lib/_common.ts stackName()) ---
+# This script predates iac/scripts/lib/stack-names.sh and was not
+# itself affected by #379, so it keeps its own copy of the formula
+# rather than a cosmetic migration of a long, working script; a new
+# script should source that file's stratoclave_stack_name() instead of
+# adding a third copy here. iac/scripts/check-stack-names.sh's
+# id-consistency check covers every CALLER of that shared helper
+# against bin/iac.ts, not this file's independent copy.
 NETWORK_STACK="${PREFIX}-network"
 DYNAMODB_STACK="${PREFIX}-dynamodb"
 ECR_STACK="${PREFIX}-ecr"

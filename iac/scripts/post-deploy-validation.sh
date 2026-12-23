@@ -14,18 +14,19 @@ echo "=================================="
 # AWS region
 export AWS_REGION=${AWS_REGION:-us-east-1}
 
-# Resource name prefix. Every real deployment (deploy-all.sh, bin/iac.ts's
-# stackName()) names its stacks `<prefix>-<id>` (kebab-case), not CDK's
-# unprefixed PascalCase default -- so this has to resolve the same way,
-# via STRATOCLAVE_PREFIX (default: stratoclave), or it silently probes a
-# stack name no real deployment produces (#365).
-PREFIX="${STRATOCLAVE_PREFIX:-stratoclave}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/stack-names.sh
+source "$SCRIPT_DIR/lib/stack-names.sh"
 
 # Fetch Outputs from CloudFormation stacks
 echo "[INFO] Fetching CloudFormation stack outputs..."
 
-# Cognito stack
-COGNITO_STACK_NAME="${PREFIX}-cognito"
+# Cognito stack. Derived via stratoclave_stack_name (STRATOCLAVE_PREFIX,
+# default: stratoclave) -- the same `<prefix>-<id>` kebab-case convention
+# bin/iac.ts's stackName() and deploy-all.sh already use, not CDK's
+# unprefixed PascalCase default, or this silently probes a stack name no
+# real deployment produces (#365).
+COGNITO_STACK_NAME="$(stratoclave_stack_name cognito)"
 USER_POOL_ID=$(aws cloudformation describe-stacks \
   --stack-name "$COGNITO_STACK_NAME" \
   --query "Stacks[0].Outputs[?OutputKey=='UserPoolId'].OutputValue" \
@@ -37,7 +38,7 @@ CLIENT_ID=$(aws cloudformation describe-stacks \
   --output text 2>/dev/null || echo "")
 
 # Frontend stack
-FRONTEND_STACK_NAME="${PREFIX}-frontend"
+FRONTEND_STACK_NAME="$(stratoclave_stack_name frontend)"
 CLOUDFRONT_DOMAIN=$(aws cloudformation describe-stacks \
   --stack-name "$FRONTEND_STACK_NAME" \
   --query "Stacks[0].Outputs[?OutputKey=='CloudFrontDomainName'].OutputValue" \
@@ -94,7 +95,6 @@ export CLOUDFRONT_DOMAIN
 export CONFIG_S3_URL
 
 # Run validate-cognito-config.sh
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 "$SCRIPT_DIR/validate-cognito-config.sh"
 
 if [ $? -ne 0 ]; then
