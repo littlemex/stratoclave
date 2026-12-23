@@ -196,10 +196,19 @@ def compose(entries: Iterable, *, boundary: Optional[frozenset[str]], primary: s
     Also settles entries that share an alias (the `us.` and `jp.` variants of one
     model are both named `claude-opus-4-7`, so Claude Code keeps working unchanged).
     With a boundary the rule above leaves at most the in-boundary variants, and if
-    two remain the later one is left out as an `ALIAS_CONFLICT`, which startup
-    refuses. Without a boundary, among the variants sharing a name the one whose
-    destinations include `primary` is served, else the first declared; an entry
-    that shares no name is never left out."""
+    two remaining entries still claim one name, the later one is left out -- as a
+    non-fatal `VARIANT` when every entry already claiming that name is the SAME
+    model (identical `bedrock_model_id`: an operator who activated it through the
+    discovery/promotion path, and a later release of this repo that starts shipping
+    that model statically, `defaults/models.json`, the pattern PR #386 used for
+    eight models, each produce a `ModelEntry` for it -- that is the one model
+    recorded twice, not two models claiming one name), else as an `ALIAS_CONFLICT`,
+    which startup refuses. Identity is checked only AFTER the boundary rule above
+    has already excluded whichever copies cannot be served here, so a copy outside
+    the boundary can never evict an in-boundary copy of the same model just because
+    it was declared first. Without a boundary, among the variants sharing a name
+    the one whose destinations include `primary` is served, else the first
+    declared; an entry that shares no name is never left out."""
     entries = tuple(entries)
     preferred: dict[str, object] = {}
     if boundary is None:
@@ -229,8 +238,27 @@ def compose(entries: Iterable, *, boundary: Optional[frozenset[str]], primary: s
                                   f"another variant of this model, {winner.bedrock_model_id}, "
                                   f"serves its name from {primary}")
         if found is None:
-            clash = next((a for a in entry.aliases if a in owner), None)
-            if clash is not None:
+            # Every already-kept entry that claims one of THIS entry's aliases --
+            # by `bedrock_model_id`, not by object identity, so this also catches
+            # an activated row and a now-also-bundled static entry for the exact
+            # same model. If every one of them IS this entry's own model, the
+            # alias is not contested, it is simply recorded twice: a benign
+            # `VARIANT`, not a startup-ending `ALIAS_CONFLICT`. Checking every
+            # claimed alias (not just the first) matters: a duplicate that also
+            # claims a genuinely different model's name must still conflict on
+            # that name.
+            claimants = {owner[a] for a in entry.aliases if a in owner}
+            if claimants == {entry.bedrock_model_id}:
+                found = Exclusion(entry.bedrock_model_id, VARIANT,
+                                  "the same model is already recorded under this name")
+            elif claimants:
+                # The alias actually named in the message must belong to a
+                # DIFFERENT model -- an alias this entry shares with its own
+                # earlier copy (the `claimants == {entry.bedrock_model_id}` case
+                # above did not apply because at least one OTHER alias conflicts)
+                # would make the message say the model conflicts with itself.
+                clash = next(a for a in entry.aliases
+                             if a in owner and owner[a] != entry.bedrock_model_id)
                 found = Exclusion(entry.bedrock_model_id, ALIAS_CONFLICT,
                                   f"alias {clash!r} is already served by {owner[clash]}")
         if found is not None:
