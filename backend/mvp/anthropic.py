@@ -82,7 +82,12 @@ from .reservation_bound import (
     survey_and_hash_converse_kwargs,
 )
 from .observability.context import RequestContext, response_headers as _corr_headers
-from .models import registry_entries, resolve_bedrock_model, resolve_model
+from .models import (
+    max_output_tokens_rejection,
+    registry_entries,
+    resolve_bedrock_model,
+    resolve_model,
+)
 
 # Backward-compatible aliases for tests that import the underscore-prefixed
 # functions from this module. New code should import directly from
@@ -368,11 +373,20 @@ class AnthropicMessagesRequest(BaseModel):
 
     model: str = Field(min_length=1, max_length=256)
     messages: list[AnthropicMessage] = Field(max_length=_MAX_MESSAGES)
-    # Claude Opus/Sonnet 4.x accept up to 64K output tokens on Bedrock.
-    # Claude Desktop Cowork defaults to `max_tokens=64000`, so anything
-    # below that rejects legitimate clients at the proxy layer. The cap
-    # still guards `_estimate_reservation_tokens` against unbounded input.
-    max_tokens: int = Field(default=4096, ge=1, le=65536)
+    # #395: this field-level bound is NOT a per-model fact — it cannot be, since
+    # which model applies is not known until `resolve_bedrock_model` runs further
+    # down, after Pydantic has already parsed the body. It exists only to guard
+    # `_estimate_reservation_tokens` against a pathological value (so a 32-bit
+    # client typo or a malicious payload cannot make the reservation math do
+    # something strange) and is set well above the highest real per-model
+    # ceiling on record (262144, qwen3-next-80b — see `mvp.models.ModelEntry
+    # .max_output_tokens`) so it never functions as the real limit for any model.
+    # THE real limit is model-specific and enforced in `messages()` below, against
+    # `mvp.models.max_output_tokens_rejection`, after the model is resolved — that
+    # is the fix for #395 (every model previously shared this one flat 65536,
+    # which rejected Claude Code 2.1.348's own `max_tokens=128000` default for
+    # `claude-sonnet-5`, a model whose real Bedrock ceiling is 128000).
+    max_tokens: int = Field(default=4096, ge=1, le=1_000_000)
     temperature: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     top_p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     top_k: Optional[int] = Field(default=None, ge=1, le=500)
@@ -962,6 +976,35 @@ def messages(
             detail={"type": "invalid_model", "message": str(e)},
         )
 
+    # #395: reject a `max_tokens` above THIS model's own real ceiling here,
+    # against the NAMED model, before any reservation is attempted — the
+    # common case (no cascade) never pays for a reservation it is only going
+    # to release. A cascade can still re-point the invocation at a different
+    # model with a different ceiling; that case is re-checked against the
+    # FINAL model further down, next to the #387 thinking-type check, for the
+    # same reason that check is deferred (see its own comment).
+    #
+    # `resolve_model(model_id)` failing here is defensive only — `model_id`
+    # already passed `resolve_bedrock_model`'s own registry check above — but
+    # unlike every POST-cascade re-resolve in this file (which skips its check
+    # on this same `ValueError`, reasoning that a cascade-selected id cannot
+    # really miss), this is the FIRST check a request sees, so it fails
+    # CLOSED: `max_output_tokens_rejection(None, ...)` applies the same flat
+    # ceiling every model was held to before #395, rather than silently
+    # falling through to the much larger pathological-input guard.
+    try:
+        _named_entry = resolve_model(model_id)
+    except ValueError:
+        _named_entry = None
+    _named_ceiling, _named_message = max_output_tokens_rejection(
+        _named_entry, body.max_tokens, model_id,
+    )
+    if body.max_tokens > _named_ceiling:
+        raise HTTPException(
+            status_code=400,
+            detail={"type": "invalid_request_error", "message": _named_message},
+        )
+
     # Hard-ceiling reservation bound (docs/design/hard-ceiling.md section 3a):
     # build the CANONICAL Bedrock payload NOW, before anything else — routing
     # (SAAR/VSR) only reads `body.messages`, so nothing between here and the
@@ -1249,24 +1292,53 @@ def messages(
         route="messages", asserted_task_tag=_asserted_task_tag(ctx),
     )
 
+    # #387 / #395 share this re-resolve: both checks below must be evaluated
+    # against the FINAL, cascade-resolved `model_id` (immediately above), not
+    # the originally requested one — a cascade can land on a different model
+    # with different thinking support AND a different real max_tokens
+    # ceiling. `resolve_model` falls back to the alias map when the bedrock id
+    # map misses, which cannot happen for an id this registry itself just
+    # selected, but a defensive `ValueError` is still handled the same way
+    # every other post-cascade re-resolve in this file treats one (see
+    # `_build_chat_bedrock_kwargs`'s sibling in `chat_completions.py`): skip
+    # the check rather than fail a request Bedrock itself might still accept.
+    try:
+        _entry = resolve_model(model_id)
+    except ValueError:
+        _entry = None
+
+    # #395: re-check `max_tokens` against the cascade-resolved model — the
+    # NAMED model was already checked above, before the reservation, but a
+    # cascade can still land on a model with a lower ceiling than the one the
+    # caller named (e.g. a cascade from a 128000-ceiling model to a
+    # 32000-ceiling one). Known, accepted limitation, same shape as #387's own
+    # thinking-type re-check immediately below: a cascade CAN turn a request
+    # that was valid for the named model into a 400 against the final one.
+    # Narrowing the cascade's own candidate set to models that can serve the
+    # requested `max_tokens` would close this, but that is a change to the
+    # cascade's selection policy (P0-11), not to this issue's root cause (a
+    # single hardcoded flat ceiling evaluated before any model was known);
+    # left for a follow-up.
+    if _entry is not None:
+        _final_ceiling, _final_message = max_output_tokens_rejection(
+            _entry, body.max_tokens, model_id,
+        )
+        if body.max_tokens > _final_ceiling:
+            # Nothing left this process — the provider was never called — so
+            # the reservation is returned, not settled as a zero-cost call.
+            # See the comment on `hold` above.
+            _run_ending(hold.claim_not_submitted())
+            raise HTTPException(
+                status_code=400,
+                detail={"type": "invalid_request_error", "message": _final_message},
+            )
+
     # #387: a `thinking.type` Bedrock's own schema for THIS model rejects (e.g.
     # `"enabled"` on a model that only accepts `"adaptive"`) must 400 here, before
     # either branch below ever reaches Bedrock — not as a mid-stream SSE `error`
-    # event after `message_start` already went out. Checked against the FINAL,
-    # cascade-resolved `model_id` (immediately above), not the originally
-    # requested one: a cascade can land on a different model with different
-    # thinking support. `resolve_model` falls back to the alias map when the
-    # bedrock id map misses, which cannot happen for an id this registry itself
-    # just selected, but a defensive `ValueError` is still handled the same way
-    # every other post-cascade re-resolve in this file treats one (see
-    # `_build_chat_bedrock_kwargs`'s sibling in `chat_completions.py`): skip the
-    # check rather than fail a request Bedrock itself might still accept.
+    # event after `message_start` already went out.
     _thinking = getattr(body, "thinking", None)
     if _thinking is not None:
-        try:
-            _entry = resolve_model(model_id)
-        except ValueError:
-            _entry = None
         if _entry is not None:
             _bad_type = _rejected_thinking_type(_entry.thinking_types, _thinking)
             if _bad_type is not None:
