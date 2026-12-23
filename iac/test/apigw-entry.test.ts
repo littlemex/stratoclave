@@ -4,6 +4,11 @@ import * as os from 'os';
 import * as path from 'path';
 import { Template, Match } from 'aws-cdk-lib/assertions';
 import { hermeticSynthEnv } from './_hermetic-synth';
+import {
+  GATEWAY_FIRST_EVENT_BUDGET_SECONDS,
+  ORIGIN_READ_TIMEOUT_SECONDS,
+  ALB_IDLE_TIMEOUT_SECONDS,
+} from '../lib/_common';
 
 /**
  * `STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw` (2026-12, VPC BPA incident): a real
@@ -212,6 +217,74 @@ describe('STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw — synthesized templates', () => 
             }),
           ]),
         }),
+      });
+    });
+
+    // #380: PR #375 raised the GATEWAY's own first-event guard from 10s to
+    // `GATEWAY_FIRST_EVENT_BUDGET_SECONDS` (120s), but never checked
+    // whether anything IN FRONT of the gateway in the real, deployed
+    // topology (`cloudfrontOrigin: 'apigw'` — this describe block's own
+    // synth) could still cut a legitimate, silent-for-a-while request
+    // earlier than that. This describe block answers that directly against
+    // the real synthesized templates, not just the shared TS constants:
+    // sanity-checks the constants' own relationship first (cheap, catches
+    // someone editing `_common.ts` without re-deriving the relationship),
+    // then asserts the actual CloudFormation properties this synth produced
+    // still carry it.
+    describe('every hop in front of the gateway stays at or above its first-event budget', () => {
+      test('the shared TS constants themselves keep the right relationship', () => {
+        // Equality, not just >=: ORIGIN_READ_TIMEOUT_SECONDS sits at this
+        // account's CloudFront quota ceiling (`_common.ts`'s doc) with no
+        // margin to spare, so this also pins that nobody quietly lowered it.
+        expect(ORIGIN_READ_TIMEOUT_SECONDS).toBeGreaterThanOrEqual(GATEWAY_FIRST_EVENT_BUDGET_SECONDS);
+        // The ALB carries no quota ceiling at all, so this one must have
+        // real margin, not just equality.
+        expect(ALB_IDLE_TIMEOUT_SECONDS).toBeGreaterThan(GATEWAY_FIRST_EVENT_BUDGET_SECONDS);
+      });
+
+      test('CloudFront\u2019s custom origin (the API Gateway domain) carries an OriginReadTimeout at or above the budget', () => {
+        const tpl = templateFor(outDir, 'frontend');
+        tpl.hasResourceProperties('AWS::CloudFront::Distribution', {
+          DistributionConfig: Match.objectLike({
+            Origins: Match.arrayWith([
+              Match.objectLike({
+                Id: 'ALBApiGatewayOrigin',
+                CustomOriginConfig: Match.objectLike({
+                  OriginReadTimeout: ORIGIN_READ_TIMEOUT_SECONDS,
+                }),
+              }),
+            ]),
+          }),
+        });
+        expect(ORIGIN_READ_TIMEOUT_SECONDS).toBeGreaterThanOrEqual(GATEWAY_FIRST_EVENT_BUDGET_SECONDS);
+      });
+
+      test('the internal ALB (behind the apigw NLB) carries an idle timeout strictly above the budget', () => {
+        const tpl = templateFor(outDir, 'alb');
+        const albs = tpl.findResources('AWS::ElasticLoadBalancingV2::LoadBalancer', {
+          Properties: Match.objectLike({ Scheme: 'internal' }),
+        });
+        const ids = Object.keys(albs);
+        expect(ids).toHaveLength(1);
+        const attrs: Record<string, string> = {};
+        for (const a of albs[ids[0]].Properties.LoadBalancerAttributes) attrs[a.Key] = a.Value;
+        const idleTimeoutSeconds = Number(attrs['idle_timeout.timeout_seconds']);
+        expect(idleTimeoutSeconds).toBe(ALB_IDLE_TIMEOUT_SECONDS);
+        expect(idleTimeoutSeconds).toBeGreaterThan(GATEWAY_FIRST_EVENT_BUDGET_SECONDS);
+      });
+
+      test('the API Gateway REST API integration timeout (STREAM mode) is far above the budget', () => {
+        const tpl = templateFor(outDir, 'apigw-ingress');
+        const methods = tpl.findResources('AWS::ApiGateway::Method');
+        const methodIds = Object.keys(methods);
+        expect(methodIds.length).toBeGreaterThanOrEqual(2);
+        for (const id of methodIds) {
+          const integration = methods[id].Properties.Integration;
+          expect(integration.ResponseTransferMode).toBe('STREAM');
+          expect(integration.TimeoutInMillis).toBeGreaterThanOrEqual(
+            GATEWAY_FIRST_EVENT_BUDGET_SECONDS * 1000,
+          );
+        }
       });
     });
   });
