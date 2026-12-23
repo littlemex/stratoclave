@@ -265,6 +265,11 @@ class ModelEntry:
     # accepted. Populating this is what lets a caller's wrong `thinking.type` be
     # rejected with a 400 before any SSE bytes go out, instead of the generic,
     # mid-stream `ValidationException` #387 reported.
+    #
+    # A `served_by="vllm"` entry never gets `None` here — `_parse_thinking_types`
+    # defaults an unset `thinking_types` to `()` for that `served_by`, not
+    # `None`, because there is no Bedrock-equivalent downstream validator for a
+    # self-hosted endpoint to fall back on; see that function's own docstring.
     thinking_types: Optional[tuple[str, ...]] = None
     # The real ceiling THIS model's own Bedrock schema enforces on `max_tokens`
     # (Converse `inferenceConfig.maxTokens`) / `max_output_tokens` (the
@@ -318,6 +323,13 @@ class ModelEntry:
     # model was validated against before this field existed), so an
     # unconfirmed entry's behaviour does not regress; it simply has not yet
     # gained a model-specific number. See `max_output_tokens_ceiling()`.
+    #
+    # A `served_by="vllm"` entry can never be `None` here — `_parse_entry`
+    # requires it at load time. `UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING` is a
+    # Bedrock fact (the flat cap every model shared before #395), not a
+    # property of an arbitrary self-hosted server; silently inheriting it
+    # would let the gateway admit a request the real endpoint (whatever its
+    # `--max-model-len` actually is) was never going to be able to serve.
     max_output_tokens: Optional[int] = None
 
 
@@ -534,6 +546,22 @@ def _parse_entry(path: str, index: int, raw: object) -> ModelEntry:
     if served_by == "vllm" and not raw.get("endpoint_key"):
         _fail(path, f"{where} is served_by 'vllm', so it must name an endpoint_key "
                     f"(an operator allowlist token, never a URL)")
+    # `max_output_tokens=None` means "not yet confirmed" for a BEDROCK entry, and
+    # the route layer's fallback (`UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING`) is a
+    # reasonable default there because it is the SAME flat number every Bedrock
+    # model was already held to before #395 existed. There is no such shared
+    # history for a self-hosted entry: 65536 is not a fact about any vLLM
+    # server, and an operator who forgets to set it would silently inherit a
+    # number with no relationship to `--max-model-len` (or whatever the real
+    # ceiling of the box on the other end of `endpoint_key` is) — a request
+    # the gateway admits as fine could then still be rejected deep inside the
+    # self-hosted server, or (worse) accepted and truncated with no 400 at
+    # all. A vLLM entry must say its own ceiling rather than borrow Bedrock's.
+    if served_by == "vllm" and raw.get("max_output_tokens") is None:
+        _fail(path, f"{where} is served_by 'vllm', so it must set max_output_tokens "
+                    f"to this endpoint's real ceiling (e.g. the vLLM server's "
+                    f"--max-model-len, or lower); there is no safe flat default "
+                    f"for a self-hosted entry")
     return ModelEntry(
         provider=raw["provider"],
         bedrock_model_id=raw["bedrock_model_id"],
@@ -553,7 +581,7 @@ def _parse_entry(path: str, index: int, raw: object) -> ModelEntry:
         jurisdiction=jurisdiction,
         inference_regions=_parse_inference_regions(path, where, raw, profile_scope=profile_scope,
                                                    bedrock_region=raw["bedrock_region"]),
-        thinking_types=_parse_thinking_types(path, where, raw),
+        thinking_types=_parse_thinking_types(path, where, raw, served_by=served_by),
         max_output_tokens=_parse_max_output_tokens(path, where, raw),
     )
 
@@ -646,13 +674,29 @@ def max_output_tokens_rejection(
     return ceiling, message
 
 
-def _parse_thinking_types(path: str, where: str, raw: dict) -> Optional[tuple[str, ...]]:
+def _parse_thinking_types(
+    path: str, where: str, raw: dict, *, served_by: str = "bedrock",
+) -> Optional[tuple[str, ...]]:
     """`thinking_types` is optional (absent means "not yet confirmed", see
     `ModelEntry.thinking_types`) but, when present, a non-empty list of distinct
-    values from `_THINKING_TYPE_VALUES`."""
+    values from `_THINKING_TYPE_VALUES`.
+
+    The "not yet confirmed" pass-through (`rejected_thinking_type` forwards
+    `thinking` unvalidated when this is `None`) is safe for a BEDROCK entry
+    because Bedrock's own schema still validates `thinking.type` downstream —
+    an unconfirmed entry risks nothing worse than the pre-#387 mid-stream
+    `ValidationException`. A `served_by="vllm"` entry has no such downstream
+    validator: `serving/vllm.py`'s `_converse_to_openai` does not forward
+    `thinking` to the self-hosted endpoint at all, so "pass through
+    unvalidated" would actually mean "accept the request, silently drop the
+    capability the caller asked for and paid a reservation for, and never
+    say so." An absent `thinking_types` on a vLLM entry therefore means
+    "declared to support none of them" (`()`, not `None`) — the one case
+    where the registry corrects what "not yet confirmed" would otherwise
+    default to, because for this `served_by` it is not a safe default."""
     value = raw.get("thinking_types")
     if value is None:
-        return None
+        return () if served_by == "vllm" else None
     if (not isinstance(value, list) or not value
             or not all(isinstance(t, str) for t in value) or len(set(value)) != len(value)):
         _fail(path, f"{where}.thinking_types must be a non-empty list of distinct strings")

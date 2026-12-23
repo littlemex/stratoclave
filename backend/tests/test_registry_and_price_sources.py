@@ -161,6 +161,22 @@ class TestRegistryLoader:
         with pytest.raises(ValueError, match="endpoint_key"):
             load_registry(path)
 
+    def test_vllm_entry_without_max_output_tokens_is_rejected(self, tmp_path):
+        """A self-hosted entry has no Bedrock-documented ceiling to fall back on:
+        `UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING` (65536) is not a fact about any
+        vLLM server, so an operator must declare the real one (e.g. the
+        endpoint's `--max-model-len`) rather than inherit a Bedrock-shaped
+        guess."""
+        path = _write(tmp_path, _doc(_entry(served_by="vllm", endpoint_key="k")))
+        with pytest.raises(ValueError, match="max_output_tokens"):
+            load_registry(path)
+
+    def test_vllm_entry_with_max_output_tokens_loads(self, tmp_path):
+        path = _write(tmp_path, _doc(_entry(
+            served_by="vllm", endpoint_key="k", max_output_tokens=4096)))
+        (entry,) = load_registry(path)
+        assert entry.max_output_tokens == 4096
+
 
 # ---------------------------------------------------------------------------
 # Rate document
