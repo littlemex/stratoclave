@@ -576,24 +576,24 @@ class TestMessagesRouteEnforcesThePerModelCeiling:
         assert str(UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING) in detail["message"]
         mock_bedrock.return_value.converse.assert_not_called()
 
-    def test_a_rejection_with_no_cascade_still_reserves_and_releases(self, api_client):
-        """#397 removed the old NAMED-model, pre-reservation check -- it was
-        the exact bug #397 reports: it could reject a request a cascade would
-        have served fine on a different model, since it ran before the
-        cascade ever got a chance to run (see `mvp.anthropic.messages`'s own
-        comment where that check used to be). There is now exactly ONE
-        `max_tokens`-vs-ceiling check, against the FINAL, cascade-resolved
-        model, reached AFTER a reservation always opens -- so a rejection
-        with no cascade in play (the named model's own ceiling already too
-        low for every candidate) now reserves and releases, rather than
-        never reserving at all. `mock_reserve` is asserted CALLED here, the
-        opposite of what this test asserted before #397."""
+    def test_early_rejection_never_reserves_so_nothing_is_released(self, api_client):
+        """#397 removed the old NAMED-model, pre-reservation check from THIS
+        file -- it was the exact bug #397 reports: run before the cascade
+        ever got a chance to reroute, it could reject a request a cascade
+        would have served fine on a different model. But `api_client`'s own
+        fixture seeds NO routing config at all (see its own definition), so
+        there is PROVABLY no cascade that check could ever have pre-empted
+        for this specific request -- `reserve_credit_for_model`
+        (`mvp._pipeline`) now carries the equivalent check itself, scoped to
+        exactly that no-chain passthrough branch (see its own comment), so
+        the fast-fail property this test's name describes still holds for
+        this fixture's requests, just enforced one layer down rather than in
+        this route's own code. `_release_pool` asserted never called is the
+        proof that matters here: no hold was ever opened to release, because
+        the rejection happens before `reserve_credit`'s own DynamoDB write,
+        not after it like the FINAL, cascade-resolved check below does."""
         client, mock_bedrock, _, _ = api_client
-        import mvp.anthropic as anthropic_module
-
-        real_reserve = anthropic_module._reserve_credit_for_model
-        with patch("mvp.anthropic._reserve_credit_for_model", wraps=real_reserve) as mock_reserve, \
-                patch("mvp.anthropic._release_pool") as mock_release:
+        with patch("mvp.anthropic._release_pool") as mock_release:
             resp = client.post("/v1/messages", json={
                 "model": SONNET_5,
                 "messages": [{"role": "user", "content": "hi"}],
@@ -605,8 +605,7 @@ class TestMessagesRouteEnforcesThePerModelCeiling:
         assert "128001" in detail["message"]
         assert "128000" in detail["message"]
         mock_bedrock.return_value.converse.assert_not_called()
-        mock_reserve.assert_called_once()
-        mock_release.assert_called_once()
+        mock_release.assert_not_called()
 
     def test_reserve_mock_target_is_live_on_an_accepted_request(self, api_client):
         """Positive control for the patch target `mock_reserve.assert_not_
@@ -817,17 +816,15 @@ class TestChatCompletionsRouteEnforcesThePerModelCeiling:
         mock_chat_bedrock.return_value.converse_stream.assert_not_called()
         mock_routing.return_value.converse_stream.assert_not_called()
 
-    def test_a_rejection_with_no_cascade_still_reserves_and_releases(self, api_client):
+    def test_early_rejection_never_reserves_so_nothing_is_released(self, api_client):
         """Same change, same reasoning, as the Messages route's identical
-        test (see its docstring for why): #397 removed the early,
-        pre-reservation NAMED-model check, so a rejection now always reserves
-        first and releases via the one remaining, post-cascade check."""
+        test (see its docstring for why): `api_client`'s fixture seeds no
+        routing config, so `reserve_credit_for_model`'s own no-chain
+        fast-fail (`mvp._pipeline`, #397) still rejects this request before
+        any hold is opened, exactly as the route's own now-removed early
+        check used to."""
         client, _, mock_chat_bedrock, _ = api_client
-        import mvp.chat_completions as chat_module
-
-        real_reserve = chat_module.reserve_credit_for_model
-        with patch("mvp.chat_completions.reserve_credit_for_model", wraps=real_reserve) as mock_reserve, \
-                patch("mvp.chat_completions._release_pool") as mock_release:
+        with patch("mvp.chat_completions._release_pool") as mock_release:
             resp = client.post("/v1/chat/completions", json={
                 "model": SONNET_5,
                 "messages": [{"role": "user", "content": "hi"}],
@@ -836,8 +833,7 @@ class TestChatCompletionsRouteEnforcesThePerModelCeiling:
 
         assert resp.status_code == 400
         mock_chat_bedrock.return_value.converse.assert_not_called()
-        mock_reserve.assert_called_once()
-        mock_release.assert_called_once()
+        mock_release.assert_not_called()
 
     def test_the_check_fails_closed_when_resolve_model_itself_raises(self, api_client, monkeypatch):
         """Mirrors `TestMessagesRouteEnforcesThePerModelCeiling`'s identical

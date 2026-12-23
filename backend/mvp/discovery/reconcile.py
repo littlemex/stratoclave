@@ -840,9 +840,27 @@ def main(argv: Optional[list[str]] = None, *,
         # new facts for a genuinely-unconfirmable model is not a discovery
         # fault for an operator to act on the same way an actionable blocker
         # is.
-        from .activation import BackfillResult, backfill_active_entry_capabilities
+        from .activation import (
+            ActivationStoreUnavailable,
+            BackfillResult,
+            backfill_active_entry_capabilities,
+        )
 
-        backfill_results = backfill_active_entry_capabilities(apply=args.apply)
+        # #397 review: this pass reads/writes a DIFFERENT store than the
+        # discovery pass above, so a problem reaching IT (the activated-entry
+        # table specifically) must not take down the discovery report this
+        # CLI exists for — including a `--apply`-less dry run, which the
+        # discovery pass above already keeps independent of every live
+        # store's availability. `backfill_error` (recorded, not raised) is
+        # the one signal an operator needs: "the catch-up pass itself could
+        # not run this time", distinct from `still_missing` ("ran, found
+        # rows it could not — or chose not to, on a dry run — confirm").
+        backfill_error: Optional[str] = None
+        try:
+            backfill_results = backfill_active_entry_capabilities(apply=args.apply)
+        except ActivationStoreUnavailable as exc:
+            backfill_results = []
+            backfill_error = str(exc)
     exit_code = 2 if (args.strict and reasons) else (1 if not result.records else 0)
 
     if args.json:
@@ -883,6 +901,7 @@ def main(argv: Optional[list[str]] = None, *,
             "applied": bool(args.apply and not apply_errors),
             "apply_errors": apply_errors,
             "strict_reasons": reasons,
+            "capability_backfill_error": backfill_error,
             "capability_backfill": [
                 {
                     "profile_id": r.profile_id,
@@ -932,10 +951,25 @@ def main(argv: Optional[list[str]] = None, *,
 
     # #397 item 2: every ACTIVE row this pass found still missing a confirmed
     # capability — before or after this run's own attempt to fill it in.
+    #
+    # "Still missing" is computed from the row's own FINAL field values, not
+    # from its `outcome` label (#397 review) — a row can learn ONE of the two
+    # fields and still be `BACKFILLED` (the probe genuinely improved it), yet
+    # still lack the other (the probe could not conclusively confirm that
+    # one). Filtering on the outcome label alone hid exactly that partial
+    # case from this report. `SKIPPED_NOT_MESSAGES` rows are excluded
+    # outright: both fields being `None` there is the permanent, by-design
+    # state for a `responses`-protocol entry (no Bedrock refusal exists to
+    # learn a ceiling from for that protocol), not a gap this report should
+    # ever flag as something to go re-probe.
     backfilled = [r for r in backfill_results if r.outcome == BackfillResult.BACKFILLED]
     still_missing = [r for r in backfill_results
-                     if r.outcome in (BackfillResult.NO_NEW_FACTS, BackfillResult.NOT_PROBED_DRY_RUN)]
-    if backfill_results:
+                     if r.outcome != BackfillResult.SKIPPED_NOT_MESSAGES
+                     and (r.max_output_tokens is None or r.thinking_types is None)]
+    if backfill_error is not None:
+        print(f"\n[ERROR] capability backfill (#397) could not run this pass: "
+             f"{backfill_error}")
+    elif backfill_results:
         print(f"\ncapability backfill (#397): {len(backfilled)} row(s) backfilled, "
              f"{len(still_missing)} row(s) still missing a confirmed "
              f"max_output_tokens/thinking_types")

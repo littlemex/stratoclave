@@ -925,6 +925,29 @@ _THINKING_PROBE_TYPES: tuple[str, ...] = ("adaptive", "disabled", "enabled", "be
 #: tell apart from a TYPE-shaped one, so this is the smallest value that
 #: keeps the probe's `ValidationException` (if any) about the type alone.
 _THINKING_PROBE_BUDGET_TOKENS = 1024
+#: Bedrock's own, live-observed wording for rejecting an unsupported
+#: `thinking.type` (`defaults/models.json`'s own notes on the Opus 5 family,
+#: confirmed live 2026-12-23 against real `converse`): a quoted
+#: `thinking.type.<value>` followed by "is not supported for this model".
+#: `_probe_thinking_types` matches on this SPECIFICALLY, not merely on the
+#: `ValidationException` code, and additionally checks the captured
+#: `<value>` names the EXACT type this one call sent — #397 review found
+#: that trusting the error CODE alone conflates "this type is genuinely
+#: unsupported" with every OTHER way a single probe call can be rejected
+#: (an invalid budget, `between_tools` sent with no tools configured, a
+#: ceiling this model's real `max_output_tokens` is below
+#: `_THINKING_PROBE_BUDGET_TOKENS`, a model that needs an inference
+#: profile), each of which would otherwise be mis-recorded as "this type is
+#: rejected" — and, worse, if every probed type failed for one of those
+#: UNRELATED reasons, the whole function would return `()` (confirmed:
+#: nothing accepted) rather than `None` (unconfirmed), which is a
+#: regression `rejected_thinking_type`'s own docstring already warns
+#: against: a type an EMPTY-but-confirmed tuple does not list is REJECTED,
+#: not passed through.
+_THINKING_REJECTION_RE = re.compile(
+    r"thinking\.type\.(?P<type>[a-z_]+)['\"\u2018\u2019\u201c\u201d]?\s+is\s+not\s+supported",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -996,7 +1019,17 @@ def _probe_thinking_types(bedrock, model_id: str) -> Optional[tuple[str, ...]]:
     because an unconfirmed `thinking_types` already falls back to the SAME
     safe "forward unvalidated" default a confirmed-but-incomplete tuple would
     wrongly narrow away from (see `rejected_thinking_type`'s own docstring:
-    a type this tuple does not list is REJECTED, not passed through)."""
+    a type this tuple does not list is REJECTED, not passed through).
+
+    A `ValidationException` is only ever read as "this type is unsupported"
+    when its message matches `_THINKING_REJECTION_RE` AND names exactly the
+    type THIS call sent — see that pattern's own comment for why the error
+    CODE alone is not enough. Any other `ValidationException` (an unrelated
+    validation failure a minimal probe call can trip: a bad budget, a model
+    below `_THINKING_PROBE_BUDGET_TOKENS`'s own ceiling, `between_tools`
+    needing tools this probe never configures, …) is treated exactly like
+    every other kind of failure below: inconclusive, aborting the WHOLE
+    derivation rather than risking a false "rejected"."""
     accepted: list[str] = []
     for thinking_type in _THINKING_PROBE_TYPES:
         thinking: dict[str, Any] = {"type": thinking_type}
@@ -1014,13 +1047,19 @@ def _probe_thinking_types(bedrock, model_id: str) -> Optional[tuple[str, ...]]:
             accepted.append(thinking_type)
         except Exception as exc:  # noqa: BLE001
             if t.bedrock_error_code(exc) == "ValidationException":
-                # A clean, CONCLUSIVE rejection of this one type -- continue
-                # classifying the rest rather than tallying it as accepted.
-                continue
-            # Any other failure (throttling, access, an unrelated validation
-            # shape, a transport error) cannot tell "unsupported type" apart
-            # from "something else went wrong", so the WHOLE derivation
-            # aborts here rather than returning a tuple some of whose
-            # members were never actually confirmed either way.
+                message = (getattr(exc, "response", None) or {}).get("Error", {}).get("Message", "")
+                match = _THINKING_REJECTION_RE.search(message if isinstance(message, str) else "")
+                if match is not None and match.group("type").lower() == thinking_type.lower():
+                    # A clean, CONCLUSIVE rejection of exactly this type --
+                    # continue classifying the rest rather than tallying it
+                    # as accepted.
+                    continue
+            # Either a non-`ValidationException` failure, or a
+            # `ValidationException` whose message does not conclusively name
+            # THIS type as unsupported (see the docstring above) -- cannot
+            # tell "unsupported type" apart from "something else went
+            # wrong", so the WHOLE derivation aborts here rather than
+            # returning a tuple some of whose members were never actually
+            # confirmed either way.
             return None
     return tuple(sorted(accepted))

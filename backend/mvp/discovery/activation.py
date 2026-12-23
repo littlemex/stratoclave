@@ -309,7 +309,17 @@ def _entry_from_fields(fields: Mapping[str, Any]) -> ModelEntry:
         # entry nobody has probed. `max_output_tokens=0` is never written
         # (see `_build_entry`), so `.get(...)` here cannot mistake a real
         # zero for an absent key; there is no real zero to confuse it with.
-        max_output_tokens=fields.get("max_output_tokens"),
+        # `int(...)` (#397 review): DynamoDB's own Number type round-trips
+        # through boto3's resource layer as `Decimal`, not `int` -- left
+        # alone, a `Decimal` here would still compare and arithmetic-check
+        # correctly everywhere `max_output_tokens_ceiling` is used (Python's
+        # `Decimal` interoperates with `int` for both), but it is NOT
+        # `json.dumps`-safe, and `mvp.discovery.reconcile --json` serialises
+        # exactly this field. Normalised once, here, at the one place a
+        # stored value re-enters a `ModelEntry`, rather than coerced again
+        # at every call site that happens to serialise one.
+        max_output_tokens=(int(fields["max_output_tokens"])
+                           if fields.get("max_output_tokens") is not None else None),
         thinking_types=(tuple(fields["thinking_types"])
                         if fields.get("thinking_types") is not None else None),
     )
@@ -976,10 +986,79 @@ class BackfillResult:
     NOT_PROBED_DRY_RUN = "not_probed_dry_run"
     NO_NEW_FACTS = "no_new_facts"
     BACKFILLED = "backfilled"
+    # #397 review: a concurrent write (a fresh activation of this SAME
+    # profile, or another backfill pass) changed this row between the scan
+    # that read it and this pass's own write attempt -- the conditional
+    # write this outcome names lost cleanly rather than clobbering it. Not
+    # an error: the row now has WHATEVER the other writer put there, which
+    # is a legitimate, independently-decided state this pass must not undo.
+    CONFLICT = "conflict_with_a_concurrent_write"
     OUTCOMES = frozenset({
         SKIPPED_ALREADY_CONFIRMED, SKIPPED_NOT_MESSAGES, NOT_PROBED_DRY_RUN,
-        NO_NEW_FACTS, BACKFILLED,
+        NO_NEW_FACTS, BACKFILLED, CONFLICT,
     })
+
+
+def _conditionally_backfill_capability_fields(
+    profile_id: str, *, max_output_tokens: Optional[int], thinking_types: Optional[tuple[str, ...]],
+) -> bool:
+    """Writes ONLY the capability field(s) this pass actually learned for
+    `profile_id`'s ACTIVE row, via a conditional `UpdateItem` — never the
+    full-replace `put_activated_entry` (deliberately NOT used here: by its
+    OWN docstring that function is an unconditioned write meant for seeding
+    test fixtures, not a live ops mutation against a row another process may
+    be touching concurrently; #397 review). `max_output_tokens`/
+    `thinking_types` here are `None` when THIS field was not newly learned —
+    not written at all, so a field already confirmed from elsewhere is
+    untouched regardless of what this backfill pass observed for it.
+
+    The condition requires the row to still exist (`attribute_exists(pk)` —
+    a deactivation that deletes the row must not be resurrected by this
+    write) AND each field this call is about to set to still be unconfirmed
+    (absent, the shape every row written before #397 has, or explicitly
+    `NULL`, the shape #397 itself writes) at write time, not merely at the
+    scan time `backfill_active_entry_capabilities` read it. A concurrent
+    write that already confirmed the SAME field (a fresh re-activation, or
+    another backfill pass racing this one) therefore loses this one
+    cleanly — a `ConditionalCheckFailedException`, reported back as
+    `BackfillResult.CONFLICT` — rather than this pass clobbering whatever
+    that other, independently-decided write put there.
+    """
+    update_parts: list[str] = []
+    condition_parts = ["attribute_exists(pk)"]
+    values: dict[str, Any] = {":null": None}
+    if max_output_tokens is not None:
+        update_parts.append("entry.max_output_tokens = :mot")
+        values[":mot"] = _json_safe(max_output_tokens)
+        condition_parts.append(
+            "(attribute_not_exists(entry.max_output_tokens) OR entry.max_output_tokens = :null)"
+        )
+    if thinking_types is not None:
+        update_parts.append("entry.thinking_types = :tt")
+        values[":tt"] = _json_safe(list(thinking_types))
+        condition_parts.append(
+            "(attribute_not_exists(entry.thinking_types) OR entry.thinking_types = :null)"
+        )
+    if not update_parts:
+        # Neither field was actually learned -- nothing to write. Callers
+        # only reach this function when at least one was, but a `True`
+        # (no-op success, not a conflict) is still the honest answer if
+        # that ever stops holding.
+        return True
+    try:
+        _table().update_item(
+            Key={"pk": _pk(profile_id), "sk": _ACTIVE_SK},
+            UpdateExpression="SET " + ", ".join(update_parts),
+            ConditionExpression=" AND ".join(condition_parts),
+            ExpressionAttributeValues=values,
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            return False
+        raise ActivationStoreUnavailable(
+            f"activated-entry store unreachable backfilling profile_id={profile_id!r}: {exc}"
+        ) from exc
+    return True
 
 
 def backfill_active_entry_capabilities(*, apply: bool = False) -> list[BackfillResult]:
@@ -1078,22 +1157,22 @@ def backfill_active_entry_capabilities(*, apply: bool = False) -> list[BackfillR
                 outcome=BackfillResult.NO_NEW_FACTS,
             ))
             continue
-        results.append(BackfillResult(
-            profile_id=activated.profile_id, bedrock_model_id=entry.bedrock_model_id,
-            outcome=BackfillResult.BACKFILLED,
-            max_output_tokens=new_max_output_tokens, thinking_types=new_thinking_types,
-        ))
         # `apply` is always True on this line — the dry-run case already
         # `continue`d above, before the probe ever ran — but the write stays
         # gated on it explicitly rather than on fallthrough alone, so this
         # line reads correctly on its own and a future edit reordering the
         # branches above cannot silently turn it into an unconditional write.
-        from dataclasses import replace as _replace
-
-        updated_entry = _replace(
-            entry, max_output_tokens=new_max_output_tokens, thinking_types=new_thinking_types,
+        wrote = _conditionally_backfill_capability_fields(
+            activated.profile_id,
+            max_output_tokens=new_max_output_tokens if learned_max_output_tokens else None,
+            thinking_types=new_thinking_types if learned_thinking_types else None,
         )
-        put_activated_entry(_replace(activated, entry=updated_entry))
+        results.append(BackfillResult(
+            profile_id=activated.profile_id, bedrock_model_id=entry.bedrock_model_id,
+            outcome=(BackfillResult.BACKFILLED if wrote else BackfillResult.CONFLICT),
+            max_output_tokens=new_max_output_tokens if wrote else None,
+            thinking_types=new_thinking_types if wrote else None,
+        ))
     if apply and any(r.outcome == BackfillResult.BACKFILLED for r in results):
         from ..models import invalidate_composed_registry
 

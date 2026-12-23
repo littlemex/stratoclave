@@ -139,22 +139,48 @@ class TestMaxOutputTokensSteersTheCascade:
 
 
 class TestThinkingTypeSteersTheCascade:
-    def test_cascade_skips_a_named_model_that_cannot_think_the_requested_type(self, env):
-        from mvp.models import resolve_model
+    def test_cascade_skips_a_named_model_that_cannot_think_the_requested_type(
+        self, env, monkeypatch,
+    ):
+        """#397 review (Finding 9): this test used to read `thinking_types`
+        divergence live off the shipped registry and `pytest.skip()` itself
+        if the registry ever stopped confirming it -- a passing CI run would
+        then prove nothing, silently, the day that divergence disappeared
+        (e.g. Opus 4.1 picking up a confirmed `thinking_types` of its own).
+        Pinning two EXPLICIT, controlled `thinking_types` values onto the
+        real entries instead removes that dependency: this test now proves
+        the SAME thing regardless of what the registry confirms on any given
+        day. Only `thinking_types` is overridden -- `wire_protocol`,
+        `served_by`, and every other field the cascade's own `_servable`/
+        eligibility checks read come from the REAL, live-registered entry
+        (via `dataclasses.replace`), so both candidates remain genuinely
+        servable; the controlled divergence is isolated to the one field
+        this test is actually about.
+        """
+        from dataclasses import replace as _replace
 
-        # Opus 4.1 predates the 5.x "adaptive" generation and has no
-        # confirmed `thinking_types` of its own on this registry (unconfirmed
-        # -> pass-through, not a declared rejection) -- pick a genuinely
-        # confirmed pair instead: any two live-registered entries whose
-        # `thinking_types` differ. Sonnet 5 accepts only "adaptive"; fall back
-        # to skipping if the shipped registry ever stops confirming either.
-        sonnet_entry = resolve_model(SONNET_5)
-        opus_entry = resolve_model(OPUS_4_1)
-        if not sonnet_entry.thinking_types or opus_entry.thinking_types is None:
-            pytest.skip("registry no longer confirms the thinking_types this test needs")
-        wanted = sonnet_entry.thinking_types[0]
-        if wanted in (opus_entry.thinking_types or ()):
-            pytest.skip("Opus 4.1 also accepts this type on the current registry")
+        from mvp import models as _models_module
+
+        real_resolve_model = _models_module.resolve_model
+        wanted = "adaptive"
+        not_wanted = ("disabled",)
+
+        def _resolve_with_controlled_thinking_types(model_id):
+            entry = real_resolve_model(model_id)
+            if model_id == OPUS_4_1:
+                return _replace(entry, thinking_types=not_wanted)
+            if model_id == SONNET_5:
+                return _replace(entry, thinking_types=(wanted,))
+            return entry
+
+        # `_pipeline._resolve_candidate_chain` re-imports `resolve_model` from
+        # `mvp.models` on every call (`from .models import resolve_model as
+        # _resolve_registry`), so patching the attribute on the module object
+        # itself -- not a name already bound inside `_pipeline` -- is what
+        # that fresh import picks up.
+        monkeypatch.setattr(
+            _models_module, "resolve_model", _resolve_with_controlled_thinking_types,
+        )
 
         _put_routing_config(
             chain=[OPUS_4_1, SONNET_5], quotas={}, fallback_default="on",

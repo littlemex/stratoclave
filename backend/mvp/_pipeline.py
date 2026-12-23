@@ -2377,17 +2377,19 @@ def reserve_credit_for_model(
 ) -> ReservationContext:
     """Reserve credit for a request, with per-model quota + cascading fallback.
 
-    `required_max_output_tokens`/`required_thinking_type` (#397): forwarded to
-    `_resolve_candidate_chain`'s own capability filter so the P0-11 cascade
-    itself prefers a candidate that can actually serve this request's
-    `max_tokens`/`thinking.type`, rather than only finding out after landing
-    on one that cannot — see that function's docstring for exactly how this
-    narrows (and when it does not). `None` (every caller that has no opinion,
-    or a route whose protocol has no confirmed ceiling to require) is
-    byte-identical to today: `_resolve_candidate_chain` skips the filter
-    outright. Only consulted on the ROUTING-CONFIG-PRESENT path below; the
-    no-routing-config passthrough just above has no cascade to steer and is
-    unaffected.
+    `required_max_output_tokens`/`required_thinking_type` (#397): on the
+    ROUTING-CONFIG-PRESENT path below, forwarded to `_resolve_candidate_chain`'s
+    own capability filter so the P0-11 cascade itself prefers a candidate that
+    can actually serve this request's `max_tokens`/`thinking.type`, rather than
+    only finding out after landing on one that cannot — see that function's
+    docstring for exactly how this narrows (and when it does not). On the
+    no-routing-config passthrough (just below in this function), there is no
+    cascade for a capability filter to steer, so these two instead feed a
+    direct, scoped pre-reservation check against that branch's own single
+    candidate — see that branch's own comment for why restoring the fast-fail
+    there is safe. `None` (every caller that has no opinion, or a route whose
+    protocol has no confirmed ceiling to require) is byte-identical to today
+    on BOTH paths: no filter, no pre-reservation check, either way.
 
     **Hard-ceiling reservation bound** (docs/design/hard-ceiling.md). `input_bytes`
     is the UTF-8 byte count of the CANONICAL outbound payload's non-image
@@ -2831,6 +2833,48 @@ def reserve_credit_for_model(
                                grants=ent_grants)
         if refusal is not None:
             raise _err_403(refusal)
+        # #397: with NO chain at all (this branch's own condition), there is
+        # PROVABLY no cascade that could ever reroute this request to a model
+        # with a different ceiling/`thinking_types` than `entry`'s own -- the
+        # one case #397's root fix (the capability filter inside
+        # `_resolve_candidate_chain`, below) cannot help with, because that
+        # function is never even called on this path. Checking here, before
+        # `reserve_credit` ever runs, restores the original #395/#387
+        # property this exact branch was the primary target of ("the common,
+        # non-cascaded case never pays for a reservation it is only going to
+        # release") for the one case where restoring it is fully safe -- it
+        # does not reintroduce #397's bug, since there is no cascade here to
+        # pre-empt. A tenant WITH a chain configured still goes through the
+        # capability-aware cascade below exactly as #397 fixed it; only the
+        # single-candidate, no-config passthrough regains the fast-fail.
+        from ._converse_types import rejected_thinking_type as _po_rejected_thinking_type
+        from .models import max_output_tokens_rejection as _po_max_output_tokens_rejection
+
+        if required_max_output_tokens is not None:
+            _po_ceiling, _po_message = _po_max_output_tokens_rejection(
+                entry, required_max_output_tokens, model_name,
+            )
+            if required_max_output_tokens > _po_ceiling:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"type": "invalid_request_error", "message": _po_message},
+                )
+        if required_thinking_type is not None:
+            _po_bad_type = _po_rejected_thinking_type(
+                entry.thinking_types, {"type": required_thinking_type},
+            )
+            if _po_bad_type is not None:
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "type": "invalid_request_error",
+                        "message": (
+                            f"{model_name} does not support thinking.type="
+                            f"{_po_bad_type!r}; this model accepts "
+                            f"{sorted(entry.thinking_types) if entry.thinking_types else []}."
+                        ),
+                    },
+                )
         # GUARD, NOT DECORATION: this `reserve_credit` call is the one place in
         # this branch that spends money. No text scan catches an OMITTED
         # check the way C5 catches a DUPLICATED one, so the only thing that
