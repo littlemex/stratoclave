@@ -2033,10 +2033,9 @@ CDK stacks are designed to be re-applied freely. Typical update flows:
 
 ### Deprecated helper scripts
 
-The following scripts in `iac/scripts/` are leftovers from earlier iterations and are no longer part of the default flow. They will be removed in a future release; do not add them to new documentation or runbooks:
+`iac/scripts/validate-config.sh` is a leftover from an earlier iteration and is no longer part of the default flow. It will be removed in a future release; do not add it to new documentation or runbooks.
 
-- `validate-config.sh`
-- `deploy-with-update.sh`
+`iac/scripts/deploy-with-update.sh` and `iac/scripts/update-cognito-urls.sh` have been removed outright (#383): both called `aws cognito-idp update-user-pool-client` with only a subset of the attributes `iac/lib/cognito-stack.ts` configures, and that call replaces the client's entire configuration, so every omitted attribute (auth flows, token validity, `preventUserExistenceErrors`, ...) was silently reset to its AWS default on every run. The Cognito app client's configuration is owned by CDK alone: `iac/bin/iac.ts` passes the CloudFront domain to `CognitoStack` via a cross-stack reference, so there is no separate script left to keep in sync with `cognito-stack.ts`.
 
 Use `iac/scripts/deploy-all.sh` (infrastructure + frontend) and `iac/scripts/build-and-push.sh` (backend image) for ordinary deployments. `iac/scripts/cloud-build.sh` is an optional remote build driver kept for environments where the local Docker socket is unavailable; it is safe to ignore unless you explicitly need it.
 

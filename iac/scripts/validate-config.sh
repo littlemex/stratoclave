@@ -339,7 +339,7 @@ else
 
   if [ -z "$ACTUAL_CLOUDFRONT_DOMAIN" ] || [ "$ACTUAL_CLOUDFRONT_DOMAIN" = "None" ]; then
     warn "$FRONTEND_STACK_NAME not found. Skipping CloudFront CloudFormation comparison."
-    warn "For initial deployment, use 'scripts/deploy-with-update.sh' to handle the chicken-egg problem."
+    warn "For initial deployment, use 'scripts/deploy-all.sh' -- it deploys every stack in order, including Cognito's cross-stack reference to the CloudFront domain (#383)."
     ACTUAL_CLOUDFRONT_DOMAIN=""
   else
     info "Actual CloudFront domain (CloudFormation): $ACTUAL_CLOUDFRONT_DOMAIN"
@@ -397,7 +397,7 @@ if [ -f "$OUTPUTS_JSON" ]; then
   else
     warn "CloudFrontDomainName not found in outputs.json ($FRONTEND_STACK_NAME section missing)"
     warn "This is expected on first deploy (chicken-egg problem)."
-    warn "Run 'scripts/deploy-with-update.sh' for initial deployment."
+    warn "Run 'scripts/deploy-all.sh' for initial deployment (#383)."
   fi
 fi
 

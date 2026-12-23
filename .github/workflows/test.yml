@@ -358,3 +358,29 @@ jobs:
         run: bash iac/scripts/test-post-deploy-validation-stack-names.sh
       - name: generate-config.sh resolves the real outputs.json keys
         run: bash cli/scripts/test-generate-config.sh
+
+  cognito-client-guard:
+    # #383: deploy-with-update.sh and update-cognito-urls.sh both called
+    # `aws cognito-idp update-user-pool-client` with only a subset of the
+    # attributes iac/lib/cognito-stack.ts configures on the app client.
+    # That call REPLACES the client's entire configuration, so every
+    # omitted attribute (auth flows, token validity,
+    # preventUserExistenceErrors, ...) was silently reset to its AWS
+    # default. Before #381, the stack-name lookup both scripts depended
+    # on always failed first, so the call never actually reached a real
+    # deployment; #381 made the lookup succeed, and the call became
+    # reachable for real. Both scripts are now deleted -- CDK alone owns
+    # this client's configuration, via the cross-stack reference
+    # iac/bin/iac.ts already passes to CognitoStack. This job fails if
+    # the call reappears in any script, the same way the stack-names job
+    # above fails if #379's bug reappears; test-check-no-cognito-client-
+    # replace.sh is its own regression guard, run first so a broken
+    # checker cannot rubber-stamp the rest of this job.
+    name: iac / no out-of-band Cognito client mutation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: check-no-cognito-client-replace.sh itself catches what it should and only that
+        run: bash iac/scripts/test-check-no-cognito-client-replace.sh
+      - name: No script calls cognito-idp update-user-pool-client out of band
+        run: bash iac/scripts/check-no-cognito-client-replace.sh
