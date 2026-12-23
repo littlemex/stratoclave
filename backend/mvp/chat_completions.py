@@ -48,8 +48,9 @@ from ._bedrock_clients import deployment_client
 from ._timing import RequestTiming, phase as _timed_phase
 from .anthropic import _selected_bedrock_model
 from ._pipeline import (
+    NoChainCapabilityRejection,
     release_pool as _release_pool,
-    reserve_credit_for_model,
+    reserve_credit_for_model as _raw_reserve_credit_for_model,
     settle_reservation_and_log as _settle_reservation_and_log,
 )
 from .authz import require_permission
@@ -63,6 +64,25 @@ from .reservation_bound import (
     survey_and_hash_converse_kwargs,
     survey_and_hash_openai_chat_payload,
 )
+
+
+def reserve_credit_for_model(*args, **kwargs):
+    """Thin wrapper around `mvp._pipeline.reserve_credit_for_model` (#397):
+    translates its no-chain fast-fail's format-agnostic
+    `NoChainCapabilityRejection` into THIS route's own OpenAI-shaped
+    `{"error": {...}}` 400 — the same shape the existing, POST-cascade
+    #395/#387 check below already builds around `max_output_tokens_
+    rejection`/`rejected_thinking_type`'s plain message. Keeping the
+    translation HERE, rather than around the large call site below, means
+    that call site needs no reindentation and no exception handling of its
+    own."""
+    try:
+        return _raw_reserve_credit_for_model(*args, **kwargs)
+    except NoChainCapabilityRejection as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": {"type": "invalid_request_error", "message": exc.message}},
+        ) from None
 
 router = APIRouter(tags=["mvp-chat-completions"])
 
@@ -803,6 +823,13 @@ def chat_completions(
             # no entry on that protocol has a confirmed ceiling to filter on
             # today either way.
             required_max_output_tokens=(max_out if entry.wire_protocol == "messages" else None),
+            # The no-chain fast-fail's own rejection message must name the
+            # parameter the caller actually sent (`max_tokens` or
+            # `max_completion_tokens`), the same way the POST-cascade check
+            # below already does via this same helper — otherwise a caller
+            # who only ever used the modern spelling would be told about a
+            # field they never set.
+            required_max_output_param=_requested_max_output_param(body),
             required_thinking_type=(
                 body.thinking.get("type")
                 if entry.wire_protocol == "messages" and isinstance(getattr(body, "thinking", None), dict)

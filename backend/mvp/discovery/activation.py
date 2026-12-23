@@ -914,6 +914,25 @@ def activate_candidate(
     verified_record = record_digest(record)
     _check_subject(verdict, candidate_digest=verified_candidate, record_digest=verified_record)
 
+    # A model the inference boundary would leave out is refused here, by name,
+    # rather than activated and then silently absent from the registry.
+    #
+    # Checked BEFORE the capability probe below (#397 review): `exclusion_
+    # reason` only ever reads `served_by`/`inference_regions`/`bedrock_region`/
+    # `wire_protocol`, none of which the probe measures, so this entry (built
+    # with `capability=None`) already carries everything the boundary check
+    # needs — there is no reason to spend a live, billed probe call against a
+    # candidate this deployment is about to refuse to serve anyway.
+    from .. import inference_boundary as _boundary
+
+    entry = _build_entry(candidate, jurisdiction_bounded=record.jurisdiction_bounded,
+                         destination_regions=record.destination_regions)
+    outside = _boundary.exclusion_reason(entry, boundary=_boundary.configured(),
+                                         primary=_boundary.primary_region())
+    if outside is not None:
+        raise ActivationRefused(ActivationRefused.OUTSIDE_BOUNDARY,
+                                f"{entry.bedrock_model_id} cannot be activated here: {outside}")
+
     # #397 item 2: derive `max_output_tokens`/`thinking_types` live, the same
     # way #395/#388 confirmed them by hand for a STATIC registry row, instead
     # of letting activation silently commit an entry with neither (which
@@ -937,18 +956,11 @@ def activate_candidate(
         except Exception as exc:  # noqa: BLE001 — never block activation on this.
             logger.warning("capability_probe_failed", profile_id=profile_id,
                            bedrock_model_id=candidate.bedrock_model_id, error=str(exc))
-    entry = _build_entry(candidate, jurisdiction_bounded=record.jurisdiction_bounded,
-                         destination_regions=record.destination_regions,
-                         capability=capability)
-    # A model the inference boundary would leave out is refused here, by name,
-    # rather than activated and then silently absent from the registry.
-    from .. import inference_boundary as _boundary
+        if capability is not None:
+            from dataclasses import replace as _replace
 
-    outside = _boundary.exclusion_reason(entry, boundary=_boundary.configured(),
-                                         primary=_boundary.primary_region())
-    if outside is not None:
-        raise ActivationRefused(ActivationRefused.OUTSIDE_BOUNDARY,
-                                f"{entry.bedrock_model_id} cannot be activated here: {outside}")
+            entry = _replace(entry, max_output_tokens=capability.max_output_tokens,
+                             thinking_types=capability.thinking_types)
     activated = ActivatedEntry(
         profile_id=profile_id,
         invocation=invocation,
@@ -983,6 +995,12 @@ class BackfillResult:
 
     SKIPPED_ALREADY_CONFIRMED = "already_confirmed"
     SKIPPED_NOT_MESSAGES = "not_messages_protocol"
+    # #397 review: the inference boundary (`mvp.inference_boundary.configured`)
+    # can narrow AFTER a row went ACTIVE -- this row passed it once, at
+    # activation time, but this pass must not spend a live, billed probe
+    # call against a destination the deployment no longer serves just
+    # because the row predates the narrowing.
+    SKIPPED_OUTSIDE_BOUNDARY = "outside_boundary"
     NOT_PROBED_DRY_RUN = "not_probed_dry_run"
     NO_NEW_FACTS = "no_new_facts"
     BACKFILLED = "backfilled"
@@ -994,8 +1012,8 @@ class BackfillResult:
     # is a legitimate, independently-decided state this pass must not undo.
     CONFLICT = "conflict_with_a_concurrent_write"
     OUTCOMES = frozenset({
-        SKIPPED_ALREADY_CONFIRMED, SKIPPED_NOT_MESSAGES, NOT_PROBED_DRY_RUN,
-        NO_NEW_FACTS, BACKFILLED, CONFLICT,
+        SKIPPED_ALREADY_CONFIRMED, SKIPPED_NOT_MESSAGES, SKIPPED_OUTSIDE_BOUNDARY,
+        NOT_PROBED_DRY_RUN, NO_NEW_FACTS, BACKFILLED, CONFLICT,
     })
 
 
@@ -1108,6 +1126,22 @@ def backfill_active_entry_capabilities(*, apply: bool = False) -> list[BackfillR
                 profile_id=activated.profile_id, bedrock_model_id=entry.bedrock_model_id,
                 outcome=BackfillResult.SKIPPED_ALREADY_CONFIRMED,
                 max_output_tokens=entry.max_output_tokens, thinking_types=entry.thinking_types,
+            ))
+            continue
+        # #397 review: the same check `activate_candidate` now runs BEFORE
+        # its own probe (see that function's comment) -- this row passed the
+        # boundary once, at activation, but the boundary this deployment
+        # enforces can narrow afterwards, and this pass must not spend a
+        # live, billed probe call against a destination it no longer serves.
+        from .. import inference_boundary as _boundary
+
+        outside = _boundary.exclusion_reason(
+            entry, boundary=_boundary.configured(), primary=_boundary.primary_region(),
+        )
+        if outside is not None:
+            results.append(BackfillResult(
+                profile_id=activated.profile_id, bedrock_model_id=entry.bedrock_model_id,
+                outcome=BackfillResult.SKIPPED_OUTSIDE_BOUNDARY,
             ))
             continue
         if not apply:

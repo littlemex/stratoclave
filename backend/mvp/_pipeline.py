@@ -2206,6 +2206,23 @@ def _err_403(reason: str) -> HTTPException:
     )
 
 
+class NoChainCapabilityRejection(Exception):
+    """Raised by `reserve_credit_for_model`'s no-routing-config fast-fail
+    (#397) instead of an `HTTPException` built here, because the 400's own
+    SHAPE is protocol-specific — `/v1/messages` wants a flat `{"type": ...,
+    "message": ...}` detail, `/v1/chat/completions` wants it wrapped in
+    `{"error": {...}}` — and this function is called by both. This mirrors
+    how the POST-cascade #395/#387 check already works: `max_output_tokens_
+    rejection`/`rejected_thinking_type` hand EACH route a plain message, and
+    each route builds its OWN `HTTPException` around it; this is the same
+    split for the one check this function raises itself, rather than this
+    shared function picking one route's shape for both."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
 def _err_503(reason: str) -> HTTPException:
     """503 for a routing input the gateway could not read.
 
@@ -2374,6 +2391,7 @@ def reserve_credit_for_model(
     shadow_mode: bool = False,
     required_max_output_tokens: Optional[int] = None,
     required_thinking_type: Optional[str] = None,
+    required_max_output_param: str = "max_tokens",
 ) -> ReservationContext:
     """Reserve credit for a request, with per-model quota + cascading fallback.
 
@@ -2853,27 +2871,19 @@ def reserve_credit_for_model(
         if required_max_output_tokens is not None:
             _po_ceiling, _po_message = _po_max_output_tokens_rejection(
                 entry, required_max_output_tokens, model_name,
+                param=required_max_output_param,
             )
             if required_max_output_tokens > _po_ceiling:
-                raise HTTPException(
-                    status_code=400,
-                    detail={"type": "invalid_request_error", "message": _po_message},
-                )
+                raise NoChainCapabilityRejection(_po_message)
         if required_thinking_type is not None:
             _po_bad_type = _po_rejected_thinking_type(
                 entry.thinking_types, {"type": required_thinking_type},
             )
             if _po_bad_type is not None:
-                raise HTTPException(
-                    status_code=400,
-                    detail={
-                        "type": "invalid_request_error",
-                        "message": (
-                            f"{model_name} does not support thinking.type="
-                            f"{_po_bad_type!r}; this model accepts "
-                            f"{sorted(entry.thinking_types) if entry.thinking_types else []}."
-                        ),
-                    },
+                raise NoChainCapabilityRejection(
+                    f"{model_name} does not support thinking.type="
+                    f"{_po_bad_type!r}; this model accepts "
+                    f"{sorted(entry.thinking_types) if entry.thinking_types else []}."
                 )
         # GUARD, NOT DECORATION: this `reserve_credit` call is the one place in
         # this branch that spends money. No text scan catches an OMITTED

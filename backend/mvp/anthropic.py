@@ -66,6 +66,7 @@ from . import _money
 from .task_tag import asserted as _asserted_task_tag
 from . import provider_outcome as _provider_outcome
 from ._pipeline import (
+    NoChainCapabilityRejection,
     eligibility_listing_context,
     release_pool as _release_pool,
     reserve_credit,
@@ -93,8 +94,26 @@ from .models import (
 # functions from this module. New code should import directly from
 # `mvp._pipeline`.
 _reserve_credit = reserve_credit
-_reserve_credit_for_model = reserve_credit_for_model
 _settle_reservation_and_log = settle_reservation_and_log
+
+
+def _reserve_credit_for_model(*args, **kwargs):
+    """Thin wrapper around `mvp._pipeline.reserve_credit_for_model` (#397):
+    translates its no-chain fast-fail's format-agnostic
+    `NoChainCapabilityRejection` into THIS route's own flat
+    `{"type": ..., "message": ...}` 400 shape — the same shape the existing,
+    POST-cascade #395/#387 check below already builds around
+    `max_output_tokens_rejection`/`rejected_thinking_type`'s plain message.
+    Keeping the translation HERE, rather than around the large call site
+    below, means that call site needs no reindentation and no exception
+    handling of its own."""
+    try:
+        return reserve_credit_for_model(*args, **kwargs)
+    except NoChainCapabilityRejection as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"type": "invalid_request_error", "message": exc.message},
+        ) from None
 
 
 logger = get_logger(__name__)

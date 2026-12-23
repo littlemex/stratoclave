@@ -156,7 +156,16 @@ class TestThinkingTypeSteersTheCascade:
         (via `dataclasses.replace`), so both candidates remain genuinely
         servable; the controlled divergence is isolated to the one field
         this test is actually about.
-        """
+
+        The replaced entries are computed ONCE, outside the patched
+        function, and returned by IDENTITY (keyed on `id()` of the real
+        entry `resolve_model` already caches) rather than rebuilt on every
+        call. `mvp.eligibility._resolves_to` compares `resolve_model(...) is
+        entry` -- a fresh `dataclasses.replace()` on every call would hand
+        it a NEW object each time and fail that `is` check for every
+        candidate, turning this test's own setup into a spurious
+        `model_not_allowed` 403 (found live, in CI, while fixing this
+        review finding)."""
         from dataclasses import replace as _replace
 
         from mvp import models as _models_module
@@ -164,14 +173,16 @@ class TestThinkingTypeSteersTheCascade:
         real_resolve_model = _models_module.resolve_model
         wanted = "adaptive"
         not_wanted = ("disabled",)
+        real_opus_entry = real_resolve_model(OPUS_4_1)
+        real_sonnet_entry = real_resolve_model(SONNET_5)
+        _patched_by_identity = {
+            id(real_opus_entry): _replace(real_opus_entry, thinking_types=not_wanted),
+            id(real_sonnet_entry): _replace(real_sonnet_entry, thinking_types=(wanted,)),
+        }
 
         def _resolve_with_controlled_thinking_types(model_id):
             entry = real_resolve_model(model_id)
-            if model_id == OPUS_4_1:
-                return _replace(entry, thinking_types=not_wanted)
-            if model_id == SONNET_5:
-                return _replace(entry, thinking_types=(wanted,))
-            return entry
+            return _patched_by_identity.get(id(entry), entry)
 
         # `_pipeline._resolve_candidate_chain` re-imports `resolve_model` from
         # `mvp.models` on every call (`from .models import resolve_model as
