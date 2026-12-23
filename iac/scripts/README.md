@@ -59,45 +59,43 @@ aws codebuild start-build --project-name stratoclave-frontend-build
 
 ### Error: CloudFront callback URL is NOT registered
 
-**Cause**: The CloudFront URL is not registered in the Cognito User Pool Client's
-CallbackURLs.
+**Cause**: `iac/bin/iac.ts` makes the Cognito stack depend on the Frontend
+stack, so a `cdk deploy --all` (or `deploy-all.sh`) cannot deploy Cognito
+before the CloudFront distribution exists. The likelier cause is that the
+Frontend stack's distribution was replaced (a new distribution, a new
+domain) without redeploying the Cognito stack afterward, so its template
+still has the OLD domain baked in -- or the Cognito app client's live
+configuration was changed directly through the Cognito API, outside of
+CloudFormation entirely (see the warning below).
 
-**Fix**:
-
-```bash
-aws cognito-idp update-user-pool-client \
-  --user-pool-id <USER_POOL_ID> \
-  --client-id <CLIENT_ID> \
-  --callback-urls \
-    "http://127.0.0.1:18080/callback" \
-    "http://localhost:3003/callback" \
-    "https://<CLOUDFRONT_DOMAIN>/callback" \
-  --logout-urls \
-    "http://127.0.0.1:18080" \
-    "http://localhost:3003" \
-    "https://<CLOUDFRONT_DOMAIN>" \
-  --allowed-o-auth-flows "code" \
-  --allowed-o-auth-scopes "openid" "email" "profile" \
-  --allowed-o-auth-flows-user-pool-client \
-  --supported-identity-providers "COGNITO"
-```
-
-Or fix it in CDK:
-
-```typescript
-// iac/bin/iac.ts
-const cloudFrontDomainName = 'xxxxxxxxxx.cloudfront.net';
-
-const cognitoStack = new CognitoStack(app, 'StratoclaveCognitoStack', {
-  cloudFrontDomainName, // set this value correctly
-});
-```
-
-Then redeploy:
+**Fix**: redeploy the Cognito stack. `iac/lib/cognito-stack.ts` reads the
+CloudFront domain through a cross-stack reference
+(`frontendStack.cfnDistribution.attrDomainName`, wired in `iac/bin/iac.ts`),
+so CDK derives every callback/logout URL from the same source of truth every
+time.
 
 ```bash
-npx cdk deploy StratoclaveCognitoStack
+cd <PROJECT_ROOT>/iac
+npx cdk deploy "${STRATOCLAVE_PREFIX:-stratoclave}-cognito"
 ```
+
+If the Cognito stack's own template has not changed since its last deploy,
+`cdk deploy` reports no changes and makes no API call at all -- CloudFormation
+compares against the template it last applied, not against the client's live
+configuration, so this does NOT repair a client that was changed directly
+through the Cognito API rather than through CloudFormation. Confirm first
+with `aws cognito-idp describe-user-pool-client` against the live client;
+if it disagrees with `cognito-stack.ts` even though `cdk deploy` reports no
+changes, the client has drifted out of band and needs
+[CloudFormation drift detection](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html)
+and remediation, not a plain redeploy.
+
+Do not patch this by hand with `aws cognito-idp update-user-pool-client`:
+that call REPLACES the client's entire configuration, so any attribute you
+do not pass (`--explicit-auth-flows`, `--access-token-validity`,
+`--id-token-validity`, `--refresh-token-validity`,
+`--prevent-user-existence-errors`, ...) is silently reset to its AWS
+default, undoing what `cognito-stack.ts` configured (#383).
 
 ### Error: config.json cognito domain mismatch
 
