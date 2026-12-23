@@ -43,7 +43,18 @@ _LIVE_FLAG = "STRATOCLAVE_LIVE_PRICE_TESTS"
 MEASURED = {
     "opus": (5_500_000, 27_500_000, 550_000, 6_875_000),
     "opus-legacy": (15_000_000, 75_000_000, 1_500_000, 18_750_000),
+    # Claude Opus 5.5, from bedrock:ListFoundationModelAgreementOffers on
+    # 2026-09-23 (input/output/cache_read/cache_write_tokens_standard =
+    # 4.40 / 22.00 / 0.22 / 5.50 USD per MTok). Its own key rather than
+    # "opus": every leg is below that tier, so sharing it would over-charge
+    # Opus 5.5 while leaving Opus 5 priced correctly. Opus 5.6 shares this
+    # same key -- confirmed to match leg for leg on the same API call.
+    "opus-5-5": (4_400_000, 22_000_000, 220_000, 5_500_000),
     "fable": (11_000_000, 55_000_000, 1_100_000, 13_750_000),
+    # Claude Fable 5.1, measured 2026-09-23: same input/output as "fable",
+    # but cache read is $0.275 rather than $1.10, so it does not share that
+    # key (which would charge it four times the real cache-read rate).
+    "fable-5-1": (11_000_000, 55_000_000, 275_000, 13_750_000),
     # Claude Fable 5.2, from bedrock:ListFoundationModelAgreementOffers on
     # 2026-11-10 (USE1_input/output/cache_read/cache_write_tokens_standard =
     # 8.8 / 44 / 0.22 / 11 USD per MTok).
@@ -67,6 +78,18 @@ MEASURED = {
     "haiku-3": (250_000, 1_250_000, 250_000, 312_500),
     "gpt-5.6-sol": (5_500_000, 33_000_000, 550_000, 6_875_000),
     "gpt-5.6-terra": (2_200_000, 13_200_000, 275_000, 3_437_500),
+    # GPT-6 Sol, measured 2026-09-23 (input/output/cache_read = 2.20/11.00/0.22
+    # USD per MTok); cache write measured 2026-10-28 against the rate card's
+    # first published 30-minute cache-write leg (2.75 USD per MTok).
+    "gpt-6-sol": (2_200_000, 11_000_000, 220_000, 2_750_000),
+    # GPT-6 Astra, measured 2026-09-23 (input/output/cache_read = 11.00/55.00/
+    # 1.10 USD per MTok); cache write measured 2026-10-28 from the same
+    # 30-minute leg as gpt-6-sol (13.75 USD per MTok).
+    "gpt-6-astra": (11_000_000, 55_000_000, 1_100_000, 13_750_000),
+    # GPT-6.1 Terra, measured 2026-10-28: 1.10/5.50 USD per MTok in-region
+    # input/output, cache read 0.055, cache write 1.375 (the only cache-write
+    # leg this family publishes, the 30-minute product).
+    "gpt-6.1-terra": (1_100_000, 5_500_000, 55_000, 1_375_000),
     # GPT-6.2 Sol, from bedrock:ListFoundationModelAgreementOffers on 2026-11-26
     # (in-region standard tier: input/output/cache_read/cache_write =
     # 2.20/11.00/0.11/2.75 USD per MTok), cross-checked against the published
