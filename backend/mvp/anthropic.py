@@ -61,6 +61,7 @@ from ._converse_core import usage_from_bedrock
 from ._converse_types import additional_model_request_fields as _additional_model_request_fields
 from ._converse_types import bedrock_client_error_status_and_message
 from ._converse_types import bedrock_error_code
+from ._converse_types import rejected_thinking_type as _rejected_thinking_type
 from . import _money
 from .task_tag import asserted as _asserted_task_tag
 from . import provider_outcome as _provider_outcome
@@ -81,7 +82,7 @@ from .reservation_bound import (
     survey_and_hash_converse_kwargs,
 )
 from .observability.context import RequestContext, response_headers as _corr_headers
-from .models import registry_entries, resolve_bedrock_model
+from .models import registry_entries, resolve_bedrock_model, resolve_model
 
 # Backward-compatible aliases for tests that import the underscore-prefixed
 # functions from this module. New code should import directly from
@@ -1222,6 +1223,39 @@ def messages(
     # point — but it is real duplicated work a follow-up should remove by
     # threading `kwargs` through `_stream_messages` too.
     kwargs["modelId"] = model_id
+
+    # #387: a `thinking.type` Bedrock's own schema for THIS model rejects (e.g.
+    # `"enabled"` on a model that only accepts `"adaptive"`) must 400 here, before
+    # either branch below ever reaches Bedrock — not as a mid-stream SSE `error`
+    # event after `message_start` already went out. Checked against the FINAL,
+    # cascade-resolved `model_id` (immediately above), not the originally
+    # requested one: a cascade can land on a different model with different
+    # thinking support. `resolve_model` falls back to the alias map when the
+    # bedrock id map misses, which cannot happen for an id this registry itself
+    # just selected, but a defensive `ValueError` is still handled the same way
+    # every other post-cascade re-resolve in this file treats one (see
+    # `_build_chat_bedrock_kwargs`'s sibling in `chat_completions.py`): skip the
+    # check rather than fail a request Bedrock itself might still accept.
+    _thinking = getattr(body, "thinking", None)
+    if _thinking is not None:
+        try:
+            _entry = resolve_model(model_id)
+        except ValueError:
+            _entry = None
+        if _entry is not None:
+            _bad_type = _rejected_thinking_type(_entry.thinking_types, _thinking)
+            if _bad_type is not None:
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "type": "invalid_request_error",
+                        "message": (
+                            f"{model_id} does not support thinking.type="
+                            f"{_bad_type!r}; this model accepts "
+                            f"{sorted(_entry.thinking_types)}."
+                        ),
+                    },
+                )
 
     if body.stream:
         # SAAR replay headers are known BEFORE the stream (replay id, chosen

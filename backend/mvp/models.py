@@ -227,6 +227,23 @@ class ModelEntry:
     # recorded: such an entry is served exactly as before with no inference
     # boundary and is left out with one (`mvp.inference_boundary`).
     inference_regions: Optional[tuple[str, ...]] = None
+    # Which `thinking.type` values THIS model's own Converse/InvokeModel schema
+    # accepts — confirmed live against real Bedrock traffic (#387): Opus/Sonnet
+    # 5.5 and 5.6 accept only `adaptive` and reject `enabled` with a
+    # `ValidationException`; Sonnet 4.5 (and every model of that generation) is
+    # the opposite — `enabled` only, `adaptive` is rejected as "not supported on
+    # this model". Bedrock validates `additionalModelRequestFields.thinking`
+    # against the TARGET MODEL's own schema (see the module comment on
+    # `ADDITIONAL_MODEL_REQUEST_FIELD_KEYS` in `_converse_types.py`), so this is
+    # a per-model fact, not a per-deployment or per-request one.
+    # `None` means "not yet confirmed for this entry" — the route layer forwards
+    # `thinking` unvalidated in that case, the same pass-through behaviour every
+    # entry had before this field existed, rather than guessing a model's
+    # capability and risking a FALSE rejection of a request Bedrock would have
+    # accepted. Populating this is what lets a caller's wrong `thinking.type` be
+    # rejected with a 400 before any SSE bytes go out, instead of the generic,
+    # mid-stream `ValidationException` #387 reported.
+    thinking_types: Optional[tuple[str, ...]] = None
 
 
 # Source of truth: an external JSON document, not a Python literal. Operators add
@@ -251,8 +268,15 @@ _ENTRY_FIELDS = frozenset({
     "provider", "bedrock_model_id", "bedrock_region", "aliases", "wire_protocol",
     "pricing_key", "served_by", "endpoint_key", "virtual", "sr_pool_ref", "notes",
     "price_model_id", "profile_scope", "model_family", "access",
-    "jurisdiction_bounded", "jurisdiction", "inference_regions",
+    "jurisdiction_bounded", "jurisdiction", "inference_regions", "thinking_types",
 })
+# Every `thinking.type` value Anthropic's Messages API defines today (checked
+# against https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration,
+# 2026-12-23). A registry entry's `thinking_types` may only name values from
+# this set — a typo here would silently manufacture a wrong capability claim
+# (accepting a value Bedrock rejects, or rejecting one it accepts) rather than
+# failing the load.
+_THINKING_TYPE_VALUES = frozenset({"enabled", "adaptive", "disabled", "between_tools"})
 # `pricing_key` is required rather than defaulted. Defaulting a typo to "default"
 # charges the model at the `default` rate, and `default` is NOT an upper bound — the
 # fable tier is priced above it — so a mistyped key can under-charge.
@@ -453,7 +477,25 @@ def _parse_entry(path: str, index: int, raw: object) -> ModelEntry:
         jurisdiction=jurisdiction,
         inference_regions=_parse_inference_regions(path, where, raw, profile_scope=profile_scope,
                                                    bedrock_region=raw["bedrock_region"]),
+        thinking_types=_parse_thinking_types(path, where, raw),
     )
+
+
+def _parse_thinking_types(path: str, where: str, raw: dict) -> Optional[tuple[str, ...]]:
+    """`thinking_types` is optional (absent means "not yet confirmed", see
+    `ModelEntry.thinking_types`) but, when present, a non-empty list of distinct
+    values from `_THINKING_TYPE_VALUES`."""
+    value = raw.get("thinking_types")
+    if value is None:
+        return None
+    if (not isinstance(value, list) or not value
+            or not all(isinstance(t, str) for t in value) or len(set(value)) != len(value)):
+        _fail(path, f"{where}.thinking_types must be a non-empty list of distinct strings")
+    bad = sorted(t for t in value if t not in _THINKING_TYPE_VALUES)
+    if bad:
+        _fail(path, f"{where}.thinking_types has value(s) {bad} not in "
+                    f"{sorted(_THINKING_TYPE_VALUES)}")
+    return tuple(sorted(value))
 
 
 def _is_variant(a: ModelEntry, b: ModelEntry) -> bool:

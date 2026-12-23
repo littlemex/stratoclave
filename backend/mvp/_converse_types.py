@@ -188,6 +188,34 @@ def _sanitize_thinking(value: Any) -> Any:
     return {k: v for k, v in value.items() if k in _THINKING_SUBFIELD_ALLOWLIST}
 
 
+def rejected_thinking_type(
+    thinking_types: Optional[tuple[str, ...]], thinking: Any,
+) -> Optional[str]:
+    """The caller's `thinking.type`, if the target model's registry entry
+    declares it does NOT accept that value; `None` if the request should
+    proceed unchanged (#387).
+
+    `thinking_types=None` (`ModelEntry.thinking_types`'s "not yet confirmed"
+    state) always returns `None` here — forwarding `thinking` unvalidated,
+    the same behaviour every model had before this function existed. This is
+    a conservative default: a model this registry has no capability data for
+    gets the pre-#387 pass-through, never a NEW, possibly-wrong rejection of
+    a request Bedrock would have accepted.
+
+    A non-`dict` `thinking` (a caller shape error with no `type` to check) or
+    a `dict` with no `type` key passes through too — Bedrock itself is the
+    right place to reject those, as it always has been; this function's only
+    job is the ONE failure mode #387 reported: a `type` value real, live
+    Bedrock traffic confirmed this exact model rejects.
+    """
+    if thinking_types is None or not isinstance(thinking, dict):
+        return None
+    t = thinking.get("type")
+    if t is None or t in thinking_types:
+        return None
+    return t
+
+
 def additional_model_request_fields(body: Any) -> Optional[dict[str, Any]]:
     """The `additionalModelRequestFields` dict for a Converse `kwargs` build, or
     `None`.

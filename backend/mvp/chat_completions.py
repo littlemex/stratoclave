@@ -40,6 +40,7 @@ from . import _converse_core
 from ._converse_types import additional_model_request_fields as _additional_model_request_fields
 from ._converse_types import bedrock_client_error_status_and_message
 from ._converse_types import bedrock_error_code
+from ._converse_types import rejected_thinking_type as _rejected_thinking_type
 from . import _money, _openai_transport
 from . import provider_outcome as _provider_outcome
 from .task_tag import asserted as _asserted_task_tag
@@ -774,6 +775,30 @@ def chat_completions(
             # registry does not know. Keep the entry we validated up front rather
             # than invoking against a guessed region.
             pass
+
+    # #387: same check as `mvp.anthropic.messages` (see its own comment) — a
+    # `thinking.type` this model's registry entry declares it does not accept
+    # must 400 here, before `StreamingResponse` below ever gets constructed,
+    # not as a mid-stream SSE `error` event. `entry` is already the FINAL,
+    # cascade-resolved registry row by this point.
+    _thinking = getattr(body, "thinking", None)
+    if _thinking is not None:
+        _bad_type = _rejected_thinking_type(entry.thinking_types, _thinking)
+        if _bad_type is not None:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "error": {
+                        "message": (
+                            f"{model_id} does not support thinking.type="
+                            f"{_bad_type!r}; this model accepts "
+                            f"{sorted(entry.thinking_types)}."
+                        ),
+                        "type": "invalid_request_error",
+                        "code": "unsupported_parameter",
+                    }
+                },
+            )
 
     if body.stream:
         return StreamingResponse(
