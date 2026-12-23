@@ -1273,7 +1273,7 @@ def messages(
                 # Nothing left this process — the provider was never called —
                 # so the reservation is returned, not settled as a zero-cost
                 # call. See the comment on `hold` above.
-                pass  # THROWAWAY-REVERT-387-leak: skip the release to prove the leak test catches it
+                _run_ending(hold.claim_not_submitted())
                 raise HTTPException(
                     status_code=400,
                     detail={
