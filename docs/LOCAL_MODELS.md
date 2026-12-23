@@ -97,19 +97,24 @@ Ollama. Two fields matter and are easy to get wrong:
 - `max_output_tokens` is **required** for a `served_by="vllm"` entry — there
   is no flat fallback the way an unconfirmed Bedrock entry gets one, because
   the Bedrock fallback is a fact about Bedrock, not about an arbitrary
-  self-hosted server. Set it to this endpoint's real ceiling (the `vllm`
-  server's own `--max-model-len`, or lower); a request above it is rejected
-  with `400` before the endpoint is ever called.
-- `thinking_types` defaults to "this entry accepts no `thinking` types" when
-  left unset on a `served_by="vllm"` entry — the opposite of a Bedrock
-  entry's default, which passes `thinking` through unvalidated. A self-hosted
-  server has no equivalent downstream check of its own, and
-  `_converse_to_openai` does not forward `thinking` to it, so an unconfirmed
-  self-hosted entry defaulting to "pass it through" would silently drop the
-  parameter rather than reject the request. Leave it unset until the
-  endpoint's own capability is confirmed; a `thinking` request against it is
-  then rejected with `400` before dispatch, the same shape the Bedrock path
-  already uses for a model that rejects a given `thinking.type`.
+  self-hosted server. Set it to a real OUTPUT-only ceiling, comfortably below
+  this endpoint's own `--max-model-len` — that flag bounds prompt PLUS output
+  together, not output alone, so setting this field equal to it admits a
+  request that cannot fit once there is any prompt. A request above this
+  field's value is rejected with `400` before the endpoint is ever called.
+- `thinking_types` must be **left unset** on a `served_by="vllm"` entry — the
+  loader rejects the key outright if present, because `_converse_to_openai`
+  never forwards `thinking` to the self-hosted endpoint in any configuration,
+  so no value written here could be an honest statement of what this
+  transport actually honors. The loader always computes `("disabled",)` for
+  an unset `served_by="vllm"` entry, not the `None` (pass through
+  unvalidated) an unconfirmed Bedrock entry gets: `disabled` needs no
+  forwarding to be true — an adapter that never thinks already satisfies
+  "please don't think" — so an explicit `thinking.type="disabled"` request
+  is accepted, while `enabled`/`adaptive`/`between_tools` (capabilities this
+  transport genuinely lacks) are rejected with `400` before dispatch, the
+  same shape the Bedrock path already uses for a model that rejects a given
+  `thinking.type`.
 
 Also add a self-hosted pricing document
 (`STRATOCLAVE_SELFHOSTED_RATES_PATH`) keyed by `endpoint_key`, per
