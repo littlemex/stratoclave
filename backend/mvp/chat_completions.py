@@ -593,38 +593,38 @@ def chat_completions(
         raise HTTPException(status_code=500, detail={"error": {"message": f"unsupported transport for model '{body.model}'", "type": "api_error"}})
     model_id = entry.bedrock_model_id
 
-    # #395: reject a requested output cap above THIS model's own real ceiling
-    # here, against the NAMED model, before any reservation is attempted — see
-    # `mvp.anthropic.messages`'s identical early check for why (the common,
-    # non-cascaded case never pays for a reservation it is only going to
-    # release). Covers BOTH wire protocols uniformly, since this is the one
-    # point both branches share before forking. The `messages` branch re-checks
-    # against the cascade-resolved final model further down, next to its #387
-    # thinking-type check, for the same reason that check is deferred; the
-    # `responses` branch has no equivalent post-cascade point today (it forks
-    # to `_openai_chat_completion` before any hold exists) and no `responses`
-    # entry has a confirmed ceiling yet (see `ModelEntry.max_output_tokens`),
-    # so this is a documented, currently-inert gap for that branch, not a
-    # silent one. "Currently" is load-bearing: the gap is INERT only because
-    # no shipped entry's loader-accepted `max_output_tokens` differs between
-    # two models a cascade could pick between on this branch. An operator
-    # activating `max_output_tokens` on a `responses` entry (the loader in
-    # `mvp.models` accepts this today with no extra restriction) would, from
-    # that moment, make this branch's cascade able to under-reject: it could
-    # accept a request above the cascade-resolved model's own real ceiling,
-    # which #395 would otherwise have caught via a post-cascade check on the
-    # other wire protocol — the operator action is what would flip this from
-    # inert to live, not a code change.
+    # #395/#397: this USED to be one check here, against the NAMED model,
+    # shared by both wire protocols before any reservation. #397 found the
+    # real cost of running it here for `messages`: a cascade (P0-11) can
+    # reroute to a model with a HIGHER ceiling than the one the caller named,
+    # and a check run before the cascade ever gets that chance rejects a
+    # request the model it ends up on would have served fine — see
+    # `mvp.anthropic.messages`'s identical comment at its own former early
+    # check for the full reasoning. For `messages`, this is now checked
+    # exactly once, against the FINAL, cascade-resolved model, further down
+    # next to the #387 thinking-type check — the cascade itself is also now
+    # capability-aware (`required_max_output_tokens` on
+    # `reserve_credit_for_model`, below), so it already prefers a candidate
+    # whose own confirmed ceiling covers this request.
+    #
+    # The `responses` branch keeps this exact check, unchanged: it forks to
+    # `_openai_chat_completion` before any hold exists and has no post-cascade
+    # checkpoint of its own (see `mvp.anthropic`'s module for why `responses`
+    # has no confirmed ceiling to make this live today), so removing its ONLY
+    # ceiling check here would leave that branch with none at all — the #397
+    # reroute problem does not apply to a branch whose every entry currently
+    # shares the identical unconfirmed fallback ceiling.
     _requested_out = _requested_max_output(body)
-    _named_ceiling, _named_message = max_output_tokens_rejection(
-        entry, _requested_out, model_id, param=_requested_max_output_param(body),
-    )
-    if _requested_out > _named_ceiling:
-        raise HTTPException(status_code=400, detail={"error": {
-            "message": _named_message,
-            "type": "invalid_request_error",
-            "code": "max_tokens_exceeds_model_limit",
-        }})
+    if entry.wire_protocol == "responses":
+        _named_ceiling, _named_message = max_output_tokens_rejection(
+            entry, _requested_out, model_id, param=_requested_max_output_param(body),
+        )
+        if _requested_out > _named_ceiling:
+            raise HTTPException(status_code=400, detail={"error": {
+                "message": _named_message,
+                "type": "invalid_request_error",
+                "code": "max_tokens_exceeds_model_limit",
+            }})
 
     char_count = 0
     for m in body.messages:
@@ -795,6 +795,19 @@ def chat_completions(
             # `shadow` (section 9b): reserve the legacy estimate, not the
             # bound — see the note above `_bound_state`.
             shadow_mode=(_bound_state == "shadow"),
+            # #397: steer the P0-11 cascade towards a candidate that can serve
+            # THIS request — see `mvp.anthropic.messages`'s identical call for
+            # why. `None` for a `responses` request: that branch has no
+            # post-cascade checkpoint for the filter to be a backstop for (see
+            # the comment above this function's own early-check removal), and
+            # no entry on that protocol has a confirmed ceiling to filter on
+            # today either way.
+            required_max_output_tokens=(max_out if entry.wire_protocol == "messages" else None),
+            required_thinking_type=(
+                body.thinking.get("type")
+                if entry.wire_protocol == "messages" and isinstance(getattr(body, "thinking", None), dict)
+                else None
+            ),
         )
 
     # The reservation may have cascaded to a fallback model (P0-11). Re-point
@@ -895,17 +908,17 @@ def chat_completions(
     except ValueError:
         _capability_entry = None
 
-    # #395: re-check against the cascade-resolved model — the NAMED model was
-    # already checked above, before the reservation, but a cascade can still
-    # land on a model with a lower ceiling than the one the caller named.
-    # Known, accepted limitation (see `mvp.anthropic.messages`'s identical
-    # comment): the cascade's own candidate set is not filtered by ceiling, so
-    # this re-check CAN 400 a request that was valid for the named model —
-    # the same shape of tradeoff #387's thinking-type re-check immediately
-    # below already accepts. Narrowing the cascade itself is a change to its
-    # selection policy (P0-11), not to #395's root cause, and is left for a
-    # follow-up (#397). `_cascaded_from_model_id` lets the message below
-    # name the reroute when one actually happened.
+    # #395/#397: the ONLY `max_tokens`-vs-ceiling check for a `messages`
+    # request on this route (see the removed early check's own comment,
+    # above, for why there is no longer a second one against the named
+    # model) — same reasoning as `mvp.anthropic.messages`'s identical check.
+    # `reserve_credit_for_model`'s `required_max_output_tokens` already
+    # steered the cascade away from a candidate that cannot serve this value
+    # when a servable one existed, so reaching a rejection here means every
+    # admissible candidate's own confirmed ceiling is below `_requested_out` —
+    # a fact about the request, not a routing accident. `_cascaded_from_
+    # model_id` lets the message below name the reroute when one actually
+    # happened.
     if _capability_entry is not None:
         _final_ceiling, _final_message = max_output_tokens_rejection(
             _capability_entry, _requested_out, model_id, param=_requested_max_output_param(body),

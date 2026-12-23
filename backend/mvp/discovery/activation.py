@@ -71,6 +71,7 @@ from dynamo.client import (
 from ..authz import user_has_permission
 from ..deps import AuthenticatedUser
 from ..models import ModelEntry
+from . import probe as _probe
 from .promotion import PromotionCandidate, candidate_digest, get_promotion_candidate
 from .records import get_discovered_record, record_digest
 from .verdict import (
@@ -275,6 +276,14 @@ def _entry_fields(entry: ModelEntry) -> dict[str, Any]:
         "jurisdiction": entry.jurisdiction,
         "inference_regions": (list(entry.inference_regions)
                               if entry.inference_regions is not None else None),
+        # #397 item 2: the live-probed capability facts (see `_build_entry`'s
+        # own docstring). `None` round-trips as `None` — "not yet confirmed",
+        # the same meaning `mvp.models.ModelEntry` already gives an absent
+        # value — never coerced into a falsy stand-in that would read back
+        # as "confirmed empty".
+        "max_output_tokens": entry.max_output_tokens,
+        "thinking_types": (list(entry.thinking_types)
+                           if entry.thinking_types is not None else None),
     }
 
 
@@ -295,6 +304,14 @@ def _entry_from_fields(fields: Mapping[str, Any]) -> ModelEntry:
         # which the inference boundary treats as unknown reach.
         inference_regions=(tuple(fields["inference_regions"])
                            if fields.get("inference_regions") else None),
+        # Absent on an entry activated before #397: `None`, the dataclass
+        # default -- "not yet confirmed", exactly like a static registry
+        # entry nobody has probed. `max_output_tokens=0` is never written
+        # (see `_build_entry`), so `.get(...)` here cannot mistake a real
+        # zero for an absent key; there is no real zero to confuse it with.
+        max_output_tokens=fields.get("max_output_tokens"),
+        thinking_types=(tuple(fields["thinking_types"])
+                        if fields.get("thinking_types") is not None else None),
     )
 
 
@@ -642,7 +659,8 @@ def _commit_activation(
 
 
 def _build_entry(candidate: PromotionCandidate, *, jurisdiction_bounded: bool,
-                 destination_regions) -> ModelEntry:
+                 destination_regions,
+                 capability: Optional[_probe.CapabilityProbe] = None) -> ModelEntry:
     """The candidate-to-registry-entry mapping, applied.
 
     `provider`, `model_family`, `profile_scope` and the three human inputs
@@ -667,6 +685,15 @@ def _build_entry(candidate: PromotionCandidate, *, jurisdiction_bounded: bool,
     only ever set to the candidate's value when the record says the entry
     really is bounded; otherwise it is `None`, matching the boolean rather
     than contradicting it.
+
+    `capability` (#397 item 2) is `activate_candidate`'s own live
+    `mvp.discovery.probe.probe_capabilities` result, or `None` when the
+    caller did not run one (a `responses`-protocol candidate — see that
+    function's own docstring for why that probe only ever covers `messages`).
+    Threaded straight onto the two fields it measured, with no reinterpretation
+    here: `capability is None` and `capability.max_output_tokens is None` both
+    mean the same thing to `ModelEntry` — "not yet confirmed" — so there is
+    nothing for this function itself to decide.
     """
     return ModelEntry(
         provider=candidate.provider,
@@ -682,6 +709,8 @@ def _build_entry(candidate: PromotionCandidate, *, jurisdiction_bounded: bool,
         jurisdiction=candidate.jurisdiction if jurisdiction_bounded else None,
         inference_regions=_boundary_reach(destination_regions, profile_scope=candidate.profile_scope,
                                           source_region=candidate.bedrock_region),
+        max_output_tokens=capability.max_output_tokens if capability is not None else None,
+        thinking_types=capability.thinking_types if capability is not None else None,
     )
 
 
@@ -875,8 +904,32 @@ def activate_candidate(
     verified_record = record_digest(record)
     _check_subject(verdict, candidate_digest=verified_candidate, record_digest=verified_record)
 
+    # #397 item 2: derive `max_output_tokens`/`thinking_types` live, the same
+    # way #395/#388 confirmed them by hand for a STATIC registry row, instead
+    # of letting activation silently commit an entry with neither (which
+    # reintroduces #395's/#387's own symptom for exactly this model). Only
+    # for `wire_protocol="messages"` (Converse) — `probe_capabilities`'s own
+    # technique has nothing to read for a `responses` candidate (#396 already
+    # found Bedrock's OpenAI-compatible endpoint enforces no ceiling at all,
+    # so there is no refusal to learn a number from), and a `responses` entry
+    # has no `thinking` concept on this gateway's request surface either. A
+    # probe failure (anything other than a clean, confirmed answer) leaves
+    # both fields `None` — `_build_entry`'s existing, already-safe "not yet
+    # confirmed" default — so this can only ever improve on today's behaviour,
+    # never regress behind it or block activation on Bedrock being reachable.
+    capability = None
+    if candidate.wire_protocol == "messages":
+        try:
+            capability = _probe.probe_capabilities(
+                bedrock_model_id=candidate.bedrock_model_id,
+                region=candidate.bedrock_region,
+            )
+        except Exception as exc:  # noqa: BLE001 — never block activation on this.
+            logger.warning("capability_probe_failed", profile_id=profile_id,
+                           bedrock_model_id=candidate.bedrock_model_id, error=str(exc))
     entry = _build_entry(candidate, jurisdiction_bounded=record.jurisdiction_bounded,
-                         destination_regions=record.destination_regions)
+                         destination_regions=record.destination_regions,
+                         capability=capability)
     # A model the inference boundary would leave out is refused here, by name,
     # rather than activated and then silently absent from the registry.
     from .. import inference_boundary as _boundary
@@ -905,3 +958,144 @@ def activate_candidate(
 
     invalidate_composed_registry()
     return entry, _unobservable_reason(entry)
+
+
+@dataclass(frozen=True)
+class BackfillResult:
+    """One row of `backfill_active_entry_capabilities`'s report: what it did,
+    or tried to do, for a single ACTIVE profile."""
+
+    profile_id: str
+    bedrock_model_id: str
+    outcome: str   # see `BackfillResult.OUTCOMES`
+    max_output_tokens: Optional[int] = None
+    thinking_types: Optional[tuple[str, ...]] = None
+
+    SKIPPED_ALREADY_CONFIRMED = "already_confirmed"
+    SKIPPED_NOT_MESSAGES = "not_messages_protocol"
+    NOT_PROBED_DRY_RUN = "not_probed_dry_run"
+    NO_NEW_FACTS = "no_new_facts"
+    BACKFILLED = "backfilled"
+    OUTCOMES = frozenset({
+        SKIPPED_ALREADY_CONFIRMED, SKIPPED_NOT_MESSAGES, NOT_PROBED_DRY_RUN,
+        NO_NEW_FACTS, BACKFILLED,
+    })
+
+
+def backfill_active_entry_capabilities(*, apply: bool = False) -> list[BackfillResult]:
+    """#397 item 2's second half: an ACTIVE row that went live BEFORE this
+    change (so `activate_candidate` never ran the probe above for it) is left
+    exactly as #397 found it — `max_output_tokens`/`thinking_types` both
+    `None` — forever, since `activate_candidate` only runs once, at
+    activation. This is the one-time catch-up for every row already live:
+    re-run the SAME live probe `activate_candidate` now runs for a NEW
+    activation, for every EXISTING one that is still missing either fact, and
+    (when `apply=True`) commit whatever it confirms via the same full-replace
+    `put_activated_entry` a re-activation already uses.
+
+    `apply=False` (the default) is a dry run in the stronger sense `mvp.
+    discovery.reconcile`'s own module docstring promises for a `--apply`-less
+    invocation ("safe against production credentials"): it does NOT call
+    Bedrock at all (a live probe has a real, if tiny, cost — see
+    `probe_capabilities` — and a dry run should not spend money to preview
+    one), so a row missing either fact is reported `NOT_PROBED_DRY_RUN`
+    rather than actually checked. This mirrors `reconcile`'s own `--apply`
+    convention deliberately — this function is wired into that same CLI's
+    `--apply` path (see `reconcile.main`) rather than inventing a second
+    entrypoint, so one operator action (`python -m mvp.discovery.reconcile
+    --apply`) both discovers new candidates AND catches up every already-
+    ACTIVE row that predates this fix.
+
+    Never raises on a single row's probe failing or its own entry being
+    unreadable — a single bad row's `outcome` says so (folded into
+    `NO_NEW_FACTS` for a probe that could not confirm anything; a
+    transaction failure while writing is not swallowed, since there is a
+    real write to report accurately on, see below). `ActivationStoreUnavailable`
+    from the INITIAL `list_activated_entries()` call still propagates — the
+    same "unreadable is not evidence of empty" rule every other store read in
+    this package already follows.
+    """
+    results: list[BackfillResult] = []
+    for activated in list_activated_entries(consistent=True):
+        entry = activated.entry
+        if entry.wire_protocol != "messages":
+            results.append(BackfillResult(
+                profile_id=activated.profile_id, bedrock_model_id=entry.bedrock_model_id,
+                outcome=BackfillResult.SKIPPED_NOT_MESSAGES,
+            ))
+            continue
+        if entry.max_output_tokens is not None and entry.thinking_types is not None:
+            results.append(BackfillResult(
+                profile_id=activated.profile_id, bedrock_model_id=entry.bedrock_model_id,
+                outcome=BackfillResult.SKIPPED_ALREADY_CONFIRMED,
+                max_output_tokens=entry.max_output_tokens, thinking_types=entry.thinking_types,
+            ))
+            continue
+        if not apply:
+            results.append(BackfillResult(
+                profile_id=activated.profile_id, bedrock_model_id=entry.bedrock_model_id,
+                outcome=BackfillResult.NOT_PROBED_DRY_RUN,
+            ))
+            continue
+        try:
+            capability = _probe.probe_capabilities(
+                bedrock_model_id=entry.bedrock_model_id, region=entry.bedrock_region,
+            )
+        except Exception as exc:  # noqa: BLE001 — one row's probe failing must not abort the pass.
+            logger.warning("capability_backfill_probe_failed", profile_id=activated.profile_id,
+                           bedrock_model_id=entry.bedrock_model_id, error=str(exc))
+            capability = _probe.CapabilityProbe(max_output_tokens=None, thinking_types=None)
+        # Only ever FILLS an absent field — never overwrites one this row
+        # already had (whether from a prior backfill or, in principle, from
+        # `activate_candidate` itself), so a re-run is idempotent and a probe
+        # that regresses on a re-ask (e.g. a transient `ValidationException`
+        # shape it cannot parse) can never erase an already-confirmed fact.
+        new_max_output_tokens = (
+            entry.max_output_tokens if entry.max_output_tokens is not None
+            else capability.max_output_tokens
+        )
+        new_thinking_types = (
+            entry.thinking_types if entry.thinking_types is not None
+            else capability.thinking_types
+        )
+        # "Did this probe learn anything NEW" is not the same question as
+        # "is either final value non-None" — one of the two fields can
+        # already have been confirmed before this function ever ran (the
+        # SKIPPED_ALREADY_CONFIRMED check above only skips when BOTH are
+        # set), so comparing the FINAL values against `None` would credit
+        # this row with a "backfill" for a field it already had, even when
+        # the probe above failed to confirm the one field that was actually
+        # missing. Compare each field's OWN before/after instead.
+        learned_max_output_tokens = (
+            entry.max_output_tokens is None and new_max_output_tokens is not None
+        )
+        learned_thinking_types = (
+            entry.thinking_types is None and new_thinking_types is not None
+        )
+        if not learned_max_output_tokens and not learned_thinking_types:
+            results.append(BackfillResult(
+                profile_id=activated.profile_id, bedrock_model_id=entry.bedrock_model_id,
+                outcome=BackfillResult.NO_NEW_FACTS,
+            ))
+            continue
+        results.append(BackfillResult(
+            profile_id=activated.profile_id, bedrock_model_id=entry.bedrock_model_id,
+            outcome=BackfillResult.BACKFILLED,
+            max_output_tokens=new_max_output_tokens, thinking_types=new_thinking_types,
+        ))
+        # `apply` is always True on this line — the dry-run case already
+        # `continue`d above, before the probe ever ran — but the write stays
+        # gated on it explicitly rather than on fallthrough alone, so this
+        # line reads correctly on its own and a future edit reordering the
+        # branches above cannot silently turn it into an unconditional write.
+        from dataclasses import replace as _replace
+
+        updated_entry = _replace(
+            entry, max_output_tokens=new_max_output_tokens, thinking_types=new_thinking_types,
+        )
+        put_activated_entry(_replace(activated, entry=updated_entry))
+    if apply and any(r.outcome == BackfillResult.BACKFILLED for r in results):
+        from ..models import invalidate_composed_registry
+
+        invalidate_composed_registry()
+    return results

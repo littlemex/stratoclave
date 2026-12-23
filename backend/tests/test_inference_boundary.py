@@ -226,6 +226,47 @@ def test_an_activated_duplicate_of_a_bundled_model_does_not_crash_startup(japan,
     assert models.resolve_model("claude-opus-4-7").bedrock_model_id == "jp.anthropic.claude-opus-4-7"
 
 
+def test_an_activated_duplicate_never_overrides_the_static_entrys_confirmed_ceiling(
+    japan, monkeypatch,
+):
+    """#397 item 2's missing positive test: when a statically-shipped entry and an
+    `ACTIVE` row share one `bedrock_model_id` (and alias), `compose()`'s existing
+    precedence -- the static entry wins, the row is excluded as a non-fatal
+    `VARIANT` (#389) -- was read from the code, not exercised end to end, by any
+    test before this one. `defaults/models.json`'s own `jp.anthropic.claude-opus-
+    4-7` carries a live-probed, CONFIRMED `max_output_tokens=128000` (#395); the
+    `duplicate` ACTIVE row built here, like a model onboarded purely through
+    discovery/promotion/activation, carries the UNCONFIRMED default (`_entry`'s own
+    helper sets no `max_output_tokens`, i.e. `None`) -- so if precedence ever
+    silently flipped to favour the ACTIVE row (byte-identical `bedrock_model_id`
+    and alias, so a naive "last one wins" composition would not even notice), a
+    caller's `max_tokens` would be checked against the UNCONFIRMED flat ceiling
+    instead of the real one: #395's exact symptom, reappearing by a different
+    route than #397 item 2's first bullet (onboarding a model that was NEVER also
+    added statically) already covers. Checked through BOTH lookup forms --
+    `resolve_model`'s alias map and its Bedrock-id map -- since #397's own text
+    calls out "by both alias and Bedrock-ID lookup" as what the missing test must
+    cover; `canonical_model_id` and the routing-chain matcher above both resolve
+    through the alias map, and a client or an admin write path can equally well
+    spell the same model by its raw Bedrock id."""
+    from mvp.discovery import activation
+
+    duplicate = _entry("jp.anthropic.claude-opus-4-7", "ap-northeast-1", JP_REACH,
+                       aliases=["claude-opus-4-7"], family="claude-opus-4-7")
+    assert duplicate.max_output_tokens is None  # the ACTIVE-row side of the collision
+    monkeypatch.setattr(activation, "list_activated_entries",
+                        lambda: [SimpleNamespace(entry=duplicate)])
+    models.reset_composed_registry_for_test()
+
+    by_alias = models.resolve_model("claude-opus-4-7")
+    by_bedrock_id = models.resolve_model("jp.anthropic.claude-opus-4-7")
+    assert by_alias.max_output_tokens == 128000
+    assert by_bedrock_id.max_output_tokens == 128000
+    # Both lookups must also have landed on the SAME object -- the static entry,
+    # not two different entries that merely happen to agree on this one field.
+    assert by_alias is by_bedrock_id
+
+
 def test_a_self_hosted_entry_is_not_bedrock_inference_and_is_untouched():
     vllm = ModelEntry(provider="qwen", bedrock_model_id="local-model", bedrock_region="self-hosted",
                       aliases=("local-model",), wire_protocol="messages", pricing_key="opus",

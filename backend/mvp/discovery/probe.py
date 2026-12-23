@@ -107,6 +107,7 @@ leg on one side able to make a passing verdict certify a charge nobody computes.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Protocol
@@ -878,3 +879,148 @@ def probe(
         passed=True, invocation=invocation, verdict=verdict, blocker=None,
         charged_microusd=rating.total_cost_microusd,
     )
+
+
+# #397 item 2 — capability derivation for an activation this file's own E7
+# probe never ran against a STATIC registry row's confirmed `max_output_
+# tokens`/`thinking_types` (#395/#388's own manual, one-time technique: ask
+# Bedrock for something it must refuse, and read the real fact back out of
+# its own refusal). A model onboarded only through discovery/promotion/
+# activation — never also hand-added to `defaults/models.json` — had no such
+# probe behind it before this, and silently got `mvp.models.ModelEntry`'s
+# "not yet confirmed" defaults: a flat ceiling that can be too LOW for a model
+# whose real one is higher (#395's own symptom), and an unvalidated `thinking`
+# pass-through that can leak Bedrock's mid-stream `ValidationException`
+# straight to the caller (#387's own symptom) instead of a clean 400.
+#
+# Both numbers below are learned the SAME way #395/#388 learned them by hand:
+# deliberately send Bedrock something it validates BEFORE the model ever
+# runs (`ValidationException`, no generation, no charge), and read the exact
+# fact out of ITS refusal rather than guessing one. Every branch that cannot
+# conclusively answer — an unexpected error code, a 200 where a refusal was
+# expected, an ambiguous message — leaves the corresponding field `None`,
+# which is `mvp.models.ModelEntry`'s existing, already-safe "not yet
+# confirmed" default (the UNCONFIRMED flat ceiling / unvalidated pass-through
+# this file's own docstrings on those fields already defend as the right
+# fallback for a model nobody has measured). This can only ever IMPROVE on
+# that default, never regress behind it.
+_CEILING_PROBE_MAX_OUTPUT_TOKENS = 1_000_000
+#: Mirrors every route's own Pydantic pathological-input guard (`le=1_000_000`,
+#: see `mvp.models.max_output_tokens_rejection`'s docstring) — comfortably
+#: above the highest confirmed ceiling on record (262144), so no currently
+#: reachable model can answer this with anything but a `ValidationException`,
+#: and no real caller could ever send a value this derivation could not have
+#: already classified.
+_CEILING_REJECTION_RE = re.compile(r"exceeds the model limit of (\d+)")
+
+#: Every `thinking.type` value Anthropic's Messages API defines
+#: (`mvp.models._THINKING_TYPE_VALUES`, mirrored rather than imported — this
+#: module already keeps its own copy of constants owned by other files for
+#: the same reason `_PROBE_MESSAGE`'s neighbours do), tried in this fixed
+#: order so the one value every current Claude generation accepts
+#: (`"adaptive"`) is attempted first.
+_THINKING_PROBE_TYPES: tuple[str, ...] = ("adaptive", "disabled", "enabled", "between_tools")
+#: Anthropic's own documented minimum for `thinking.budget_tokens` under
+#: `"enabled"` — sending less is a BUDGET-shaped rejection this probe cannot
+#: tell apart from a TYPE-shaped one, so this is the smallest value that
+#: keeps the probe's `ValidationException` (if any) about the type alone.
+_THINKING_PROBE_BUDGET_TOKENS = 1024
+
+
+@dataclass(frozen=True)
+class CapabilityProbe:
+    """What a live, read-only-cost capability probe against Bedrock found for
+    one `wire_protocol="messages"` model — see `probe_capabilities`'s own
+    docstring for the technique. Each field is `None` when the probe could
+    not CONCLUSIVELY answer it, never a guess."""
+
+    max_output_tokens: Optional[int]
+    thinking_types: Optional[tuple[str, ...]]
+
+
+def probe_capabilities(
+    *, bedrock_model_id: str, region: str, client: Optional[Any] = None,
+) -> CapabilityProbe:
+    """Derive `max_output_tokens`/`thinking_types` for `bedrock_model_id`,
+    live, the same way #395/#388 confirmed them by hand for every statically-
+    registered entry — see the module-level comment just above this function
+    for the full reasoning and the safety argument for why a failure here
+    never does worse than today's existing "not yet confirmed" defaults.
+
+    Called from `mvp.discovery.activation` BEFORE `_build_entry` constructs
+    the `ModelEntry` an activation commits — never from the request path, and
+    never from E7's own `probe()` above, which is a different proof (D5's
+    four paid-for assertions) run at a different time (promotion, not
+    activation) for a different reason. `client`, mirroring `probe()`'s own
+    seam, is the one hook a test uses to inject a fake Bedrock client rather
+    than this function inventing a second one.
+    """
+    bedrock = client if client is not None else _default_bedrock_client(region)
+    return CapabilityProbe(
+        max_output_tokens=_probe_max_output_tokens(bedrock, bedrock_model_id),
+        thinking_types=_probe_thinking_types(bedrock, bedrock_model_id),
+    )
+
+
+def _probe_max_output_tokens(bedrock, model_id: str) -> Optional[int]:
+    """`None` unless Bedrock's own `ValidationException` names an exact
+    ceiling for `model_id` — see `_CEILING_REJECTION_RE`'s own comment for why
+    `_CEILING_PROBE_MAX_OUTPUT_TOKENS` is guaranteed to trigger exactly that
+    refusal for any model this gateway could legitimately be asked to serve.
+    """
+    try:
+        bedrock.converse(
+            modelId=model_id,
+            messages=[_PROBE_MESSAGE],
+            inferenceConfig={"maxTokens": _CEILING_PROBE_MAX_OUTPUT_TOKENS},
+        )
+    except Exception as exc:  # noqa: BLE001 — any failure leaves this unconfirmed, never guessed.
+        code = t.bedrock_error_code(exc)
+        if code != "ValidationException":
+            return None
+        message = (getattr(exc, "response", None) or {}).get("Error", {}).get("Message", "")
+        match = _CEILING_REJECTION_RE.search(message if isinstance(message, str) else "")
+        return int(match.group(1)) if match else None
+    # A 200 at a value already above the route-level absolute guard means the
+    # real ceiling is unconfirmed, not that it is "at least this much" — see
+    # this function's own module comment; logged because it is surprising
+    # enough to be worth an operator's attention, not because it changes what
+    # this function returns.
+    logger.warning("capability_probe_ceiling_unexpected_success", model_id=model_id)
+    return None
+
+
+def _probe_thinking_types(bedrock, model_id: str) -> Optional[tuple[str, ...]]:
+    """`None` unless EVERY value in `_THINKING_PROBE_TYPES` was conclusively
+    classified accepted or rejected — a partial result is never returned,
+    because an unconfirmed `thinking_types` already falls back to the SAME
+    safe "forward unvalidated" default a confirmed-but-incomplete tuple would
+    wrongly narrow away from (see `rejected_thinking_type`'s own docstring:
+    a type this tuple does not list is REJECTED, not passed through)."""
+    accepted: list[str] = []
+    for thinking_type in _THINKING_PROBE_TYPES:
+        thinking: dict[str, Any] = {"type": thinking_type}
+        max_tokens = _PROBE_MAX_OUTPUT_TOKENS
+        if thinking_type == "enabled":
+            thinking["budget_tokens"] = _THINKING_PROBE_BUDGET_TOKENS
+            max_tokens = _THINKING_PROBE_BUDGET_TOKENS + 1
+        try:
+            bedrock.converse(
+                modelId=model_id,
+                messages=[_PROBE_MESSAGE],
+                inferenceConfig={"maxTokens": max_tokens},
+                additionalModelRequestFields={"thinking": thinking},
+            )
+            accepted.append(thinking_type)
+        except Exception as exc:  # noqa: BLE001
+            if t.bedrock_error_code(exc) == "ValidationException":
+                # A clean, CONCLUSIVE rejection of this one type -- continue
+                # classifying the rest rather than tallying it as accepted.
+                continue
+            # Any other failure (throttling, access, an unrelated validation
+            # shape, a transport error) cannot tell "unsupported type" apart
+            # from "something else went wrong", so the WHOLE derivation
+            # aborts here rather than returning a tuple some of whose
+            # members were never actually confirmed either way.
+            return None
+    return tuple(sorted(accepted))

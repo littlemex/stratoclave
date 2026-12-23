@@ -976,34 +976,21 @@ def messages(
             detail={"type": "invalid_model", "message": str(e)},
         )
 
-    # #395: reject a `max_tokens` above THIS model's own real ceiling here,
-    # against the NAMED model, before any reservation is attempted — the
-    # common case (no cascade) never pays for a reservation it is only going
-    # to release. A cascade can still re-point the invocation at a different
-    # model with a different ceiling; that case is re-checked against the
-    # FINAL model further down, next to the #387 thinking-type check, for the
-    # same reason that check is deferred (see its own comment).
-    #
-    # `resolve_model(model_id)` failing here is defensive only — `model_id`
-    # already passed `resolve_bedrock_model`'s own registry check above — but
-    # unlike every POST-cascade re-resolve in this file (which skips its check
-    # on this same `ValueError`, reasoning that a cascade-selected id cannot
-    # really miss), this is the FIRST check a request sees, so it fails
-    # CLOSED: `max_output_tokens_rejection(None, ...)` applies the same flat
-    # ceiling every model was held to before #395, rather than silently
-    # falling through to the much larger pathological-input guard.
-    try:
-        _named_entry = resolve_model(model_id)
-    except ValueError:
-        _named_entry = None
-    _named_ceiling, _named_message = max_output_tokens_rejection(
-        _named_entry, body.max_tokens, model_id,
-    )
-    if body.max_tokens > _named_ceiling:
-        raise HTTPException(
-            status_code=400,
-            detail={"type": "invalid_request_error", "message": _named_message},
-        )
+    # #395/#397: there used to be a `max_tokens`-vs-ceiling check HERE, against
+    # the NAMED model, before any reservation — on the theory that the common,
+    # non-cascaded case would never pay for a reservation it was only going to
+    # release. #397 found the real cost of that ordering: a cascade (P0-11) can
+    # reroute a request to a DIFFERENT model with a HIGHER ceiling than the one
+    # the caller named (quota exhaustion, a breaker downgrade, SAAR/VSR), and a
+    # check run here, before the cascade ever gets to make that choice, would
+    # reject a request the model it ends up on would have served just fine —
+    # the exact bug #397 reports. The cascade itself is now capability-aware
+    # (`required_max_output_tokens` on `reserve_credit_for_model`, below), so it
+    # already prefers a candidate whose own confirmed ceiling covers this
+    # request; the single remaining check, against the FINAL, cascade-resolved
+    # model, runs further down next to the #387 thinking-type check — see its
+    # own comment for why that is now the ONLY point this is checked, not a
+    # second one layered on top of it.
 
     # Hard-ceiling reservation bound (docs/design/hard-ceiling.md section 3a):
     # build the CANONICAL Bedrock payload NOW, before anything else — routing
@@ -1247,6 +1234,15 @@ def messages(
         # `shadow` (section 9b): reserve the legacy estimate, not the bound —
         # see the note above `_bound_state`.
         shadow_mode=(_bound_state == "shadow"),
+        # #397: steer the P0-11 cascade itself towards a candidate that can
+        # actually serve THIS request, instead of only finding out after the
+        # fact — see `reserve_credit_for_model`'s own docstring for exactly
+        # what these two narrow and when they do not.
+        required_max_output_tokens=body.max_tokens,
+        required_thinking_type=(
+            body.thinking.get("type")
+            if isinstance(getattr(body, "thinking", None), dict) else None
+        ),
     )
 
     # The reservation may have cascaded to a fallback model (P0-11). Invoke the
@@ -1311,18 +1307,20 @@ def messages(
     except ValueError:
         _entry = None
 
-    # #395: re-check `max_tokens` against the cascade-resolved model — the
-    # NAMED model was already checked above, before the reservation, but a
-    # cascade can still land on a model with a lower ceiling than the one the
-    # caller named (e.g. a cascade from a 128000-ceiling model to a
-    # 32000-ceiling one). Known, accepted limitation, same shape as #387's own
-    # thinking-type re-check immediately below: a cascade CAN turn a request
-    # that was valid for the named model into a 400 against the final one.
-    # Narrowing the cascade's own candidate set to models that can serve the
-    # requested `max_tokens` would close this, but that is a change to the
-    # cascade's selection policy (P0-11), not to this issue's root cause (a
-    # single hardcoded flat ceiling evaluated before any model was known);
-    # left for a follow-up (#397). The message below names the reroute when
+    # #395/#397: the ONLY `max_tokens`-vs-ceiling check on this route, run
+    # against the FINAL, cascade-resolved model — see the removed early check's
+    # own comment, above, for why there is no longer a second one against the
+    # named model. `reserve_credit_for_model`'s `required_max_output_tokens`
+    # already steered the cascade away from a candidate that cannot serve this
+    # value when a servable one existed in the chain, so reaching a rejection
+    # here means EVERY admissible candidate's own confirmed ceiling is below
+    # `body.max_tokens` — a fact about the request, not a routing accident.
+    # This is therefore a safety net, not the primary enforcement point, but it
+    # stays exactly as it was (same shape as #387's thinking-type re-check
+    # immediately below) because the cascade filter degrades gracefully to "no
+    # filter" rather than ever raising on its own (see its docstring) — this is
+    # what actually turns that degraded case into a clean, correctly-worded
+    # 400 instead of a generic one. The message below names the reroute when
     # `_pre_cascade_model_id` shows one actually happened, so a caller who
     # gets this 400 is not left thinking the model they named is the one
     # that rejected them.
