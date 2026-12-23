@@ -158,6 +158,17 @@ done
 if [ "$DRY_RUN" = true ]; then
   echo "[DRY-RUN] Would update Cognito User Pool Client with above URLs"
 else
+  # CAUTION: update-user-pool-client REPLACES the client's settings;
+  # any attribute below this point that this call omits -- auth flows,
+  # token validity, preventUserExistenceErrors -- is reset to its AWS
+  # default, not left as the CDK CognitoStack configured it (see
+  # cognito-stack.ts). Before #379's stack-name fix, Stage 2's lookup
+  # of the Cognito stack always failed first, so this call never
+  # actually ran against a real deployment; #379 made the lookup
+  # succeed, and this call now runs for real. Confirm the arguments
+  # below still match cognito-stack.ts's UserPoolClient before running
+  # this script -- which is deprecated in favor of deploy-all.sh
+  # regardless, see this file's header. Tracked as #383.
   aws cognito-idp update-user-pool-client \
     --user-pool-id "$USER_POOL_ID" \
     --client-id "$CLIENT_ID" \

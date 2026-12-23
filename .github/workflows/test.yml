@@ -340,15 +340,21 @@ jobs:
     # STRATOCLAVE_PREFIX-qualified names bin/iac.ts's stackName() and
     # deploy-all.sh actually produce, so their CloudFormation lookups
     # silently missed. iac/scripts/check-stack-names.sh fails on that
-    # shape wherever it reappears; this job runs it on every PR, and
-    # iac/scripts/test-post-deploy-validation-stack-names.sh exercises
-    # the one script (#365/#373) that already had end-to-end coverage
-    # for the fix. Neither needs AWS credentials or a CDK synth.
+    # shape, and on a stack id bin/iac.ts does not produce, wherever
+    # either reappears; test-check-stack-names.sh is its own regression
+    # guard, run first so a broken checker cannot rubber-stamp the rest
+    # of this job. test-post-deploy-validation-stack-names.sh and
+    # test-generate-config.sh exercise two of the scripts #379 fixed
+    # end-to-end. None of these need AWS credentials or a CDK synth.
     name: iac / stack-name consistency
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: check-stack-names.sh itself catches what it should and only that
+        run: bash iac/scripts/test-check-stack-names.sh
       - name: No script references a stack name the CDK app does not produce
         run: bash iac/scripts/check-stack-names.sh
       - name: post-deploy-validation.sh resolves the real stack names
         run: bash iac/scripts/test-post-deploy-validation-stack-names.sh
+      - name: generate-config.sh resolves the real outputs.json keys
+        run: bash cli/scripts/test-generate-config.sh

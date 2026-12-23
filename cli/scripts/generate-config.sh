@@ -34,9 +34,12 @@ fi
 # CloudFormation stack name `cdk deploy --outputs-file` wrote it under --
 # the kebab-case, STRATOCLAVE_PREFIX-qualified name bin/iac.ts's
 # stackName() produces, not CDK's unprefixed PascalCase default (#379).
-CLIENT_ID=$(jq -r ".\"${COGNITO_STACK_NAME}\".UserPoolClientId // empty" "$OUTPUTS_FILE")
-COGNITO_DOMAIN=$(jq -r ".\"${COGNITO_STACK_NAME}\".CognitoDomain // empty" "$OUTPUTS_FILE")
-ALB_DNS=$(jq -r ".\"${ALB_STACK_NAME}\".AlbDnsName // empty" "$OUTPUTS_FILE")
+# Stack names are passed as jq --arg data, not interpolated into the
+# filter string, so a prefix containing a character jq's filter syntax
+# would otherwise treat specially cannot change what gets queried.
+CLIENT_ID=$(jq -r --arg s "$COGNITO_STACK_NAME" '.[$s].UserPoolClientId // empty' "$OUTPUTS_FILE")
+COGNITO_DOMAIN=$(jq -r --arg s "$COGNITO_STACK_NAME" '.[$s].CognitoDomain // empty' "$OUTPUTS_FILE")
+ALB_DNS=$(jq -r --arg s "$ALB_STACK_NAME" '.[$s].AlbDnsName // empty' "$OUTPUTS_FILE")
 
 # Validate extracted values
 MISSING=()
@@ -49,6 +52,9 @@ if [ ${#MISSING[@]} -gt 0 ]; then
   for m in "${MISSING[@]}"; do
     echo "  - $m"
   done
+  echo "[ERROR] Looked under stack names '$COGNITO_STACK_NAME' / '$ALB_STACK_NAME' (STRATOCLAVE_PREFIX=${STRATOCLAVE_PREFIX:-stratoclave})."
+  echo "        If outputs.json was generated with a different STRATOCLAVE_PREFIX, set the same one"
+  echo "        here, or inspect the top-level keys actually present with: jq 'keys' \"$OUTPUTS_FILE\""
   exit 1
 fi
 

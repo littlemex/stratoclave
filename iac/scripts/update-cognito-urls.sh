@@ -77,6 +77,16 @@ echo -e "${YELLOW}Client ID:    ${CLIENT_ID}${NC}"
 # ---------------------------------------------------------------------------
 # 3. Update User Pool Client callback / logout URLs
 # ---------------------------------------------------------------------------
+# CAUTION: update-user-pool-client REPLACES the client's settings; any
+# attribute below this point that this call omits -- auth flows, token
+# validity, preventUserExistenceErrors -- is reset to its AWS default,
+# not left as the CDK CognitoStack configured it (see cognito-stack.ts).
+# Before #379's stack-name fix, this script's lookup of the Cognito
+# stack always failed first, so this call never actually ran against a
+# real deployment; #379 made the lookup succeed, and this call now
+# runs for real. Confirm the arguments below still match
+# cognito-stack.ts's UserPoolClient before running this script. Tracked
+# as #383.
 aws cognito-idp update-user-pool-client \
   --user-pool-id "${USER_POOL_ID}" \
   --client-id "${CLIENT_ID}" \

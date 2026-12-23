@@ -9,14 +9,26 @@
 # one script that hardcoded that PascalCase default instead of the real
 # name; #379 covers several more that had the same bug.
 #
-# This file is the one place bash tooling computes that formula, so a
-# script can no longer drift from it by re-deriving its own copy or
-# hardcoding a literal. Any script that needs a real stack name should
-# source this file and call stratoclave_stack_name, instead of
-# concatenating "${PREFIX}-xxx" itself or, worse, hardcoding a name.
+# This is the one place #379's affected scripts (plus
+# post-deploy-validation.sh) compute that formula, so none of them can
+# drift from it by re-deriving its own copy or hardcoding a literal. Any
+# script that needs a real stack name should source this file and call
+# stratoclave_stack_name, instead of concatenating "${PREFIX}-xxx" itself
+# or, worse, hardcoding a name.
 #
-# iac/scripts/check-stack-names.sh enforces that no script bypasses this
-# by hardcoding the PascalCase shape this file exists to prevent.
+# deploy-all.sh still computes the identical formula inline rather than
+# through this file -- it predates this file, was not itself defective,
+# and was left as is rather than risk a cosmetic migration of a large,
+# working script. Its own copy and this one can still drift from each
+# other in principle; iac/scripts/check-stack-names.sh's second check
+# (every stratoclave_stack_name call site names an id bin/iac.ts's
+# stackName()/pinnedStackName() calls actually use) guards every CALLER
+# of this file against drifting from bin/iac.ts, but not deploy-all.sh's
+# independent copy against this file or against bin/iac.ts.
+#
+# iac/scripts/check-stack-names.sh enforces that no script hardcodes the
+# PascalCase shape this file exists to prevent, and that no call to
+# stratoclave_stack_name here names an id bin/iac.ts does not produce.
 
 # stratoclave_prefix -> the resource name prefix every stack is namespaced
 # under (default: stratoclave). Mirrors iac/lib/_common.ts's getPrefix().
@@ -28,6 +40,6 @@ stratoclave_prefix() {
 # Mirrors iac/lib/_common.ts's stackName(prefix, id). Example:
 # stratoclave_stack_name cognito -> "stratoclave-cognito".
 stratoclave_stack_name() {
-  local id="$1"
+  local id="${1:?stratoclave_stack_name: id argument required}"
   echo "$(stratoclave_prefix)-${id}"
 }
