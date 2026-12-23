@@ -111,6 +111,121 @@ def test_a_responses_entry_is_judged_by_where_it_is_called():
     assert "us-east-2" in excluded[0].reason
 
 
+# --- an activated row duplicating a now-bundled model (#389) --------------------
+
+def test_an_activated_duplicate_of_a_bundled_model_is_not_a_conflict():
+    """An operator who activated a model through the ops path, then upgraded to a
+    release of this repo that also ships that SAME model statically with the same
+    alias (the PR #386 shape), ends up with two `ModelEntry` objects for one model,
+    both inside the boundary. That is identity, not a naming collision, and must
+    settle deterministically rather than reach the `ALIAS_CONFLICT` path."""
+    bundled = _entry("jp.anthropic.claude-opus-4-7", "ap-northeast-1", JP_REACH,
+                     aliases=["claude-opus-4-7"], family="claude-opus-4-7")
+    activated = _entry("jp.anthropic.claude-opus-4-7", "ap-northeast-1", JP_REACH,
+                       aliases=["claude-opus-4-7"], family="claude-opus-4-7")
+    kept, excluded = ib.compose([bundled, activated], boundary=frozenset(JP_REACH), primary="ap-northeast-1")
+    assert kept[0] is bundled  # the FIRST declared copy wins, by identity not equality
+    assert [x.kind for x in excluded] == [ib.VARIANT]
+    assert not any(x.kind == ib.ALIAS_CONFLICT for x in excluded)
+
+
+def test_an_out_of_boundary_duplicate_never_evicts_the_in_boundary_copy():
+    """The same model, same alias, declared twice -- but only one declaration can
+    actually be served here. Identity must be resolved AFTER the boundary rule, so
+    a copy outside the boundary (declared first) can never win the dedup and push
+    out the copy that is actually reachable."""
+    outside = _entry("vendor.model-x", "us-east-1", US_REACH, scope="us",
+                     aliases=["model-x"], family="model-x")
+    inside = _entry("vendor.model-x", "ap-northeast-1", JP_REACH,
+                    aliases=["model-x"], family="model-x")
+    kept, excluded = ib.compose([outside, inside], boundary=frozenset(JP_REACH), primary="ap-northeast-1")
+    assert kept == (inside,)
+    assert excluded[0].kind == ib.OUTSIDE
+    assert excluded[0].bedrock_model_id == "vendor.model-x"
+
+
+def test_the_same_id_under_disjoint_aliases_is_never_a_dedup_target():
+    """Two rows that happen to share a `bedrock_model_id` but claim no alias in
+    common are not an alias collision at all -- the existing rule ("an entry that
+    shares no name is never left out") must still hold; identity dedup only fires
+    where an alias is actually contested."""
+    first = _entry("vendor.model-y", "ap-northeast-1", JP_REACH,
+                   aliases=["model-y"], family="model-y")
+    second = _entry("vendor.model-y", "ap-northeast-1", JP_REACH,
+                    aliases=["model-y-custom"], family="model-y")
+    kept, excluded = ib.compose([first, second], boundary=frozenset(JP_REACH), primary="ap-northeast-1")
+    assert kept == (first, second)
+    assert excluded == ()
+
+
+def test_the_same_id_under_disjoint_aliases_is_unaffected_without_a_boundary():
+    first = _entry("vendor.model-y", "ap-northeast-1", JP_REACH,
+                   aliases=["model-y"], family="model-y")
+    second = _entry("vendor.model-y", "ap-northeast-1", JP_REACH,
+                    aliases=["model-y-custom"], family="model-y")
+    kept, excluded = ib.compose([first, second], boundary=None, primary="ap-northeast-1")
+    assert kept == (first, second)
+    assert excluded == ()
+
+
+def test_the_same_id_sharing_an_alias_without_a_boundary_still_ranks_by_primary():
+    """Without a boundary, two declarations of the same model that DO share an
+    alias are resolved by the pre-existing `preferred` rank (closest to `primary`),
+    exactly as two genuinely different variants are -- this PR must not short-
+    circuit that ranking just because the two declarations share a
+    `bedrock_model_id`."""
+    declared_first = _entry("vendor.model-z", "us-east-1", US_REACH, scope="us",
+                            aliases=["model-z"], family="model-z")
+    closer_to_primary = _entry("vendor.model-z", "ap-northeast-1", JP_REACH,
+                               aliases=["model-z"], family="model-z")
+    kept, excluded = ib.compose([declared_first, closer_to_primary], boundary=None,
+                                primary="ap-northeast-1")
+    assert kept == (closer_to_primary,)
+    assert excluded[0].kind == ib.VARIANT
+
+
+def test_a_duplicate_that_also_claims_a_different_models_alias_still_conflicts():
+    """A row that is a benign duplicate of one entry under one alias must still
+    raise `ALIAS_CONFLICT` if one of its OTHER aliases collides with a genuinely
+    different model -- and the message must name that OTHER model, not itself."""
+    original = _entry("vendor.model-a", "ap-northeast-1", JP_REACH,
+                      aliases=["model-a"], family="model-a")
+    other_model = _entry("vendor.model-b", "ap-northeast-1", JP_REACH,
+                         aliases=["model-b"], family="model-b")
+    duplicate_plus_clash = _entry("vendor.model-a", "ap-northeast-1", JP_REACH,
+                                  aliases=["model-a", "model-b"], family="model-a")
+    kept, excluded = ib.compose([original, other_model, duplicate_plus_clash],
+                                boundary=frozenset(JP_REACH), primary="ap-northeast-1")
+    assert kept == (original, other_model)
+    assert [x.kind for x in excluded] == [ib.ALIAS_CONFLICT]
+    assert excluded[0].bedrock_model_id == "vendor.model-a"
+    assert "model-b" in excluded[0].reason and "vendor.model-b" in excluded[0].reason
+
+
+def test_an_activated_duplicate_of_a_bundled_model_does_not_crash_startup(japan, monkeypatch):
+    """End to end, through the real composed registry: an already-activated model
+    that this release also ships statically, identical `bedrock_model_id` and
+    alias, inside the boundary, must not take down the whole deployment's startup
+    the way a genuine two-models-one-name conflict does."""
+    from mvp.discovery import activation
+
+    duplicate = _entry("jp.anthropic.claude-opus-4-7", "ap-northeast-1", JP_REACH,
+                       aliases=["claude-opus-4-7"], family="claude-opus-4-7")
+    monkeypatch.setattr(activation, "list_activated_entries",
+                        lambda: [SimpleNamespace(entry=duplicate)])
+    models.reset_composed_registry_for_test()
+    entries = models.registry_entries()
+    exclusions = models.registry_exclusions()
+    # Not just "no ALIAS_CONFLICT" (true if the monkeypatch silently stopped taking
+    # effect) -- the duplicate must actually have been seen and excluded as VARIANT.
+    duplicate_exclusions = [x for x in exclusions if x.bedrock_model_id == "jp.anthropic.claude-opus-4-7"]
+    assert len(duplicate_exclusions) == 1 and duplicate_exclusions[0].kind == ib.VARIANT
+    assert not any(x.kind == ib.ALIAS_CONFLICT for x in exclusions)
+    ib.check_startup(entries=entries, exclusions=exclusions,
+                     default_model="jp.anthropic.claude-opus-4-7")
+    assert models.resolve_model("claude-opus-4-7").bedrock_model_id == "jp.anthropic.claude-opus-4-7"
+
+
 def test_a_self_hosted_entry_is_not_bedrock_inference_and_is_untouched():
     vllm = ModelEntry(provider="qwen", bedrock_model_id="local-model", bedrock_region="self-hosted",
                       aliases=("local-model",), wire_protocol="messages", pricing_key="opus",
