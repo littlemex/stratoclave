@@ -83,13 +83,15 @@ from mvp.models import ModelEntry, load_registry
 #     Opus 4.1/4.5, Haiku 4.5.
 #   - rejects BOTH "enabled" and "disabled" (accepts only "adaptive" and
 #     "between_tools"): Sonnet 5.5.
-#   - Opus 5.5, Opus 5.6, Sonnet 5.6 have NO static row at all as of this
-#     writing (`mvp.models.ModelEntry.thinking_types`'s own comment) -- they
-#     are served only through the dynamic discovery/activation path, which
-#     does not carry this field, so `rejected_thinking_type` is a no-op for
-#     them today and this PR does NOT yet protect those three from #387's
-#     mid-stream-error symptom. That gap is tracked separately, not closed
-#     here.
+#   - rejects BOTH "enabled" and "disabled" (accepts only "adaptive", no
+#     "between_tools"): Opus 5.5, Opus 5.6, Sonnet 5.6 -- these three gained
+#     a static row (added separately from this fix) and were live-probed in
+#     the same follow-on that populated `thinking_types` for them; before
+#     that they had no static row at all, so `rejected_thinking_type` was a
+#     no-op for them. A model served ONLY through the dynamic
+#     discovery/activation path, with no row in `defaults/models.json`,
+#     remains unprotected the same way those three briefly were -- see
+#     `mvp.models.ModelEntry.thinking_types`'s own comment.
 ADAPTIVE_ONLY_MODEL = "us.anthropic.claude-opus-4-7"
 ENABLED_ONLY_MODEL = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
 

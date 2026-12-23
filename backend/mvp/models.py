@@ -239,12 +239,15 @@ class ModelEntry:
     # against the TARGET MODEL's own schema (see the module comment on
     # `ADDITIONAL_MODEL_REQUEST_FIELD_KEYS` in `_converse_types.py`), so this is
     # a per-model fact, not a per-deployment or per-request one. Only models
-    # with a STATIC row in `defaults/models.json` carry this field today — a
-    # model served only through the dynamic discovery/activation path (e.g.
-    # Opus 5.5, Opus 5.6, Sonnet 5.6, as of this writing) has no static row
-    # and so gets `thinking_types=None` (unvalidated pass-through) even once
-    # live-probed, until it is added to this file; that gap is tracked
-    # separately and is not this field's job to close.
+    # with a row in `defaults/models.json` carry this field at all — a model
+    # served ONLY through the dynamic discovery/activation path, with no row
+    # in this file, gets `thinking_types=None` (unvalidated pass-through)
+    # regardless of whether it has been live-probed, until it is added here;
+    # that gap is tracked separately and is not this field's job to close.
+    # Opus 5.5, Opus 5.6 and Sonnet 5.6 were exactly this case until they
+    # gained a row here and were live-probed in turn: all three accept only
+    # `adaptive`, rejecting `enabled` AND `disabled` both — unlike Opus 5,
+    # which accepts `adaptive` and `disabled`.
     # `None` means "not yet confirmed for this entry" — the route layer forwards
     # `thinking` unvalidated in that case, the same pass-through behaviour every
     # entry had before this field existed, rather than guessing a model's
