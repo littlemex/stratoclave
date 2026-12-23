@@ -55,7 +55,7 @@ from ._pipeline import (
 from .authz import require_permission
 from .deps import AuthenticatedUser, extract_model_pin, get_request_context
 from .observability.context import RequestContext, response_headers as _corr_headers
-from .models import ModelEntry, resolve_model
+from .models import ModelEntry, max_output_tokens_ceiling, resolve_model
 from .reservation_bound import (
     assess_boundability,
     dollar_pool_bound_should_compute,
@@ -136,7 +136,14 @@ class ChatCompletionsRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
     model: str = Field(min_length=1, max_length=256)
     messages: list[ChatMessage] = Field(max_length=_MAX_CHAT_MESSAGES)
-    max_tokens: Optional[int] = Field(default=_DEFAULT_MAX_OUTPUT_TOKENS, ge=1, le=65536)
+    # #395: this bound is a pathological-input guard, not a per-model fact — see
+    # `mvp.anthropic.AnthropicMessagesRequest.max_tokens`'s identical comment for
+    # why and for the real per-model check this route makes further down against
+    # `mvp.models.max_output_tokens_ceiling`. `max_completion_tokens` (the modern
+    # OpenAI spelling, preferred by `_requested_max_output`) is not a declared
+    # field at all — it arrives through `extra="allow"` with NO Pydantic bound of
+    # its own — so that check is the only enforcement either spelling gets.
+    max_tokens: Optional[int] = Field(default=_DEFAULT_MAX_OUTPUT_TOKENS, ge=1, le=1_000_000)
     temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
     top_p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     stop: Optional[list[str]] = None
@@ -554,6 +561,28 @@ def chat_completions(
         raise HTTPException(status_code=500, detail={"error": {"message": f"unsupported transport for model '{body.model}'", "type": "api_error"}})
     model_id = entry.bedrock_model_id
 
+    # #395: reject a requested output cap above THIS model's own real ceiling
+    # here, against the NAMED model, before any reservation is attempted — see
+    # `mvp.anthropic.messages`'s identical early check for why (the common,
+    # non-cascaded case never pays for a reservation it is only going to
+    # release). Covers BOTH wire protocols uniformly, since this is the one
+    # point both branches share before forking. The `messages` branch re-checks
+    # against the cascade-resolved final model further down, next to its #387
+    # thinking-type check, for the same reason that check is deferred; the
+    # `responses` branch has no equivalent post-cascade point today (it forks
+    # to `_openai_chat_completion` before any hold exists) and no `responses`
+    # entry has a confirmed ceiling yet (see `ModelEntry.max_output_tokens`),
+    # so this is a documented, currently-inert gap for that branch, not a
+    # silent one.
+    _requested_out = _requested_max_output(body)
+    _named_ceiling = max_output_tokens_ceiling(entry)
+    if _requested_out > _named_ceiling:
+        raise HTTPException(status_code=400, detail={"error": {"message": (
+            f"max_tokens: {_requested_out} > {_named_ceiling}, which is the "
+            f"maximum number of tokens {model_id} can produce in one response. "
+            "Try again with a lower max_tokens value."
+        ), "type": "invalid_request_error", "code": "max_tokens_exceeds_model_limit"}})
+
     char_count = 0
     for m in body.messages:
         if isinstance(m.content, str):
@@ -578,7 +607,10 @@ def chat_completions(
     # OpenAI spelling sends `max_completion_tokens`, which arrives as an extra
     # (the request model allows extras). Taking the default over an explicit
     # caller value would both truncate the response and under-reserve the hold.
-    max_out = _requested_max_output(body)
+    # Reused from the #395 ceiling check above (`_requested_out`) rather than
+    # calling `_requested_max_output` a second time — it is a pure function of
+    # `body`, which has not changed, so a second call could only ever agree.
+    max_out = _requested_out
     reservation = max(max_out + input_est, 1024)
 
     # Build the Bedrock kwargs BEFORE the reserve. `_build_chat_bedrock_kwargs`
@@ -794,10 +826,9 @@ def chat_completions(
         route="chat_completions", asserted_task_tag=_asserted_task_tag(ctx),
     )
 
-    # #387: same check as `mvp.anthropic.messages` (see its own comment) — a
-    # `thinking.type` this model's registry entry declares it does not accept
-    # must 400 here, before `StreamingResponse` below ever gets constructed,
-    # not as a mid-stream SSE `error` event.
+    # #387 / #395 share this re-resolve — see `mvp.anthropic.messages`'s
+    # identical comment for why both checks below must run against the
+    # FINAL, cascade-resolved `model_id`, not the originally named model.
     #
     # Re-resolved from `model_id` (not reused from `entry`) ON PURPOSE: when
     # the cascade re-resolve just above (`resolve_model(selected_id)`) hits its
@@ -805,20 +836,41 @@ def chat_completions(
     # the ORIGINALLY-validated model while `model_id` has already moved on to
     # `selected_id` — the comment on that `except` says invoking the original
     # entry is "safer than guessing a transport" for the Bedrock CLIENT choice,
-    # but `entry.thinking_types` in that state describes a model Bedrock is
-    # NOT about to be asked to serve. Checking it there would pair the wrong
-    # model's capability tuple with `model_id` in both the accept/reject
+    # but `entry.thinking_types`/`max_output_tokens` in that state describe a
+    # model Bedrock is NOT about to be asked to serve. Checking it there would
+    # pair the wrong model's facts with `model_id` in both the accept/reject
     # decision and the error message. A second, independent `resolve_model`
     # call — identical in shape to `mvp.anthropic.messages`'s own re-resolve,
     # and to the same failure mode every other post-cascade re-resolve in this
     # file treats the same way: skip the check rather than fail a request
     # Bedrock itself might still accept.
+    try:
+        _capability_entry = resolve_model(model_id)
+    except ValueError:
+        _capability_entry = None
+
+    # #395: re-check against the cascade-resolved model — the NAMED model was
+    # already checked above, before the reservation, but a cascade can still
+    # land on a model with a lower ceiling than the one the caller named.
+    if _capability_entry is not None:
+        _final_ceiling = max_output_tokens_ceiling(_capability_entry)
+        if _requested_out > _final_ceiling:
+            # Nothing left this process — the provider was never called — so
+            # the reservation is returned, not settled as a zero-cost call.
+            # See the comment on `hold` above.
+            _run_ending(hold.claim_not_submitted())
+            raise HTTPException(status_code=400, detail={"error": {"message": (
+                f"max_tokens: {_requested_out} > {_final_ceiling}, which is "
+                f"the maximum number of tokens {model_id} can produce in one "
+                "response. Try again with a lower max_tokens value."
+            ), "type": "invalid_request_error", "code": "max_tokens_exceeds_model_limit"}})
+
+    # #387: same check as `mvp.anthropic.messages` (see its own comment) — a
+    # `thinking.type` this model's registry entry declares it does not accept
+    # must 400 here, before `StreamingResponse` below ever gets constructed,
+    # not as a mid-stream SSE `error` event.
     _thinking = getattr(body, "thinking", None)
     if _thinking is not None:
-        try:
-            _capability_entry = resolve_model(model_id)
-        except ValueError:
-            _capability_entry = None
         if _capability_entry is not None:
             _bad_type = _rejected_thinking_type(_capability_entry.thinking_types, _thinking)
             if _bad_type is not None:

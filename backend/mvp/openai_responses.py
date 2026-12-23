@@ -65,7 +65,7 @@ from ._pipeline import (
 from .authz import require_permission
 from .deps import AuthenticatedUser, extract_model_pin, get_request_context
 from .eligibility import refusal_for
-from .models import ModelEntry, registry_entries, resolve_model
+from .models import ModelEntry, max_output_tokens_ceiling, registry_entries, resolve_model
 from .observability.context import RequestContext, response_headers as _corr_headers
 from .reservation_bound import (
     assess_boundability,
@@ -196,7 +196,11 @@ class OpenAIResponsesRequest(BaseModel):
     model: str = Field(min_length=1, max_length=256)
     input: Any
     reasoning: Optional[dict[str, Any]] = None
-    max_output_tokens: int = Field(default=4096, ge=1, le=65536)
+    # #395: a pathological-input guard, not a per-model fact — see
+    # `mvp.anthropic.AnthropicMessagesRequest.max_tokens`'s identical comment.
+    # The real per-model check is in `create_response()` below, against
+    # `mvp.models.max_output_tokens_ceiling`.
+    max_output_tokens: int = Field(default=4096, ge=1, le=1_000_000)
     stream: bool = False
 
     @field_validator("input")
@@ -603,6 +607,36 @@ async def create_response(
                 "message": (
                     f"model '{body.model}' uses the {entry.wire_protocol} "
                     "protocol; use the matching route instead"
+                ),
+            },
+        )
+
+    # #395: reject a `max_output_tokens` above THIS model's own real ceiling
+    # here, against the NAMED model, before any reservation is attempted —
+    # mirrors `mvp.anthropic.messages`'s identical early check. Checked
+    # against `entry` (the originally named model), not a cascade-resolved
+    # one: the cascade re-resolve further down (`_selected`/`_sel_entry`)
+    # happens AFTER the reservation, and this route builds its
+    # `StreamingResponse` for `body.stream` before any hold exists to release
+    # from, so a second, post-cascade check here would need restructuring this
+    # route's hold lifecycle to add safely. That gap is real but currently
+    # inert: no `responses`-protocol entry has a confirmed `max_output_tokens`
+    # yet (the live probe found the OpenAI-compatible endpoint enforces no
+    # ceiling up to 50,000,000 for any of them — see `ModelEntry
+    # .max_output_tokens`), so `max_output_tokens_ceiling` falls back to the
+    # same flat number for every one and a cascade between two `responses`
+    # entries can never disagree.
+    _named_ceiling = max_output_tokens_ceiling(entry)
+    if body.max_output_tokens > _named_ceiling:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "type": "invalid_request_error",
+                "message": (
+                    f"max_output_tokens: {body.max_output_tokens} > "
+                    f"{_named_ceiling}, which is the maximum number of tokens "
+                    f"{entry.bedrock_model_id} can produce in one response. "
+                    "Try again with a lower max_output_tokens value."
                 ),
             },
         )

@@ -66,8 +66,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "opus",
+      "max_output_tokens": 128000,
       "thinking_types": ["adaptive", "disabled"],
-      "notes": "Shares pricing_key \"opus\" with Opus 4.5 through 4.8, whose in-region rate is the same $5.50/$27.50 per MTok (measured 2026-08-31 against bedrock:ListFoundationModelAgreementOffers). Opus 4 and 4.1 are NOT in this tier — they list at $15/$75 — and carry \"opus-legacy\". thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive and disabled succeed, enabled 400s with \"'thinking.type.enabled' is not supported for this model\". This is `mvp.models.DEFAULT_MODEL`'s compiled-in fallback (absent a `DEFAULT_BEDROCK_MODEL` override) -- the live `enabled` rejection above is consistent with #387's report that \"the account's own default model\" failed on `enabled`."
+      "notes": "Shares pricing_key \"opus\" with Opus 4.5 through 4.8, whose in-region rate is the same $5.50/$27.50 per MTok (measured 2026-08-31 against bedrock:ListFoundationModelAgreementOffers). Opus 4 and 4.1 are NOT in this tier — they list at $15/$75 — and carry \"opus-legacy\". thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive and disabled succeed, enabled 400s with \"'thinking.type.enabled' is not supported for this model\". This is `mvp.models.DEFAULT_MODEL`'s compiled-in fallback (absent a `DEFAULT_BEDROCK_MODEL` override) -- the live `enabled` rejection above is consistent with #387's report that \"the account's own default model\" failed on `enabled`. max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 128001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 128000\"; 128000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -84,8 +85,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "opus-5-5",
+      "max_output_tokens": 128000,
       "thinking_types": ["adaptive"],
-      "notes": "Already live: onboarded through the discovery/promotion/activation ops path (an ACTIVE row in the promotion-candidates table) rather than this file, so this entry only catches the bundled registry up to what a fresh deployment was already missing. Lists BELOW the \"opus\" tier — $4.40/$22.00 per MTok in-region — so it carries its own key rather than sharing \"opus\"; that key was already in defaults/pricing.json unused. access matches the production row: entitlement_required, not general. thinking_types confirmed live 2026-12-23 against real Bedrock (InvokeModel, us-east-1): only thinking.type=\"adaptive\" succeeds, unlike us.anthropic.claude-opus-5 which also accepts \"disabled\" — both \"enabled\" and \"disabled\" 400 with a ValidationException here."
+      "notes": "Already live: onboarded through the discovery/promotion/activation ops path (an ACTIVE row in the promotion-candidates table) rather than this file, so this entry only catches the bundled registry up to what a fresh deployment was already missing. Lists BELOW the \"opus\" tier — $4.40/$22.00 per MTok in-region — so it carries its own key rather than sharing \"opus\"; that key was already in defaults/pricing.json unused. access matches the production row: entitlement_required, not general. thinking_types confirmed live 2026-12-23 against real Bedrock (InvokeModel, us-east-1): only thinking.type=\"adaptive\" succeeds, unlike us.anthropic.claude-opus-5 which also accepts \"disabled\" — both \"enabled\" and \"disabled\" 400 with a ValidationException here. max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 128001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 128000\"; 128000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -102,8 +104,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "opus-5-5",
+      "max_output_tokens": 128000,
       "thinking_types": ["adaptive"],
-      "notes": "Already live the same way as Opus 5.5, above. Shares pricing_key \"opus-5-5\" rather than a key of its own: $4.40/$22.00/$0.22 cache-read/$5.50 cache-write per MTok in-region, confirmed 2026-12-23 against bedrock:ListFoundationModelAgreementOffers for anthropic.claude-opus-5-6 in us-east-1, which is exactly the opus-5-5 row. access matches the production row: entitlement_required, so this entry does not change models.py::DEFAULT_MODEL -- the fallback default stays a general-access model so a caller with no entitlement grant still gets a working response. thinking_types confirmed live 2026-12-23 against real Bedrock (InvokeModel, us-east-1): only thinking.type=\"adaptive\" succeeds, unlike us.anthropic.claude-opus-5 which also accepts \"disabled\" — both \"enabled\" and \"disabled\" 400 with a ValidationException here."
+      "notes": "Already live the same way as Opus 5.5, above. Shares pricing_key \"opus-5-5\" rather than a key of its own: $4.40/$22.00/$0.22 cache-read/$5.50 cache-write per MTok in-region, confirmed 2026-12-23 against bedrock:ListFoundationModelAgreementOffers for anthropic.claude-opus-5-6 in us-east-1, which is exactly the opus-5-5 row. access matches the production row: entitlement_required, so this entry does not change models.py::DEFAULT_MODEL -- the fallback default stays a general-access model so a caller with no entitlement grant still gets a working response. thinking_types confirmed live 2026-12-23 against real Bedrock (InvokeModel, us-east-1): only thinking.type=\"adaptive\" succeeds, unlike us.anthropic.claude-opus-5 which also accepts \"disabled\" — both \"enabled\" and \"disabled\" 400 with a ValidationException here. max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 128001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 128000\"; 128000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -120,8 +123,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "fable",
+      "max_output_tokens": 128000,
       "thinking_types": ["adaptive"],
-      "notes": "Priced above the Opus tier: $11/$55 per MTok in-region, $10/$50 global (measured 2026-08-31). It carries its own pricing_key rather than sharing \"opus\". The Bedrock offering requires the account to opt into provider_data_share and has a higher refusal rate than prior Claude models. thinking_types confirmed live against InvokeModel 2026-12-23 (#387): only adaptive succeeds; both disabled and enabled 400 with \"is not supported for this model\"."
+      "notes": "Priced above the Opus tier: $11/$55 per MTok in-region, $10/$50 global (measured 2026-08-31). It carries its own pricing_key rather than sharing \"opus\". The Bedrock offering requires the account to opt into provider_data_share and has a higher refusal rate than prior Claude models. thinking_types confirmed live against InvokeModel 2026-12-23 (#387): only adaptive succeeds; both disabled and enabled 400 with \"is not supported for this model\". max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 128001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 128000\"; 128000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -137,8 +141,9 @@
       "access": "entitlement_required",
       "jurisdiction_bounded": false,
       "pricing_key": "fable-global",
+      "max_output_tokens": 128000,
       "thinking_types": ["adaptive"],
-      "notes": "C12: the second, global profile scope of Claude Fable 5, a model already served — provider, wire_protocol and bedrock_region are therefore the same as the in-region \"us.anthropic.claude-fable-5\" entry above by definition, not independently chosen. Routes globally across every supported AWS Region rather than being pinned to one geography, and is priced 10% below that in-region row ($10/$50 vs $11/$55 per MTok, measured 2026-08-31). access is entitlement_required, not general: at this base commit every entry was us-only, so residency held only by omission, and a general global entry would be immediately requestable by every tenant with an empty allowlist the moment it lands, with IAM already granting global.anthropic.*. Its own alias (claude-fable-5-global) is distinct from the in-region entry's (claude-fable-5), so the two never collide. thinking_types is the same as the in-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, which this global profile shares with the in-region one (same underlying model, different inference-profile scope), not independently measured for this profile."
+      "notes": "C12: the second, global profile scope of Claude Fable 5, a model already served — provider, wire_protocol and bedrock_region are therefore the same as the in-region \"us.anthropic.claude-fable-5\" entry above by definition, not independently chosen. Routes globally across every supported AWS Region rather than being pinned to one geography, and is priced 10% below that in-region row ($10/$50 vs $11/$55 per MTok, measured 2026-08-31). access is entitlement_required, not general: at this base commit every entry was us-only, so residency held only by omission, and a general global entry would be immediately requestable by every tenant with an empty allowlist the moment it lands, with IAM already granting global.anthropic.*. Its own alias (claude-fable-5-global) is distinct from the in-region entry's (claude-fable-5), so the two never collide. thinking_types is the same as the in-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, which this global profile shares with the in-region one (same underlying model, different inference-profile scope), not independently measured for this profile. max_output_tokens is the same as the in-region entry's (128000) -- Bedrock enforces this ceiling against the underlying model, which this profile scope shares with the in-region entry, not independently probed in this entry's own region (#395)."
     },
     {
       "provider": "anthropic",
@@ -155,7 +160,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "fable-5-1",
-      "notes": "Already live the same way as Opus 5.5 above (ops-path onboarded ahead of this file). $11/$55 per MTok in-region, the same as Fable 5 on input/output, but cache read is $0.275 rather than Fable 5's $1.10, so it carries its own pricing_key rather than sharing \"fable\"."
+      "max_output_tokens": 128000,
+      "notes": "Already live the same way as Opus 5.5 above (ops-path onboarded ahead of this file). $11/$55 per MTok in-region, the same as Fable 5 on input/output, but cache read is $0.275 rather than Fable 5's $1.10, so it carries its own pricing_key rather than sharing \"fable\". max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 128001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 128000\"; 128000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -172,7 +178,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "fable-5-2",
-      "notes": "Already live the same way as Opus 5.5 above. $8.80/$44.00 per MTok in-region, cache read $0.22, cache write $11.00 — 0.8x the fable-5-1 row on every leg — so it carries its own pricing_key."
+      "max_output_tokens": 128000,
+      "notes": "Already live the same way as Opus 5.5 above. $8.80/$44.00 per MTok in-region, cache read $0.22, cache write $11.00 — 0.8x the fable-5-1 row on every leg — so it carries its own pricing_key. max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 128001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 128000\"; 128000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -189,8 +196,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "opus",
+      "max_output_tokens": 128000,
       "thinking_types": ["adaptive", "disabled"],
-      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive and disabled succeed, enabled 400s with \"is not supported for this model\"."
+      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive and disabled succeed, enabled 400s with \"is not supported for this model\". max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 128001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 128000\"; 128000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -207,8 +215,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "opus",
+      "max_output_tokens": 128000,
       "thinking_types": ["adaptive", "disabled", "enabled"],
-      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive, disabled, and enabled (with budget_tokens) all succeed."
+      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive, disabled, and enabled (with budget_tokens) all succeed. max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 128001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 128000\"; 128000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -226,8 +235,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "opus",
+      "max_output_tokens": 64000,
       "thinking_types": ["disabled", "enabled"],
-      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): disabled and enabled (with budget_tokens) succeed; adaptive 400s with \"adaptive thinking is not supported on this model\"."
+      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): disabled and enabled (with budget_tokens) succeed; adaptive 400s with \"adaptive thinking is not supported on this model\". max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 64001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 64000\"; 64000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -245,8 +255,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "opus-legacy",
+      "max_output_tokens": 32000,
       "thinking_types": ["disabled", "enabled"],
-      "notes": "Priced at $15/$75 per MTok, three times the Opus 4.5+ rate, so it cannot share \"opus\": a key is charged at its dearest member, and sharing would charge every Opus 5 request at this rate. Measured 2026-08-31 from the Price List's AmazonBedrockFoundationModels offer. thinking_types confirmed live against InvokeModel 2026-12-23 (#387): disabled and enabled (with budget_tokens) succeed; adaptive raises a type-validation error (\"Input tag 'adaptive' found\"), this model predates adaptive thinking."
+      "notes": "Priced at $15/$75 per MTok, three times the Opus 4.5+ rate, so it cannot share \"opus\": a key is charged at its dearest member, and sharing would charge every Opus 5 request at this rate. Measured 2026-08-31 from the Price List's AmazonBedrockFoundationModels offer. thinking_types confirmed live against InvokeModel 2026-12-23 (#387): disabled and enabled (with budget_tokens) succeed; adaptive raises a type-validation error (\"Input tag 'adaptive' found\"), this model predates adaptive thinking. max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 32001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 32000\"; 32000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -280,8 +291,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "sonnet-5",
+      "max_output_tokens": 128000,
       "thinking_types": ["adaptive", "disabled"],
-      "notes": "Lists BELOW the Sonnet 4.x tier — $2.20/$11.00 per MTok in-region against $3.30/$16.50 — so it carries its own key. It shared \"sonnet\" until the live feed's key-spread check measured the difference (2026-08-31). thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive and disabled succeed, enabled 400s with \"is not supported for this model\"."
+      "notes": "Lists BELOW the Sonnet 4.x tier — $2.20/$11.00 per MTok in-region against $3.30/$16.50 — so it carries its own key. It shared \"sonnet\" until the live feed's key-spread check measured the difference (2026-08-31). thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive and disabled succeed, enabled 400s with \"is not supported for this model\". max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 128001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 128000\"; 128000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -298,8 +310,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "sonnet-5-5",
+      "max_output_tokens": 128000,
       "thinking_types": ["adaptive", "between_tools"],
-      "notes": "Same $2.20/$11.00 per MTok in-region as Sonnet 5 but cache reads at $0.11 against Sonnet 5's $0.22, so it carries its own key. Destinations us-east-1/us-east-2/us-west-2 from ListInferenceProfiles and the rate card from ListFoundationModelAgreementOffers in us-east-1 (both measured 2026-12-08). thinking_types confirmed live against InvokeModel 2026-12-23 (#387): only adaptive succeeds; both disabled and enabled 400 with \"is not supported for this model\". `between_tools` added per the Thinking configuration docs (platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration, fetched 2026-12-23): \"Only Claude Sonnet 5.5 accepts between_tools ... every other model returns a 400 error for it\" -- this value was not in the original live InvokeModel probe above, so it is confirmed from the documented contract rather than re-measured; every other populated entry in this file already omits between_tools, which the same docs confirm is the correct (rejecting) answer for all of them."
+      "notes": "Same $2.20/$11.00 per MTok in-region as Sonnet 5 but cache reads at $0.11 against Sonnet 5's $0.22, so it carries its own key. Destinations us-east-1/us-east-2/us-west-2 from ListInferenceProfiles and the rate card from ListFoundationModelAgreementOffers in us-east-1 (both measured 2026-12-08). thinking_types confirmed live against InvokeModel 2026-12-23 (#387): only adaptive succeeds; both disabled and enabled 400 with \"is not supported for this model\". `between_tools` added per the Thinking configuration docs (platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration, fetched 2026-12-23): \"Only Claude Sonnet 5.5 accepts between_tools ... every other model returns a 400 error for it\" -- this value was not in the original live InvokeModel probe above, so it is confirmed from the documented contract rather than re-measured; every other populated entry in this file already omits between_tools, which the same docs confirm is the correct (rejecting) answer for all of them. max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 128001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 128000\"; 128000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -316,8 +329,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "sonnet-5-5",
+      "max_output_tokens": 128000,
       "thinking_types": ["adaptive"],
-      "notes": "Already live the same way as Opus 5.5 above. Shares pricing_key \"sonnet-5-5\" rather than a key of its own: $2.20/$11.00/$0.11 cache-read/$2.75 cache-write per MTok in-region, confirmed 2026-12-23 against bedrock:ListFoundationModelAgreementOffers for anthropic.claude-sonnet-5-6 in us-east-1, which is exactly the sonnet-5-5 row. thinking_types confirmed live 2026-12-23 against real Bedrock (InvokeModel, us-east-1): only thinking.type=\"adaptive\" succeeds, unlike us.anthropic.claude-opus-5 which also accepts \"disabled\" — both \"enabled\" and \"disabled\" 400 with a ValidationException here."
+      "notes": "Already live the same way as Opus 5.5 above. Shares pricing_key \"sonnet-5-5\" rather than a key of its own: $2.20/$11.00/$0.11 cache-read/$2.75 cache-write per MTok in-region, confirmed 2026-12-23 against bedrock:ListFoundationModelAgreementOffers for anthropic.claude-sonnet-5-6 in us-east-1, which is exactly the sonnet-5-5 row. thinking_types confirmed live 2026-12-23 against real Bedrock (InvokeModel, us-east-1): only thinking.type=\"adaptive\" succeeds, unlike us.anthropic.claude-opus-5 which also accepts \"disabled\" — both \"enabled\" and \"disabled\" 400 with a ValidationException here. max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 128001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 128000\"; 128000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -334,8 +348,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "sonnet",
+      "max_output_tokens": 128000,
       "thinking_types": ["adaptive", "disabled", "enabled"],
-      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive, disabled, and enabled (with budget_tokens) all succeed."
+      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive, disabled, and enabled (with budget_tokens) all succeed. max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 128001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 128000\"; 128000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -353,8 +368,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "sonnet",
+      "max_output_tokens": 64000,
       "thinking_types": ["disabled", "enabled"],
-      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): disabled and enabled (with budget_tokens) succeed; adaptive 400s with \"adaptive thinking is not supported on this model\". NOT the model #387's own repro used (an earlier guess that it was has been retracted -- #387's repro failed on \"the account's own default model\", and this entry genuinely accepts enabled; the compiled-in default, mvp.models.DEFAULT_MODEL = us.anthropic.claude-opus-5, is the one confirmed live to reject it)."
+      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): disabled and enabled (with budget_tokens) succeed; adaptive 400s with \"adaptive thinking is not supported on this model\". NOT the model #387's own repro used (an earlier guess that it was has been retracted -- #387's repro failed on \"the account's own default model\", and this entry genuinely accepts enabled; the compiled-in default, mvp.models.DEFAULT_MODEL = us.anthropic.claude-opus-5, is the one confirmed live to reject it). max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 64001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 64000\"; 64000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -372,8 +388,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "haiku",
+      "max_output_tokens": 64000,
       "thinking_types": ["disabled", "enabled"],
-      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): disabled and enabled (with budget_tokens) succeed; adaptive 400s with \"adaptive thinking is not supported on this model\"."
+      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): disabled and enabled (with budget_tokens) succeed; adaptive 400s with \"adaptive thinking is not supported on this model\". max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 64001 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 64000\"; 64000 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -631,7 +648,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "ergo",
-      "notes": "Amazon Ergo 1.0, an open-weight reasoning model. Served by Converse, so it rides the same transport as the Claude family; not Claude, so it is reachable only via /v1/chat/completions. Bedrock offers it only through inference profiles (inferenceTypesSupported is INFERENCE_PROFILE), so unlike nemotron/qwen it carries the `us.` profile id and profile_scope \"us\"; inference_regions are the four destinations bedrock:ListInferenceProfiles lists for us.amazon.ergo-1.0. Its reasoning comes back as an encrypted `redactedContent` block before the text, on both converse and converse_stream, and spends max_tokens like any other output token."
+      "max_output_tokens": 131072,
+      "notes": "Amazon Ergo 1.0, an open-weight reasoning model. Served by Converse, so it rides the same transport as the Claude family; not Claude, so it is reachable only via /v1/chat/completions. Bedrock offers it only through inference profiles (inferenceTypesSupported is INFERENCE_PROFILE), so unlike nemotron/qwen it carries the `us.` profile id and profile_scope \"us\"; inference_regions are the four destinations bedrock:ListInferenceProfiles lists for us.amazon.ergo-1.0. Its reasoning comes back as an encrypted `redactedContent` block before the text, on both converse and converse_stream, and spends max_tokens like any other output token. max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 131073 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 131072\"; 131072 itself succeeds (#395)."
     },
     {
       "provider": "nvidia",
@@ -649,7 +667,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "nemotron",
-      "notes": "Served by Converse, so it rides the same transport as the Claude family. Not Claude, so resolve_bedrock_model() keeps it out of /v1/messages; reachable only via /v1/chat/completions. Priced at $0.15/$0.65 per MTok in the Price List's AmazonBedrock offer (measured 2026-08-31); no prompt-cache rate is published, so the key's cache legs are an upper bound. profile_scope is \"no_profile\": this id names a bare foundation model, not an inference profile, and IAM grants its exact ARN rather than a profile ARN (iac/lib/ecs-stack.ts). It is still jurisdiction_bounded \"us\" because bedrock_region pins invocation to us-east-1, a single region within that geography."
+      "max_output_tokens": 262144,
+      "notes": "Served by Converse, so it rides the same transport as the Claude family. Not Claude, so resolve_bedrock_model() keeps it out of /v1/messages; reachable only via /v1/chat/completions. Priced at $0.15/$0.65 per MTok in the Price List's AmazonBedrock offer (measured 2026-08-31); no prompt-cache rate is published, so the key's cache legs are an upper bound. profile_scope is \"no_profile\": this id names a bare foundation model, not an inference profile, and IAM grants its exact ARN rather than a profile ARN (iac/lib/ecs-stack.ts). It is still jurisdiction_bounded \"us\" because bedrock_region pins invocation to us-east-1, a single region within that geography. max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 262145 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 262144\"; 262144 itself succeeds (#395)."
     },
     {
       "provider": "qwen",
@@ -667,8 +686,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "qwen",
+      "max_output_tokens": 262144,
       "price_model_id": "qwen.qwen3-next-80b-a3b-instruct",
-      "notes": "Chosen over qwen3-235b-a22b-2507 because Bedrock offers that one only in us-west-2, outside a us-east-1 residency policy. Converse transport; same /v1/messages exclusion and same unpriced-defaults-high rule as nemotron. profile_scope is \"no_profile\" for the same reason as nemotron: a bare foundation-model id, granted by exact ARN in iac/lib/ecs-stack.ts rather than by inference profile."
+      "notes": "Chosen over qwen3-235b-a22b-2507 because Bedrock offers that one only in us-west-2, outside a us-east-1 residency policy. Converse transport; same /v1/messages exclusion and same unpriced-defaults-high rule as nemotron. profile_scope is \"no_profile\" for the same reason as nemotron: a bare foundation-model id, granted by exact ARN in iac/lib/ecs-stack.ts rather than by inference profile. max_output_tokens confirmed live 2026-12-23 against real Bedrock (converse, us-east-1): requesting 262145 400s with a ValidationException stating \"The maximum tokens you requested exceeds the model limit of 262144\"; 262144 itself succeeds (#395)."
     },
     {
       "provider": "anthropic",
@@ -688,8 +708,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "jp",
       "pricing_key": "opus",
+      "max_output_tokens": 128000,
       "thinking_types": ["adaptive", "disabled"],
-      "notes": "The Japan variant of us.anthropic.claude-opus-4-7: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $5.50/$27.50 per MTok equals the shared pricing_key 'opus' (both measured 2026-11-14). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one."
+      "notes": "The Japan variant of us.anthropic.claude-opus-4-7: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $5.50/$27.50 per MTok equals the shared pricing_key 'opus' (both measured 2026-11-14). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one. max_output_tokens is the same as the in-region entry's (128000) -- Bedrock enforces this ceiling against the underlying model, which this profile scope shares with the in-region entry, not independently probed in this entry's own region (#395)."
     },
     {
       "provider": "anthropic",
@@ -709,8 +730,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "jp",
       "pricing_key": "sonnet",
+      "max_output_tokens": 128000,
       "thinking_types": ["adaptive", "disabled", "enabled"],
-      "notes": "The Japan variant of us.anthropic.claude-sonnet-4-6: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $3.30/$16.50 per MTok equals the shared pricing_key 'sonnet' (both measured 2026-11-14). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one."
+      "notes": "The Japan variant of us.anthropic.claude-sonnet-4-6: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $3.30/$16.50 per MTok equals the shared pricing_key 'sonnet' (both measured 2026-11-14). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one. max_output_tokens is the same as the in-region entry's (128000) -- Bedrock enforces this ceiling against the underlying model, which this profile scope shares with the in-region entry, not independently probed in this entry's own region (#395)."
     },
     {
       "provider": "anthropic",
@@ -730,8 +752,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "jp",
       "pricing_key": "sonnet-5-5",
+      "max_output_tokens": 128000,
       "thinking_types": ["adaptive", "between_tools"],
-      "notes": "The Japan variant of us.anthropic.claude-sonnet-5-5: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from ListInferenceProfiles in ap-northeast-1 and ap-northeast-3, and the Tokyo Regional CRIS price $2.20/$11.00 per MTok (cache read $0.11, cache write $2.75) equals the shared pricing_key 'sonnet-5-5' (both measured 2026-12-08). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one."
+      "notes": "The Japan variant of us.anthropic.claude-sonnet-5-5: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from ListInferenceProfiles in ap-northeast-1 and ap-northeast-3, and the Tokyo Regional CRIS price $2.20/$11.00 per MTok (cache read $0.11, cache write $2.75) equals the shared pricing_key 'sonnet-5-5' (both measured 2026-12-08). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one. max_output_tokens is the same as the in-region entry's (128000) -- Bedrock enforces this ceiling against the underlying model, which this profile scope shares with the in-region entry, not independently probed in this entry's own region (#395)."
     },
     {
       "provider": "anthropic",
@@ -752,8 +775,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "jp",
       "pricing_key": "sonnet",
+      "max_output_tokens": 64000,
       "thinking_types": ["disabled", "enabled"],
-      "notes": "The Japan variant of us.anthropic.claude-sonnet-4-5-20250929-v1:0: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $3.30/$16.50 per MTok equals the shared pricing_key 'sonnet' (both measured 2026-11-14). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one."
+      "notes": "The Japan variant of us.anthropic.claude-sonnet-4-5-20250929-v1:0: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $3.30/$16.50 per MTok equals the shared pricing_key 'sonnet' (both measured 2026-11-14). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one. max_output_tokens is the same as the in-region entry's (64000) -- Bedrock enforces this ceiling against the underlying model, which this profile scope shares with the in-region entry, not independently probed in this entry's own region (#395)."
     },
     {
       "provider": "anthropic",
@@ -774,8 +798,9 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "jp",
       "pricing_key": "haiku",
+      "max_output_tokens": 64000,
       "thinking_types": ["disabled", "enabled"],
-      "notes": "The Japan variant of us.anthropic.claude-haiku-4-5-20251001-v1:0: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $1.10/$5.50 per MTok equals the shared pricing_key 'haiku' (both measured 2026-11-14). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one."
+      "notes": "The Japan variant of us.anthropic.claude-haiku-4-5-20251001-v1:0: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $1.10/$5.50 per MTok equals the shared pricing_key 'haiku' (both measured 2026-11-14). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one. max_output_tokens is the same as the in-region entry's (64000) -- Bedrock enforces this ceiling against the underlying model, which this profile scope shares with the in-region entry, not independently probed in this entry's own region (#395)."
     }
   ]
 }

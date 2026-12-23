@@ -319,7 +319,7 @@ Everything is visible from the Dashboard and `stratoclave usage show` seconds la
 | Requests fail with `401 Unauthorized` | Access tokens expire after one hour. Run `stratoclave auth login` or `stratoclave auth sso` again. |
 | Requests fail with `402 Payment Required` / `credit_exhausted` | Your tenant credit is used up. Ask your administrator to raise it with `stratoclave admin user set-credit <user_id> --total N --reset-used`. |
 | Requests fail with `400 invalid_model` | The requested model is not on the deployment's allowlist. See the model table in [CLI_GUIDE.md](CLI_GUIDE.md#supported-model-ids) and ask your administrator if the model you want is missing. |
-| Requests fail with `422 max_tokens exceeds 65536` | The backend caps `max_tokens` at 65536 per request. Reduce the value in your SDK call. |
+| Requests fail with `400 max_tokens: N > M, which is the maximum number of tokens <model> can produce in one response` | `max_tokens` is capped per model, at that model's own real Bedrock ceiling. Reduce the value in your SDK call to `M` or less, or use a model with a higher ceiling. |
 | `ui open` shows a stale page | CloudFront caching. Hard reload with `Cmd+Shift+R` / `Ctrl+Shift+R`. |
 | `stratoclave claude` reports `Failed to spawn claude` | The `claude` binary is not on your `PATH`. Install Claude Code from the [official docs](https://docs.claude.com/en/docs/claude-code/overview). |
 

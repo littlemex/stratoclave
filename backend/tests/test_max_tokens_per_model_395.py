@@ -1,0 +1,550 @@
+"""#395: `max_tokens` was capped at a single flat 65536 for every model on
+`/v1/messages`, `/v1/chat/completions` and `/openai/v1/responses`, as a
+Pydantic field constraint evaluated before the request's model is even known.
+Claude Code 2.1.348's own default `max_tokens` for `claude-sonnet-5` is
+128000 -- higher than the flat cap -- so every Claude Code call through this
+gateway 422'd on its first model call, before any output at all.
+
+Root cause and real limits, confirmed live against real Bedrock (`converse`,
+us-east-1, 2026-12-23): requesting an absurdly high `maxTokens` against every
+Converse (`wire_protocol="messages"`) model family in the registry and
+reading the real ceiling back out of Bedrock's own `ValidationException`
+("The maximum tokens you requested exceeds the model limit of N"), then
+confirming the boundary both ways (`N` accepted, `N+1` rejected) for a
+sample including `claude-sonnet-5` and `claude-opus-5-6`. Five Claude 3.x /
+Opus-4 families could not be probed this way -- Bedrock answers
+`ResourceNotFoundException` ("this model version has reached the end of its
+life") for all five -- so they stay unconfirmed. The OpenAI-compatible
+Responses surface (`wire_protocol="responses"`) enforces no ceiling at all up
+to 50,000,000 for any model tried, so every `responses` entry stays
+unconfirmed too; see `mvp.models.ModelEntry.max_output_tokens`'s own
+docstring for the full probe writeup.
+
+The fix is the same shape as #387's `thinking_types`:
+
+1. `ModelEntry.max_output_tokens` (`mvp/models.py`) -- a per-model fact from
+   the registry/catalog, `None` meaning "not yet confirmed" -- and
+   `max_output_tokens_ceiling()`, the pure function every route calls with it,
+   falling back to `UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING` (the same flat
+   65536 every model was validated against before this field existed) when
+   unconfirmed.
+2. Each Pydantic request field's `le=` bound moved from 65536 (a de facto
+   per-model cap applied before any model was even resolved) to 1,000,000 (a
+   pathological-input guard only, comfortably above the highest confirmed
+   ceiling on record, 262144).
+3. `/v1/messages` and `/v1/chat/completions` check `max_tokens` against the
+   NAMED model before reserving credit, and again against the
+   cascade-resolved FINAL model next to their existing #387 thinking-type
+   check (same reasoning, same release-on-reject mechanism).
+   `/openai/v1/responses` checks only against the NAMED model (see its own
+   comment for why the post-cascade case is a documented, currently-inert
+   gap there).
+"""
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+from typing import Optional
+from unittest.mock import patch
+
+import pydantic
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from mvp.anthropic import AnthropicMessagesRequest
+from mvp.anthropic import router as anthropic_router
+from mvp.authz import _PERMS_CACHE
+from mvp.chat_completions import router as chat_router
+from mvp.deps import get_current_user
+from mvp.models import (
+    ModelEntry,
+    UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING,
+    load_registry,
+    max_output_tokens_ceiling,
+    resolve_model,
+)
+from mvp.openai_responses import router as responses_router
+
+# Real registry entries (see backend/mvp/defaults/models.json), independently
+# probed live and pinned in this fix's PR description.
+SONNET_5 = "us.anthropic.claude-sonnet-5"             # Claude Code's own default model; ceiling 128000
+OPUS_5_6 = "us.anthropic.claude-opus-5-6"              # second #395 repro leg; ceiling 128000
+OPUS_4_1 = "us.anthropic.claude-opus-4-1-20250805-v1:0"  # lowest confirmed ceiling among live models: 32000
+
+
+# ---------------------------------------------------------------------------
+# Pure function: max_output_tokens_ceiling
+# ---------------------------------------------------------------------------
+
+
+def _entry(**over) -> ModelEntry:
+    base = dict(
+        provider="anthropic",
+        bedrock_model_id="us.anthropic.claude-opus-5",
+        bedrock_region="us-east-1",
+        aliases=("claude-opus-5",),
+        wire_protocol="messages",
+        pricing_key="opus",
+        profile_scope="us",
+        model_family="opus",
+    )
+    base.update(over)
+    return ModelEntry(**base)
+
+
+class TestMaxOutputTokensCeiling:
+    def test_unconfirmed_entry_falls_back_to_the_legacy_flat_ceiling(self):
+        """`max_output_tokens=None` (not yet confirmed) is the pre-#395
+        behaviour: the same flat number every model was validated against,
+        not an invented per-model fact."""
+        assert max_output_tokens_ceiling(_entry()) == UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING
+
+    def test_confirmed_entry_returns_its_own_number_not_the_fallback(self):
+        entry = _entry(max_output_tokens=128000)
+        assert max_output_tokens_ceiling(entry) == 128000
+
+    def test_a_confirmed_ceiling_below_the_legacy_flat_number_is_still_honoured(self):
+        """The fix must be able to LOWER the effective ceiling too, not just
+        raise it -- Opus 4.1's real ceiling (32000) is below the legacy flat
+        65536, and a confirmed fact must win over the fallback either way."""
+        entry = _entry(max_output_tokens=32000)
+        assert max_output_tokens_ceiling(entry) == 32000
+        assert max_output_tokens_ceiling(entry) < UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING
+
+
+# ---------------------------------------------------------------------------
+# Registry loader: max_output_tokens
+# ---------------------------------------------------------------------------
+
+
+def _write(tmp_path, doc, name="models.json"):
+    p = tmp_path / name
+    p.write_text(json.dumps(doc), encoding="utf-8")
+    return str(p)
+
+
+def _raw_entry(**over):
+    base = {
+        "provider": "anthropic",
+        "bedrock_model_id": "us.anthropic.claude-opus-5",
+        "bedrock_region": "us-east-1",
+        "aliases": ["claude-opus-5"],
+        "wire_protocol": "messages",
+        "pricing_key": "opus",
+        "profile_scope": "us",
+        "model_family": "opus",
+        "access": "general",
+        "jurisdiction_bounded": False,
+    }
+    base.update(over)
+    return base
+
+
+def _doc(*entries):
+    return {"schema_version": 1, "models": list(entries)}
+
+
+class TestMaxOutputTokensRegistryField:
+    def test_absent_max_output_tokens_defaults_to_none(self, tmp_path):
+        path = _write(tmp_path, _doc(_raw_entry()))
+        (entry,) = load_registry(path)
+        assert entry.max_output_tokens is None
+
+    def test_max_output_tokens_parses_to_an_int(self, tmp_path):
+        path = _write(tmp_path, _doc(_raw_entry(max_output_tokens=128000)))
+        (entry,) = load_registry(path)
+        assert entry.max_output_tokens == 128000
+
+    def test_zero_max_output_tokens_is_rejected(self, tmp_path):
+        path = _write(tmp_path, _doc(_raw_entry(max_output_tokens=0)))
+        with pytest.raises(ValueError, match="max_output_tokens"):
+            load_registry(path)
+
+    def test_negative_max_output_tokens_is_rejected(self, tmp_path):
+        path = _write(tmp_path, _doc(_raw_entry(max_output_tokens=-1)))
+        with pytest.raises(ValueError, match="max_output_tokens"):
+            load_registry(path)
+
+    def test_non_integer_max_output_tokens_is_rejected(self, tmp_path):
+        path = _write(tmp_path, _doc(_raw_entry(max_output_tokens="128000")))
+        with pytest.raises(ValueError, match="max_output_tokens"):
+            load_registry(path)
+
+    def test_boolean_max_output_tokens_is_rejected(self, tmp_path):
+        """`True`/`False` are `int` subclasses in Python -- the loader must
+        not silently accept `max_output_tokens: true` as `1`."""
+        path = _write(tmp_path, _doc(_raw_entry(max_output_tokens=True)))
+        with pytest.raises(ValueError, match="max_output_tokens"):
+            load_registry(path)
+
+    def test_the_shipped_registry_has_confirmed_ceilings_for_395s_two_models(self):
+        """Pins the live-probe data this PR's description records, through
+        the actual bundled `defaults/models.json` -- not a synthetic
+        fixture. Both legs of #395's own report: Claude Code's default model
+        (`claude-sonnet-5`) and the issue's second model (`claude-opus-5-6`)."""
+        entries = {e.bedrock_model_id: e for e in load_registry()}
+        assert entries[SONNET_5].max_output_tokens == 128000
+        assert entries[OPUS_5_6].max_output_tokens == 128000
+
+    def test_the_shipped_registry_has_a_lower_confirmed_ceiling_for_opus_4_1(self):
+        """Not every confirmed ceiling is 128000 -- Opus 4.1's real Bedrock
+        ceiling (32000) is confirmed BELOW the legacy flat 65536, which this
+        fix must still enforce correctly (a regression here would silently
+        let an over-large request through to a model that genuinely rejects
+        it)."""
+        entries = {e.bedrock_model_id: e for e in load_registry()}
+        assert entries[OPUS_4_1].max_output_tokens == 32000
+
+    def test_eol_claude_models_are_left_unconfirmed_not_guessed(self):
+        """Five Claude 3.x / Opus-4 families answer `ResourceNotFoundException`
+        ("reached the end of its life") on Bedrock -- there is no live
+        ceiling to read for them, so the registry must not guess one."""
+        entries = {e.bedrock_model_id: e for e in load_registry()}
+        for model_id in (
+            "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
+            "us.anthropic.claude-3-5-haiku-20241022-v1:0",
+            "us.anthropic.claude-3-haiku-20240307-v1:0",
+            "us.anthropic.claude-3-opus-20240229-v1:0",
+            "us.anthropic.claude-3-sonnet-20240229-v1:0",
+            "us.anthropic.claude-opus-4-20250514-v1:0",
+        ):
+            assert entries[model_id].max_output_tokens is None, model_id
+
+    def test_responses_protocol_models_are_left_unconfirmed(self):
+        """Bedrock's OpenAI-compatible Responses surface enforced no ceiling
+        up to 50,000,000 for any `responses`-protocol model tried -- there is
+        no live-confirmable number, so none of these entries invent one."""
+        entries = {e.bedrock_model_id: e for e in load_registry()}
+        for entry in entries.values():
+            if entry.wire_protocol == "responses":
+                assert entry.max_output_tokens is None, entry.bedrock_model_id
+
+
+# ---------------------------------------------------------------------------
+# Pydantic field bounds: pathological-input guard, not a per-model cap
+# ---------------------------------------------------------------------------
+
+
+class TestFieldBoundsAreNoLongerThePerModelCap:
+    def test_messages_max_tokens_above_the_old_flat_cap_now_parses(self):
+        """The exact value #395 reports Claude Code 2.1.348 sends by default
+        for `claude-sonnet-5` -- 128000 -- must pass Pydantic parsing. Before
+        this fix it 422'd here, before the request handler ever ran."""
+        req = AnthropicMessagesRequest(
+            model=SONNET_5,
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=128000,
+        )
+        assert req.max_tokens == 128000
+
+    def test_messages_max_tokens_still_has_a_pathological_input_guard(self):
+        with pytest.raises(pydantic.ValidationError):
+            AnthropicMessagesRequest(
+                model=SONNET_5,
+                messages=[{"role": "user", "content": "hi"}],
+                max_tokens=1_000_001,
+            )
+
+    def test_the_guard_is_above_every_confirmed_ceiling_on_record(self):
+        """The field bound must never be the thing that rejects a value a
+        CONFIRMED model actually accepts -- that is the per-model check's
+        job. Pins that invariant against the live registry rather than a
+        hard-coded number, so a future model with a higher real ceiling
+        trips this test instead of silently 422ing at the proxy layer."""
+        from mvp.anthropic import AnthropicMessagesRequest as _Req
+
+        field = _Req.model_fields["max_tokens"]
+        guard = next(
+            (m.le for m in field.metadata if hasattr(m, "le")), None,
+        )
+        confirmed = [
+            e.max_output_tokens for e in load_registry() if e.max_output_tokens is not None
+        ]
+        assert confirmed, "expected at least one confirmed entry in the shipped registry"
+        assert guard is not None and guard > max(confirmed)
+
+
+# ---------------------------------------------------------------------------
+# Route level: /v1/messages, /v1/chat/completions, /openai/v1/responses
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _FakeUser:
+    user_id: str = "user-22222222-2222-2222-2222-222222222222"
+    org_id: str = "default-org"
+    email: str = "test@example.com"
+    roles: Optional[list] = None
+    auth_kind: str = "jwt"
+    key_scopes: Optional[list] = None
+
+    def __post_init__(self):
+        if self.roles is None:
+            self.roles = ["user", "admin"]
+
+
+def _mock_converse(**kwargs):
+    return {
+        "output": {"message": {"content": [{"text": "OK"}]}},
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 10, "outputTokens": 2},
+    }
+
+
+def _mock_converse_stream(**kwargs):
+    return {"stream": iter([
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": "OK"}}},
+        {"contentBlockStop": {"contentBlockIndex": 0}},
+        {"messageStop": {"stopReason": "end_turn"}},
+        {"metadata": {"usage": {"inputTokens": 8, "outputTokens": 1}}},
+    ])}
+
+
+@pytest.fixture
+def api_client(dynamodb_mock, seed_active_tenant, monkeypatch):
+    """All three routers, mocked auth, mocked Bedrock -- same shape as
+    `test_thinking_capability_387.py`'s fixture of the same name."""
+    monkeypatch.setitem(_PERMS_CACHE, "user", (
+        ["messages:send", "responses:send", "usage:read-self"], time.time() + 3600,
+    ))
+    monkeypatch.setitem(_PERMS_CACHE, "admin", (
+        ["messages:send", "responses:send", "usage:read-self", "tenants:update"], time.time() + 3600,
+    ))
+
+    app = FastAPI()
+    app.include_router(anthropic_router)
+    app.include_router(chat_router)
+    app.include_router(responses_router)
+    app.dependency_overrides[get_current_user] = lambda: _FakeUser()
+
+    with patch("mvp.anthropic._bedrock_client") as mock_bedrock:
+        with patch("mvp.chat_completions.deployment_client") as mock_chat_bedrock:
+            with patch("mvp.routing.infrarouter.bedrock_client") as mock_routing:
+                mock_bedrock.return_value.converse.side_effect = _mock_converse
+                mock_bedrock.return_value.converse_stream.side_effect = _mock_converse_stream
+                mock_chat_bedrock.return_value.converse.side_effect = _mock_converse
+                mock_chat_bedrock.return_value.converse_stream.side_effect = _mock_converse_stream
+                mock_routing.return_value.converse_stream.side_effect = _mock_converse_stream
+                yield TestClient(app), mock_bedrock, mock_chat_bedrock, mock_routing
+
+
+class TestMessagesRouteEnforcesThePerModelCeiling:
+    def test_claude_codes_own_default_now_succeeds(self, api_client):
+        """#395 itself: Claude Code 2.1.348's own default `max_tokens` for
+        `claude-sonnet-5` (128000) must now reach Bedrock instead of 422ing
+        at the proxy layer."""
+        client, mock_bedrock, _, _ = api_client
+        resp = client.post("/v1/messages", json={
+            "model": SONNET_5,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 128000,
+        })
+
+        assert resp.status_code == 200
+        mock_bedrock.return_value.converse.assert_called_once()
+        kwargs = mock_bedrock.return_value.converse.call_args.kwargs
+        assert kwargs["inferenceConfig"]["maxTokens"] == 128000
+
+    def test_one_token_over_the_models_own_ceiling_is_a_clean_400_not_a_422(self, api_client):
+        client, mock_bedrock, _, _ = api_client
+        resp = client.post("/v1/messages", json={
+            "model": SONNET_5,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 128001,
+        })
+
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert detail["type"] == "invalid_request_error"
+        assert "128001" in detail["message"]
+        assert "128000" in detail["message"]
+        mock_bedrock.return_value.converse.assert_not_called()
+
+    def test_a_lower_ceiling_model_rejects_a_value_sonnet_5_would_accept(self, api_client):
+        """Opus 4.1's real ceiling (32000) is below Sonnet 5's (128000) --
+        the check must be genuinely per-model, not a single raised number
+        that happens to cover every model tried in #395's own report."""
+        client, mock_bedrock, _, _ = api_client
+        resp = client.post("/v1/messages", json={
+            "model": OPUS_4_1,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 64000,
+        })
+
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert "32000" in detail["message"]
+        mock_bedrock.return_value.converse.assert_not_called()
+
+    def test_at_the_lower_ceiling_itself_still_succeeds(self, api_client):
+        client, mock_bedrock, _, _ = api_client
+        resp = client.post("/v1/messages", json={
+            "model": OPUS_4_1,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 32000,
+        })
+
+        assert resp.status_code == 200
+        mock_bedrock.return_value.converse.assert_called_once()
+
+    def test_streaming_over_ceiling_is_a_plain_400_not_a_mid_stream_error(self, api_client):
+        """Same proof shape as #387: the rejection must be an ordinary HTTP
+        error response, with no `text/event-stream` body and no
+        `message_start`, because the check runs before the route ever
+        decides to return a `StreamingResponse`."""
+        client, mock_bedrock, _, mock_routing = api_client
+        resp = client.post("/v1/messages", json={
+            "model": SONNET_5,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 128001,
+            "stream": True,
+        })
+
+        assert resp.status_code == 400
+        assert resp.headers["content-type"].startswith("application/json")
+        assert "message_start" not in resp.text
+        detail = resp.json()["detail"]
+        assert detail["type"] == "invalid_request_error"
+        mock_bedrock.return_value.converse_stream.assert_not_called()
+        mock_routing.return_value.converse_stream.assert_not_called()
+
+    def test_rejection_releases_the_reservation_instead_of_leaking_it(self, api_client):
+        """Same proof as #387's identical test: the early #395 check runs
+        BEFORE any reservation, so this proves the EARLY check path leaks
+        nothing (there is no hold to release) by asserting `_release_pool`
+        is never called for a request rejected before reserving credit."""
+        client, mock_bedrock, _, _ = api_client
+        with patch("mvp.anthropic._release_pool") as mock_release:
+            resp = client.post("/v1/messages", json={
+                "model": SONNET_5,
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 128001,
+            })
+
+        assert resp.status_code == 400
+        mock_bedrock.return_value.converse.assert_not_called()
+        mock_release.assert_not_called()
+
+
+class TestChatCompletionsRouteEnforcesThePerModelCeiling:
+    """Same check, same reasoning, on the OpenAI-shaped route."""
+
+    def test_claude_codes_own_default_now_succeeds(self, api_client):
+        client, _, mock_chat_bedrock, _ = api_client
+        resp = client.post("/v1/chat/completions", json={
+            "model": SONNET_5,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 128000,
+        })
+
+        assert resp.status_code == 200
+        mock_chat_bedrock.return_value.converse.assert_called_once()
+
+    def test_one_token_over_the_models_own_ceiling_is_a_clean_400(self, api_client):
+        client, _, mock_chat_bedrock, _ = api_client
+        resp = client.post("/v1/chat/completions", json={
+            "model": SONNET_5,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 128001,
+        })
+
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert detail["error"]["type"] == "invalid_request_error"
+        assert "128000" in detail["error"]["message"]
+        mock_chat_bedrock.return_value.converse.assert_not_called()
+
+    def test_the_modern_max_completion_tokens_spelling_is_checked_too(self, api_client):
+        """`max_completion_tokens` is not a declared field at all (it arrives
+        through `extra=\"allow\"`), so the flat Pydantic bound never covered
+        it even before this fix -- the per-model check is its ONLY
+        enforcement, and must not skip it."""
+        client, _, mock_chat_bedrock, _ = api_client
+        resp = client.post("/v1/chat/completions", json={
+            "model": SONNET_5,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_completion_tokens": 128001,
+        })
+
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert "128000" in detail["error"]["message"]
+        mock_chat_bedrock.return_value.converse.assert_not_called()
+
+    def test_rejection_releases_the_reservation_instead_of_leaking_it(self, api_client):
+        client, _, mock_chat_bedrock, _ = api_client
+        with patch("mvp.chat_completions._release_pool") as mock_release:
+            resp = client.post("/v1/chat/completions", json={
+                "model": SONNET_5,
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 128001,
+            })
+
+        assert resp.status_code == 400
+        mock_chat_bedrock.return_value.converse.assert_not_called()
+        mock_release.assert_not_called()
+
+
+class TestResponsesRouteEnforcesThePerModelCeilingWhenOneIsConfirmed:
+    """No `responses`-protocol registry entry has a confirmed ceiling today
+    (see `ModelEntry.max_output_tokens`'s docstring for why), so this proves
+    the mechanism itself works by monkeypatching a confirmed value onto a
+    real entry -- not a claim that any shipped model enforces one yet."""
+
+    def test_a_confirmed_responses_entry_rejects_over_its_ceiling(self, api_client, monkeypatch):
+        client, _, _, _ = api_client
+        import mvp.openai_responses as orr
+
+        real_entry = resolve_model("us.openai.gpt-6-sol")
+        capped_entry = _entry(
+            provider="openai", bedrock_model_id=real_entry.bedrock_model_id,
+            bedrock_region=real_entry.bedrock_region, aliases=real_entry.aliases,
+            wire_protocol="responses", pricing_key=real_entry.pricing_key,
+            model_family=real_entry.model_family, max_output_tokens=50000,
+        )
+        monkeypatch.setattr(orr, "resolve_model", lambda name: capped_entry)
+
+        resp = client.post("/openai/v1/responses", json={
+            "model": "us.openai.gpt-6-sol",
+            "input": "hi",
+            "max_output_tokens": 50001,
+        })
+
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert detail["type"] == "invalid_request_error"
+        assert "50001" in detail["message"]
+        assert "50000" in detail["message"]
+
+    def test_the_check_runs_before_any_reservation_or_provider_call(self, api_client, monkeypatch):
+        """The rejection above happens at the very top of the route, right
+        after the model is resolved — before `reserve_credit_for_model` and
+        before the OpenAI-compatible transport client is ever constructed.
+        Proven directly rather than inferred: patching `_openai_client` to
+        raise would fail THIS test if the route reached it."""
+        client, _, _, _ = api_client
+        import mvp.openai_responses as orr
+
+        real_entry = resolve_model("us.openai.gpt-6-sol")
+        capped_entry = _entry(
+            provider="openai", bedrock_model_id=real_entry.bedrock_model_id,
+            bedrock_region=real_entry.bedrock_region, aliases=real_entry.aliases,
+            wire_protocol="responses", pricing_key=real_entry.pricing_key,
+            model_family=real_entry.model_family, max_output_tokens=50000,
+        )
+        monkeypatch.setattr(orr, "resolve_model", lambda name: capped_entry)
+
+        def _boom(*a, **kw):
+            raise AssertionError("the provider transport must not be reached")
+
+        monkeypatch.setattr(orr, "_openai_client", _boom)
+
+        resp = client.post("/openai/v1/responses", json={
+            "model": "us.openai.gpt-6-sol",
+            "input": "hi",
+            "max_output_tokens": 50001,
+        })
+
+        assert resp.status_code == 400
