@@ -11,6 +11,10 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 OUTPUTS_FILE="${OUTPUTS_FILE:-${1:-${SCRIPT_DIR}/../../iac/outputs.json}}"
 CONFIG_OUTPUT="${CONFIG_OUTPUT:-${SCRIPT_DIR}/../config.toml}"
+# shellcheck source=../../iac/scripts/lib/stack-names.sh
+source "${SCRIPT_DIR}/../../iac/scripts/lib/stack-names.sh"
+COGNITO_STACK_NAME="$(stratoclave_stack_name cognito)"
+ALB_STACK_NAME="$(stratoclave_stack_name alb)"
 
 echo "[INFO] Reading CDK outputs from: $OUTPUTS_FILE"
 
@@ -26,16 +30,19 @@ if ! command -v jq &>/dev/null; then
   exit 1
 fi
 
-# Extract values from outputs.json
-CLIENT_ID=$(jq -r '.StratoclaveCognitoStack.UserPoolClientId // empty' "$OUTPUTS_FILE")
-COGNITO_DOMAIN=$(jq -r '.StratoclaveCognitoStack.CognitoDomain // empty' "$OUTPUTS_FILE")
-ALB_DNS=$(jq -r '.StratoclaveAlbStack.AlbDnsName // empty' "$OUTPUTS_FILE")
+# Extract values from outputs.json. outputs.json is keyed by the real
+# CloudFormation stack name `cdk deploy --outputs-file` wrote it under --
+# the kebab-case, STRATOCLAVE_PREFIX-qualified name bin/iac.ts's
+# stackName() produces, not CDK's unprefixed PascalCase default (#379).
+CLIENT_ID=$(jq -r ".\"${COGNITO_STACK_NAME}\".UserPoolClientId // empty" "$OUTPUTS_FILE")
+COGNITO_DOMAIN=$(jq -r ".\"${COGNITO_STACK_NAME}\".CognitoDomain // empty" "$OUTPUTS_FILE")
+ALB_DNS=$(jq -r ".\"${ALB_STACK_NAME}\".AlbDnsName // empty" "$OUTPUTS_FILE")
 
 # Validate extracted values
 MISSING=()
-[ -z "$CLIENT_ID" ] && MISSING+=("StratoclaveCognitoStack.UserPoolClientId")
-[ -z "$COGNITO_DOMAIN" ] && MISSING+=("StratoclaveCognitoStack.CognitoDomain")
-[ -z "$ALB_DNS" ] && MISSING+=("StratoclaveAlbStack.AlbDnsName")
+[ -z "$CLIENT_ID" ] && MISSING+=("${COGNITO_STACK_NAME}.UserPoolClientId")
+[ -z "$COGNITO_DOMAIN" ] && MISSING+=("${COGNITO_STACK_NAME}.CognitoDomain")
+[ -z "$ALB_DNS" ] && MISSING+=("${ALB_STACK_NAME}.AlbDnsName")
 
 if [ ${#MISSING[@]} -gt 0 ]; then
   echo "[ERROR] Missing required values in outputs.json:"
