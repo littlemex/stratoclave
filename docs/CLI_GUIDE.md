@@ -119,7 +119,7 @@ region = "us-east-1"
 user_pool_id = "us-east-1_EXAMPLE"
 
 [defaults]
-model = "us.anthropic.claude-opus-4-7"
+model = "us.anthropic.claude-opus-5"
 
 [callback]
 host = "127.0.0.1"
@@ -148,7 +148,7 @@ You may alternatively add a legacy flat-key block to the top of `config.toml`. B
 ```toml
 # Flat keys read by the subcommands above. Kept for compatibility.
 api_endpoint = "https://<your-deployment>.cloudfront.net"
-default_model = "us.anthropic.claude-opus-4-7"
+default_model = "us.anthropic.claude-opus-5"
 ```
 
 ### Tokens
@@ -162,8 +162,8 @@ Tokens issued by `auth login` or `auth sso` are stored at `~/.stratoclave/mvp_to
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `STRATOCLAVE_API_ENDPOINT` | Overrides the API endpoint. Required for most subcommands. | From `config.toml` (when present). |
-| `STRATOCLAVE_DEFAULT_MODEL` | Overrides `[defaults] model` for `stratoclave claude`. | `claude-opus-4-7`. |
-| `STRATOCLAVE_DEFAULT_CODEX_MODEL` | Overrides `[defaults] codex_model` for `stratoclave codex`. | `openai.gpt-5.4`. |
+| `STRATOCLAVE_DEFAULT_MODEL` | Overrides `[defaults] model` for `stratoclave claude`. | `claude-opus-5`. |
+| `STRATOCLAVE_DEFAULT_CODEX_MODEL` | Overrides `[defaults] codex_model` for `stratoclave codex`. | `openai.gpt-5.6-sol`. |
 | `STRATOCLAVE_CODEX_OPENAI_BASE_PATH` | Overrides the sub-path under the API endpoint for the OpenAI Responses route (e.g. `/openai/v1`). | From `[codex] openai_base_path` in `config.toml`, else `/openai/v1`. |
 | `STRATOCLAVE_PASSWORD` | Password for `auth login`. Preferred over `--password` because the value never appears in the process list. Takes priority over the keychain and the interactive prompt. | (not set) |
 | `STRATOCLAVE_CONFIG_DIR` | Alternative location for `config.toml` and `mvp_tokens.json`. | `$HOME/.stratoclave`. |
@@ -227,7 +227,7 @@ Saved to /home/you/.stratoclave/config.toml
   api_endpoint      = https://<your-deployment>.cloudfront.net
   cognito.domain    = https://stratoclave.auth.us-east-1.amazoncognito.com
   cognito.region    = us-east-1
-  cli.default_model = us.anthropic.claude-opus-4-7
+  cli.default_model = us.anthropic.claude-opus-5
 
 Next steps:
   stratoclave auth login --email you@example.com
@@ -343,7 +343,7 @@ exit. The subprocess sees:
 |----------------------|-------|
 | `ANTHROPIC_BASE_URL` | The configured Stratoclave endpoint. |
 | `ANTHROPIC_API_KEY` | An ephemeral `sk-stratoclave-*` key with `messages:send` only. |
-| `ANTHROPIC_MODEL` | `--model` override, else `[defaults] model`, else `claude-opus-4-7`. |
+| `ANTHROPIC_MODEL` | `--model` override, else `[defaults] model`, else `claude-opus-5`. |
 
 The Cognito access token from `mvp_tokens.json` is **not** exported into
 the child. Stratoclave also unsets `CLAUDE_CODE_USE_BEDROCK`, `AWS_PROFILE`,
@@ -433,7 +433,7 @@ stratoclave codex [--model MODEL_ID] -- [codex-args...]
 
 | Flag | Description |
 |------|-------------|
-| `--model` | Override the codex `model` for this invocation (e.g. `openai.gpt-5.5`). |
+| `--model` | Override the codex `model` for this invocation (e.g. `openai.gpt-5.6-sol`). |
 | `-- <args>` | Everything after `--` is passed to the `codex` binary verbatim (e.g. `exec --skip-git-repo-check "..."`). |
 
 Before spawning, the wrapper mints an ephemeral `sk-stratoclave-*` key
@@ -464,8 +464,8 @@ stratoclave codex
 # One-shot prompt
 stratoclave codex -- exec --skip-git-repo-check "Reply: PONG"
 
-# Use GPT-5.5 instead of the default
-stratoclave codex --model openai.gpt-5.5 -- "Plan a refactor"
+# Use GPT-6.2 Sol instead of the default
+stratoclave codex --model openai.gpt-6.2-sol -- "Plan a refactor"
 ```
 
 ### Supported model IDs
@@ -512,7 +512,7 @@ stratoclave opencode [--model MODEL_ID] -- [opencode-args...]
 
 | Flag | Description |
 |------|-------------|
-| `--model` | Override the starting model for this invocation (e.g. `openai.gpt-6.2-sol` or `us.anthropic.claude-opus-4-7`). |
+| `--model` | Override the starting model for this invocation. Omit to start on the deployment's advertised Anthropic default; see `GET /v1/models` and `GET /openai/v1/models` for the current list. |
 | `-- <args>` | Everything after `--` is passed to the `opencode` binary verbatim (e.g. `run "..."`). |
 
 Unlike `claude` and `codex` — each locked to one wire format for the life of the process — opencode is multi-provider by design: a session can switch models interactively (`/models`). So the wrapper defines up to **two** providers in the generated config, and tries to mint a single ephemeral `sk-stratoclave-*` key covering **both** scopes (TTL 30 min, marked `ephemeral=true`), falling back to a single scope — and a single provider — if the role can only be granted one:

@@ -65,25 +65,37 @@ def _scope(**overrides) -> ObservationScope:
 
 
 def _record(**overrides) -> DiscoveredRecord:
-    """A record shaped like a real, already-served Claude Opus 5 profile
-    (`defaults/models.json`'s own `us.anthropic.claude-opus-5` entry) rather
-    than an invented shape, so the derivation tests below measure this
-    repository's own data instead of a fixture nobody could mistake for a
-    live profile."""
+    """A record shaped like a real, already-served Claude profile
+    (`defaults/models.json`'s own `us.anthropic.claude-sonnet-5-5` entry)
+    rather than an invented shape, so the derivation tests below measure
+    this repository's own data instead of a fixture nobody could mistake for
+    a live profile. Deliberately a different profile from `DEFAULT_MODEL`:
+    this helper is the generic/ordinary case used throughout the file, and a
+    generic case that happened to equal the deployment's own default would
+    silently turn every "ordinary promotion" test into a `DEFAULT_MODEL`
+    collision test instead (as it did when this used `claude-opus-5` and
+    `DEFAULT_MODEL` was moved onto that same id)."""
     base = dict(
-        profile_id="us.anthropic.claude-opus-5",
+        profile_id="us.anthropic.claude-sonnet-5-5",
         provider="anthropic",
         profile_scope="us",
-        model_family="claude-opus-5",
+        model_family="claude-sonnet-5-5",
         jurisdiction_bounded=True,
         destination_regions=("us-east-1", "us-east-2", "us-west-2"),
         invocation_region="us-east-1",
-        raw_id="us.anthropic.claude-opus-5",
-        raw_payload={"inferenceProfileId": "us.anthropic.claude-opus-5", "status": "ACTIVE"},
+        raw_id="us.anthropic.claude-sonnet-5-5",
+        raw_payload={"inferenceProfileId": "us.anthropic.claude-sonnet-5-5", "status": "ACTIVE"},
         observation_scope=_scope(),
         blockers=(),
     )
     base.update(overrides)
+    if base["raw_id"] == DEFAULT_MODEL and "raw_id" not in overrides:
+        raise AssertionError(
+            f"_record()'s own default raw_id now equals DEFAULT_MODEL ({DEFAULT_MODEL!r}); "
+            "pick a different real registry entry for this generic/ordinary-case fixture "
+            "before the tests that call _record() with no override start silently "
+            "exercising the DEFAULT_MODEL-collision path instead"
+        )
     return DiscoveredRecord(**base)
 
 

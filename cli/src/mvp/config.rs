@@ -8,6 +8,14 @@
 use anyhow::{anyhow, Result};
 use std::env;
 
+/// Last-resort default for `default_model` when neither an env var nor
+/// `~/.stratoclave/config.toml` names one — i.e. a CLI that has never run
+/// `stratoclave setup` against this (or any) deployment. Must resolve to the
+/// same registry entry as the backend's own last-resort
+/// (`well_known.py::_DEFAULT_CLI_MODEL_FALLBACK`); the CLI spells it without
+/// the `us.` inference-profile prefix.
+const DEFAULT_MODEL_FALLBACK: &str = "claude-opus-5";
+
 /// Last-resort default for `default_codex_model` when neither an env var nor
 /// `~/.stratoclave/config.toml` names one — i.e. a CLI that has never run
 /// `stratoclave setup` against this (or any) deployment. Kept in sync with
@@ -73,7 +81,7 @@ impl MvpConfig {
                     .as_ref()
                     .and_then(|c| c.default_model.clone())
             })
-            .unwrap_or_else(|| "claude-opus-4-7".to_string());
+            .unwrap_or_else(|| DEFAULT_MODEL_FALLBACK.to_string());
 
         // 3. Default codex / OpenAI model.
         let default_codex_model = env::var("STRATOCLAVE_DEFAULT_CODEX_MODEL")
@@ -307,6 +315,22 @@ default_model = "claude-sonnet-4-6"
         let cfg = MvpConfig::load().expect("flat schema should load");
         assert_eq!(cfg.api_endpoint, "https://legacy.cloudfront.net");
         assert_eq!(cfg.default_model, "claude-sonnet-4-6");
+        assert_eq!(cfg.default_codex_model, DEFAULT_CODEX_MODEL_FALLBACK);
+    }
+
+    #[test]
+    fn load_uses_the_built_in_fallback_when_no_model_is_configured() {
+        // Endpoint set, but no [defaults].model in the file and no env var --
+        // i.e. a CLI that has never run `stratoclave setup`. default_model
+        // must land on DEFAULT_MODEL_FALLBACK, not an empty string or the
+        // codex fallback.
+        let toml = r#"
+[api]
+endpoint = "https://example.cloudfront.net"
+"#;
+        let (_h, _g) = setup_home(toml);
+        let cfg = MvpConfig::load().expect("load with no configured model");
+        assert_eq!(cfg.default_model, DEFAULT_MODEL_FALLBACK);
         assert_eq!(cfg.default_codex_model, DEFAULT_CODEX_MODEL_FALLBACK);
     }
 

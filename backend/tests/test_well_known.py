@@ -82,6 +82,27 @@ def test_well_known_sets_cache_control(monkeypatch):
     assert cc == "no-store"
 
 
+def test_well_known_default_model_fallback_matches_messages_route_and_is_registered(
+    monkeypatch,
+):
+    """`cli.default_model` (advertised here when DEFAULT_BEDROCK_MODEL is unset)
+    must name the same model `mvp.models.DEFAULT_MODEL` (the Anthropic Messages
+    route's own fallback) resolves to -- otherwise a CLI that trusts this
+    endpoint and a request that trusts neither an override nor this endpoint
+    would end up on two different models -- and that model must be a real,
+    currently-served registry entry."""
+    from mvp.models import DEFAULT_MODEL, registry_entries
+
+    monkeypatch.delenv("DEFAULT_BEDROCK_MODEL", raising=False)
+    client = _make_client(monkeypatch)
+    resp = client.get("/.well-known/stratoclave-config")
+    assert resp.status_code == 200
+    advertised = resp.json()["cli"]["default_model"]
+
+    assert advertised == DEFAULT_MODEL
+    assert any(e.bedrock_model_id == advertised for e in registry_entries())
+
+
 def test_outside_a_local_environment_the_endpoint_is_never_taken_from_request_headers(monkeypatch):
     """Without STRATOCLAVE_API_ENDPOINT, a deployment refuses (503, as for any
     missing setting) rather than hand a CLI a URL named by X-Forwarded-Host."""

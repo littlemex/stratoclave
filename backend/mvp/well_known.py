@@ -20,7 +20,7 @@ Schema (`schema_version = "1"`):
         "region":       "us-east-1"
       },
       "cli": {
-        "default_model": "us.anthropic.claude-opus-4-7",
+        "default_model": "us.anthropic.claude-opus-5",
         "callback_port": 18080,
         "sso": {"scope_probe": true, "scope_probe_required": false, "scope_probe_region": "us-east-1"},
         "codex": {                              // only when STRATOCLAVE_CODEX_ENABLED=true
@@ -56,9 +56,14 @@ router = APIRouter(prefix="/.well-known", tags=["well-known"])
 _DEFAULT_CALLBACK_PORT = 18080
 
 # Default model surfaced to the CLI when DEFAULT_BEDROCK_MODEL is unset.
-# Decoupled from the backend-internal DEFAULT_BEDROCK_MODEL_ID so the CLI
-# can advertise a different "latest Opus" than the route fallback.
-_DEFAULT_CLI_MODEL_FALLBACK = "us.anthropic.claude-opus-4-7"
+# Same env var, and kept at the same literal value, as models.py::DEFAULT_MODEL
+# (the Anthropic Messages route's own fallback), so the CLI never advertises a
+# model that a request without an explicit override would not actually resolve
+# to. Also kept in sync with iac/lib/region-config.ts::DEFAULT_BEDROCK_MODEL_FALLBACK
+# -- the fallback an `iac` deploy injects as DEFAULT_BEDROCK_MODEL when the
+# operator sets none, so a bare `docker-compose` run that never goes through
+# `iac` still advertises the same model a fresh `iac` deploy would.
+_DEFAULT_CLI_MODEL_FALLBACK = "us.anthropic.claude-opus-5"
 
 # Default Codex model surfaced to the CLI when DEFAULT_CODEX_MODEL is unset.
 # Moved off `openai.gpt-5.4` when the OpenAI routes moved to the `bedrock-runtime`

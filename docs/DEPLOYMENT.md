@@ -470,7 +470,7 @@ strict); set `STRATOCLAVE_FAILOVER_REGIONS=disabled` too.
 
 **Geo inference profiles break single-region residency.** A model id prefixed
 `us.` / `eu.` / `apac.` / `jp.` / `au.` / `ca.` / `global.` (e.g. the default
-`us.anthropic.claude-opus-4-7`) is a *geography* cross-region inference profile —
+`us.anthropic.claude-opus-5`) is a *geography* cross-region inference profile —
 AWS routes inference to any region within that geography at its discretion, so
 no single-region guarantee is possible. Under `STRATOCLAVE_RESIDENCY=strict` a
 geo-profile model is **refused at synth**; you must set `DEFAULT_BEDROCK_MODEL` to
@@ -499,7 +499,7 @@ export STRATOCLAVE_CODEX_ENABLED=false             # see below
 # US: keep every Bedrock call inside the three Claude US regions.
 export STRATOCLAVE_INFERENCE_REGIONS=us-east-1,us-east-2,us-west-2
 export BEDROCK_PRIMARY_REGION=us-east-1
-export DEFAULT_BEDROCK_MODEL=us.anthropic.claude-opus-4-7
+export DEFAULT_BEDROCK_MODEL=us.anthropic.claude-opus-5
 ```
 
 `DEFAULT_BEDROCK_MODEL` must be set explicitly under a boundary. At synth it is
