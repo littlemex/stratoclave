@@ -14,7 +14,7 @@ use std::env;
 /// same registry entry as the backend's own last-resort
 /// (`well_known.py::_DEFAULT_CLI_MODEL_FALLBACK`); the CLI spells it without
 /// the `us.` inference-profile prefix.
-const DEFAULT_MODEL_FALLBACK: &str = "claude-opus-5";
+const DEFAULT_MODEL_FALLBACK: &str = "claude-opus-5-6";
 
 /// Last-resort default for `default_codex_model` when neither an env var nor
 /// `~/.stratoclave/config.toml` names one — i.e. a CLI that has never run

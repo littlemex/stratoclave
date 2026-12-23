@@ -36,6 +36,23 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Added
 
+- **`defaults/models.json` catches up with eight models already live via the
+  discovery/promotion/activation ops path.** Claude Opus 5.5 and 5.6, Claude Sonnet
+  5.6, Claude Fable 5.1 and 5.2, and GPT-6 Sol, GPT-6 Astra and GPT-6.1 Terra were
+  each onboarded as an `ACTIVE` row in the promotion-candidates table before this
+  file knew about them, so a fresh deployment built from this repository alone did
+  not serve them — only a deployment an operator had already run discovery/promote/
+  probe/activate against did. Every field (aliases, `pricing_key`, `model_family`,
+  `access`) is copied from that already-active row, not invented; Opus 5.6 and
+  Sonnet 5.6 share their predecessors' `pricing_key` (`opus-5-5`, `sonnet-5-5`)
+  because that is the rate Bedrock bills them at, confirmed against
+  `bedrock:ListFoundationModelAgreementOffers`. Landing an already-active model's
+  entry here is safe on an existing deployment: `mvp.models`'s composed-registry
+  cache settles a bundled entry and an already-activated row that share a name by
+  alias, in the bundled entry's favour, and excludes the other as a variant — never
+  serving the same model twice, never touching `PricingConfig`, and never
+  deactivating anything.
+
 - **`POST /api/mvp/me/api-keys/derive`: a key can mint a narrower CHILD of itself.**
   The one deliberate exception to every other mint path refusing an
   `api_key`-authenticated caller: gated on the new `apikeys:derive-self` scope
@@ -125,6 +142,17 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   requires `DEFAULT_BEDROCK_MODEL` to be set explicitly whenever
   `STRATOCLAVE_INFERENCE_REGIONS` is set, so this literal fallback was never reachable
   on an `iac`-deployed bounded stack.
+
+- The default Bedrock model moves again, from `us.anthropic.claude-opus-5` to
+  `us.anthropic.claude-opus-5-6`, in the same four places as the previous entry
+  (`models.py::DEFAULT_MODEL`, `well_known.py::_DEFAULT_CLI_MODEL_FALLBACK`,
+  `cli/src/mvp/config.rs`, `iac/lib/region-config.ts::DEFAULT_BEDROCK_MODEL_FALLBACK`),
+  which still all derive from the one literal each file names. Same reachability
+  caveat as before, on the same combination: a `jp.`-bounded self-hosted deployment
+  talked to by a CLI that has never run `setup` against it. There is no `jp.`
+  registry entry for Opus 5.6 either, so that combination still needs
+  `stratoclave setup` run once, or `STRATOCLAVE_DEFAULT_MODEL` set to a
+  `jp.`-registered id, before the CLI's bare default will resolve against it.
 
 - `STRATOCLAVE_STS_SCOPE_PROBE_REQUIRED` is on by default outside a local environment,
   and the CDK app writes `true` unless `-c stsScopeProbeRequired=false` is given. After

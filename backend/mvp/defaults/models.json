@@ -70,6 +70,40 @@
     },
     {
       "provider": "anthropic",
+      "bedrock_model_id": "us.anthropic.claude-opus-5-5",
+      "bedrock_region": "us-east-1",
+      "inference_regions": ["us-east-1", "us-east-2", "us-west-2"],
+      "aliases": [
+        "claude-opus-5-5"
+      ],
+      "wire_protocol": "messages",
+      "profile_scope": "us",
+      "model_family": "claude-opus-5-5",
+      "access": "entitlement_required",
+      "jurisdiction_bounded": true,
+      "jurisdiction": "us",
+      "pricing_key": "opus-5-5",
+      "notes": "Already live: onboarded through the discovery/promotion/activation ops path (an ACTIVE row in the promotion-candidates table) rather than this file, so this entry only catches the bundled registry up to what a fresh deployment was already missing. Lists BELOW the \"opus\" tier — $4.40/$22.00 per MTok in-region — so it carries its own key rather than sharing \"opus\"; that key was already in defaults/pricing.json unused. access matches the production row: entitlement_required, not general."
+    },
+    {
+      "provider": "anthropic",
+      "bedrock_model_id": "us.anthropic.claude-opus-5-6",
+      "bedrock_region": "us-east-1",
+      "inference_regions": ["us-east-1", "us-east-2", "us-west-2"],
+      "aliases": [
+        "claude-opus-5-6"
+      ],
+      "wire_protocol": "messages",
+      "profile_scope": "us",
+      "model_family": "claude-opus-5-6",
+      "access": "entitlement_required",
+      "jurisdiction_bounded": true,
+      "jurisdiction": "us",
+      "pricing_key": "opus-5-5",
+      "notes": "Already live the same way as Opus 5.5, above. Shares pricing_key \"opus-5-5\" rather than a key of its own: $4.40/$22.00/$0.22 cache-read/$5.50 cache-write per MTok in-region, confirmed 2026-12-23 against bedrock:ListFoundationModelAgreementOffers for anthropic.claude-opus-5-6 in us-east-1, which is exactly the opus-5-5 row. This is also the new DEFAULT_MODEL (see models.py)."
+    },
+    {
+      "provider": "anthropic",
       "bedrock_model_id": "us.anthropic.claude-fable-5",
       "bedrock_region": "us-east-1",
       "inference_regions": ["us-east-1", "us-east-2", "us-west-2"],
@@ -100,6 +134,40 @@
       "jurisdiction_bounded": false,
       "pricing_key": "fable-global",
       "notes": "C12: the second, global profile scope of Claude Fable 5, a model already served — provider, wire_protocol and bedrock_region are therefore the same as the in-region \"us.anthropic.claude-fable-5\" entry above by definition, not independently chosen. Routes globally across every supported AWS Region rather than being pinned to one geography, and is priced 10% below that in-region row ($10/$50 vs $11/$55 per MTok, measured 2026-08-31). access is entitlement_required, not general: at this base commit every entry was us-only, so residency held only by omission, and a general global entry would be immediately requestable by every tenant with an empty allowlist the moment it lands, with IAM already granting global.anthropic.*. Its own alias (claude-fable-5-global) is distinct from the in-region entry's (claude-fable-5), so the two never collide."
+    },
+    {
+      "provider": "anthropic",
+      "bedrock_model_id": "us.anthropic.claude-fable-5-1",
+      "bedrock_region": "us-east-1",
+      "inference_regions": ["us-east-1", "us-east-2", "us-west-2"],
+      "aliases": [
+        "claude-fable-5-1"
+      ],
+      "wire_protocol": "messages",
+      "profile_scope": "us",
+      "model_family": "claude-fable-5-1",
+      "access": "entitlement_required",
+      "jurisdiction_bounded": true,
+      "jurisdiction": "us",
+      "pricing_key": "fable-5-1",
+      "notes": "Already live the same way as Opus 5.5 above (ops-path onboarded ahead of this file). $11/$55 per MTok in-region, the same as Fable 5 on input/output, but cache read is $0.275 rather than Fable 5's $1.10, so it carries its own pricing_key rather than sharing \"fable\"."
+    },
+    {
+      "provider": "anthropic",
+      "bedrock_model_id": "us.anthropic.claude-fable-5-2",
+      "bedrock_region": "us-east-1",
+      "inference_regions": ["us-east-1", "us-east-2", "us-west-2"],
+      "aliases": [
+        "claude-fable-5-2"
+      ],
+      "wire_protocol": "messages",
+      "profile_scope": "us",
+      "model_family": "claude-fable-5-2",
+      "access": "entitlement_required",
+      "jurisdiction_bounded": true,
+      "jurisdiction": "us",
+      "pricing_key": "fable-5-2",
+      "notes": "Already live the same way as Opus 5.5 above. $8.80/$44.00 per MTok in-region, cache read $0.22, cache write $11.00 — 0.8x the fable-5-1 row on every leg — so it carries its own pricing_key."
     },
     {
       "provider": "anthropic",
@@ -217,6 +285,23 @@
       "jurisdiction": "us",
       "pricing_key": "sonnet-5-5",
       "notes": "Same $2.20/$11.00 per MTok in-region as Sonnet 5 but cache reads at $0.11 against Sonnet 5's $0.22, so it carries its own key. Destinations us-east-1/us-east-2/us-west-2 from ListInferenceProfiles and the rate card from ListFoundationModelAgreementOffers in us-east-1 (both measured 2026-12-08)."
+    },
+    {
+      "provider": "anthropic",
+      "bedrock_model_id": "us.anthropic.claude-sonnet-5-6",
+      "bedrock_region": "us-east-1",
+      "inference_regions": ["us-east-1", "us-east-2", "us-west-2"],
+      "aliases": [
+        "claude-sonnet-5-6"
+      ],
+      "wire_protocol": "messages",
+      "profile_scope": "us",
+      "model_family": "claude-sonnet-5-6",
+      "access": "entitlement_required",
+      "jurisdiction_bounded": true,
+      "jurisdiction": "us",
+      "pricing_key": "sonnet-5-5",
+      "notes": "Already live the same way as Opus 5.5 above. Shares pricing_key \"sonnet-5-5\" rather than a key of its own: $2.20/$11.00/$0.11 cache-read/$2.75 cache-write per MTok in-region, confirmed 2026-12-23 against bedrock:ListFoundationModelAgreementOffers for anthropic.claude-sonnet-5-6 in us-east-1, which is exactly the sonnet-5-5 row."
     },
     {
       "provider": "anthropic",
@@ -425,6 +510,63 @@
       "jurisdiction": "us",
       "pricing_key": "gpt-5.6-terra",
       "notes": "Balanced GPT-5.6 tier on bedrock-runtime OpenAI-compatible endpoint; its own pricing_key for the same reason as sol. Region is PINNED to us-east-2 for the same reason as sol. Invoked through the `bedrock-runtime` OpenAI-compatible endpoint, which is the one AWS recommends; `bedrock_model_id` carries the `us.` inference-profile prefix because that endpoint refuses the bare id with \"Invocation ... with on-demand throughput isn't supported\", and because every Anthropic entry already stores its profile id the same way."
+    },
+    {
+      "provider": "openai",
+      "bedrock_model_id": "us.openai.gpt-6-sol",
+      "bedrock_region": "us-east-1",
+      "inference_regions": ["us-east-1", "us-east-2", "us-west-2"],
+      "aliases": [
+        "gpt-6-sol",
+        "openai.gpt-6-sol",
+        "us.openai.gpt-6-sol"
+      ],
+      "wire_protocol": "responses",
+      "profile_scope": "us",
+      "model_family": "gpt-6-sol",
+      "access": "entitlement_required",
+      "jurisdiction_bounded": true,
+      "jurisdiction": "us",
+      "pricing_key": "gpt-6-sol",
+      "notes": "Already live: onboarded through the discovery/promotion/activation ops path (an ACTIVE row in the promotion-candidates table) rather than this file. A distinct model_family from gpt-6.2-sol above — a later GPT-6.x release, not that one's successor id. access matches the production row: entitlement_required, not general."
+    },
+    {
+      "provider": "openai",
+      "bedrock_model_id": "us.openai.gpt-6-astra",
+      "bedrock_region": "us-east-1",
+      "inference_regions": ["us-east-1", "us-east-2", "us-west-2"],
+      "aliases": [
+        "gpt-6-astra",
+        "openai.gpt-6-astra",
+        "us.openai.gpt-6-astra"
+      ],
+      "wire_protocol": "responses",
+      "profile_scope": "us",
+      "model_family": "gpt-6-astra",
+      "access": "entitlement_required",
+      "jurisdiction_bounded": true,
+      "jurisdiction": "us",
+      "pricing_key": "gpt-6-astra",
+      "notes": "Already live the same way as gpt-6-sol above. A distinct model_family from gpt-6.3-astra above, same reasoning as gpt-6-sol/gpt-6.2-sol. access matches the production row: entitlement_required, not general."
+    },
+    {
+      "provider": "openai",
+      "bedrock_model_id": "us.openai.gpt-6.1-terra",
+      "bedrock_region": "us-east-1",
+      "inference_regions": ["us-east-1", "us-east-2", "us-west-2"],
+      "aliases": [
+        "gpt-6.1-terra",
+        "openai.gpt-6.1-terra",
+        "us.openai.gpt-6.1-terra"
+      ],
+      "wire_protocol": "responses",
+      "profile_scope": "us",
+      "model_family": "gpt-6.1-terra",
+      "access": "entitlement_required",
+      "jurisdiction_bounded": true,
+      "jurisdiction": "us",
+      "pricing_key": "gpt-6.1-terra",
+      "notes": "Already live the same way as gpt-6-sol above. A distinct model_family from gpt-5.6-terra above, same reasoning as gpt-6-sol/gpt-6.2-sol. access matches the production row: entitlement_required, not general."
     },
     {
       "provider": "xai",

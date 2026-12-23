@@ -87,7 +87,7 @@ Saved to /home/you/.stratoclave/config.toml
   api_endpoint      = https://<your-deployment>.cloudfront.net
   cognito.domain    = https://stratoclave.auth.us-east-1.amazoncognito.com
   cognito.region    = us-east-1
-  cli.default_model = us.anthropic.claude-opus-5
+  cli.default_model = us.anthropic.claude-opus-5-6
 
 Next steps:
   stratoclave auth login --email you@example.com
@@ -194,7 +194,7 @@ as a subprocess, and injects:
 |----------------------|-------|
 | `ANTHROPIC_BASE_URL` | Your Stratoclave endpoint. |
 | `ANTHROPIC_API_KEY` | The ephemeral `sk-stratoclave-*` key. The Cognito access token is **not** exported. |
-| `ANTHROPIC_MODEL` | `us.anthropic.claude-opus-5` by default, or whatever `--model` specifies. |
+| `ANTHROPIC_MODEL` | `us.anthropic.claude-opus-5-6` by default, or whatever `--model` specifies. |
 
 The ephemeral key is revoked when the wrapper exits (the 30-min TTL is a
 safety net if revoke fails).

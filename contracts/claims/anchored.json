@@ -1236,8 +1236,8 @@
    "anchor": "boundary:'conditional' is the limit stated in the sentence"
   },
   {
-   "id": "cl-dce12911bae1",
-   "claim": "the default `us.anthropic.claude-opus-5`) is a *geography* cross-region inference profile — AWS routes inference to any region within that geography at its discretion, so no single-region guarantee is possible.",
+   "id": "cl-d0af60828c7e",
+   "claim": "the default `us.anthropic.claude-opus-5-6`) is a *geography* cross-region inference profile — AWS routes inference to any region within that geography at its discretion, so no single-region guarantee is possible.",
    "anchor": "boundary:'within' is the limit stated in the sentence"
   },
   {
