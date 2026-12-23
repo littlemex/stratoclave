@@ -66,7 +66,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "opus",
-      "notes": "Shares pricing_key \"opus\" with Opus 4.5 through 4.8, whose in-region rate is the same $5.50/$27.50 per MTok (measured 2026-08-31 against bedrock:ListFoundationModelAgreementOffers). Opus 4 and 4.1 are NOT in this tier — they list at $15/$75 — and carry \"opus-legacy\"."
+      "thinking_types": ["adaptive", "disabled"],
+      "notes": "Shares pricing_key \"opus\" with Opus 4.5 through 4.8, whose in-region rate is the same $5.50/$27.50 per MTok (measured 2026-08-31 against bedrock:ListFoundationModelAgreementOffers). Opus 4 and 4.1 are NOT in this tier — they list at $15/$75 — and carry \"opus-legacy\". thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive and disabled succeed, enabled 400s with \"'thinking.type.enabled' is not supported for this model\". This is `mvp.models.DEFAULT_MODEL`'s compiled-in fallback (absent a `DEFAULT_BEDROCK_MODEL` override) -- the live `enabled` rejection above is consistent with #387's report that \"the account's own default model\" failed on `enabled`."
     },
     {
       "provider": "anthropic",
@@ -117,7 +118,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "fable",
-      "notes": "Priced above the Opus tier: $11/$55 per MTok in-region, $10/$50 global (measured 2026-08-31). It carries its own pricing_key rather than sharing \"opus\". The Bedrock offering requires the account to opt into provider_data_share and has a higher refusal rate than prior Claude models."
+      "thinking_types": ["adaptive"],
+      "notes": "Priced above the Opus tier: $11/$55 per MTok in-region, $10/$50 global (measured 2026-08-31). It carries its own pricing_key rather than sharing \"opus\". The Bedrock offering requires the account to opt into provider_data_share and has a higher refusal rate than prior Claude models. thinking_types confirmed live against InvokeModel 2026-12-23 (#387): only adaptive succeeds; both disabled and enabled 400 with \"is not supported for this model\"."
     },
     {
       "provider": "anthropic",
@@ -133,7 +135,8 @@
       "access": "entitlement_required",
       "jurisdiction_bounded": false,
       "pricing_key": "fable-global",
-      "notes": "C12: the second, global profile scope of Claude Fable 5, a model already served — provider, wire_protocol and bedrock_region are therefore the same as the in-region \"us.anthropic.claude-fable-5\" entry above by definition, not independently chosen. Routes globally across every supported AWS Region rather than being pinned to one geography, and is priced 10% below that in-region row ($10/$50 vs $11/$55 per MTok, measured 2026-08-31). access is entitlement_required, not general: at this base commit every entry was us-only, so residency held only by omission, and a general global entry would be immediately requestable by every tenant with an empty allowlist the moment it lands, with IAM already granting global.anthropic.*. Its own alias (claude-fable-5-global) is distinct from the in-region entry's (claude-fable-5), so the two never collide."
+      "thinking_types": ["adaptive"],
+      "notes": "C12: the second, global profile scope of Claude Fable 5, a model already served — provider, wire_protocol and bedrock_region are therefore the same as the in-region \"us.anthropic.claude-fable-5\" entry above by definition, not independently chosen. Routes globally across every supported AWS Region rather than being pinned to one geography, and is priced 10% below that in-region row ($10/$50 vs $11/$55 per MTok, measured 2026-08-31). access is entitlement_required, not general: at this base commit every entry was us-only, so residency held only by omission, and a general global entry would be immediately requestable by every tenant with an empty allowlist the moment it lands, with IAM already granting global.anthropic.*. Its own alias (claude-fable-5-global) is distinct from the in-region entry's (claude-fable-5), so the two never collide. thinking_types is the same as the in-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, which this global profile shares with the in-region one (same underlying model, different inference-profile scope), not independently measured for this profile."
     },
     {
       "provider": "anthropic",
@@ -183,7 +186,9 @@
       "access": "general",
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
-      "pricing_key": "opus"
+      "pricing_key": "opus",
+      "thinking_types": ["adaptive", "disabled"],
+      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive and disabled succeed, enabled 400s with \"is not supported for this model\"."
     },
     {
       "provider": "anthropic",
@@ -199,7 +204,9 @@
       "access": "general",
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
-      "pricing_key": "opus"
+      "pricing_key": "opus",
+      "thinking_types": ["adaptive", "disabled", "enabled"],
+      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive, disabled, and enabled (with budget_tokens) all succeed."
     },
     {
       "provider": "anthropic",
@@ -216,7 +223,9 @@
       "access": "general",
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
-      "pricing_key": "opus"
+      "pricing_key": "opus",
+      "thinking_types": ["disabled", "enabled"],
+      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): disabled and enabled (with budget_tokens) succeed; adaptive 400s with \"adaptive thinking is not supported on this model\"."
     },
     {
       "provider": "anthropic",
@@ -234,7 +243,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "opus-legacy",
-      "notes": "Priced at $15/$75 per MTok, three times the Opus 4.5+ rate, so it cannot share \"opus\": a key is charged at its dearest member, and sharing would charge every Opus 5 request at this rate. Measured 2026-08-31 from the Price List's AmazonBedrockFoundationModels offer."
+      "thinking_types": ["disabled", "enabled"],
+      "notes": "Priced at $15/$75 per MTok, three times the Opus 4.5+ rate, so it cannot share \"opus\": a key is charged at its dearest member, and sharing would charge every Opus 5 request at this rate. Measured 2026-08-31 from the Price List's AmazonBedrockFoundationModels offer. thinking_types confirmed live against InvokeModel 2026-12-23 (#387): disabled and enabled (with budget_tokens) succeed; adaptive raises a type-validation error (\"Input tag 'adaptive' found\"), this model predates adaptive thinking."
     },
     {
       "provider": "anthropic",
@@ -250,7 +260,8 @@
       "access": "general",
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
-      "pricing_key": "opus-legacy"
+      "pricing_key": "opus-legacy",
+      "notes": "No thinking_types: live-probed 2026-12-23 (#387) and every thinking.type (adaptive/disabled/enabled) 400s with ResourceNotFoundException -- this model id is retired on Bedrock, not merely unconfirmed, so it is left out of scope rather than populated with a guess."
     },
     {
       "provider": "anthropic",
@@ -267,7 +278,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "sonnet-5",
-      "notes": "Lists BELOW the Sonnet 4.x tier — $2.20/$11.00 per MTok in-region against $3.30/$16.50 — so it carries its own key. It shared \"sonnet\" until the live feed's key-spread check measured the difference (2026-08-31)."
+      "thinking_types": ["adaptive", "disabled"],
+      "notes": "Lists BELOW the Sonnet 4.x tier — $2.20/$11.00 per MTok in-region against $3.30/$16.50 — so it carries its own key. It shared \"sonnet\" until the live feed's key-spread check measured the difference (2026-08-31). thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive and disabled succeed, enabled 400s with \"is not supported for this model\"."
     },
     {
       "provider": "anthropic",
@@ -284,7 +296,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "sonnet-5-5",
-      "notes": "Same $2.20/$11.00 per MTok in-region as Sonnet 5 but cache reads at $0.11 against Sonnet 5's $0.22, so it carries its own key. Destinations us-east-1/us-east-2/us-west-2 from ListInferenceProfiles and the rate card from ListFoundationModelAgreementOffers in us-east-1 (both measured 2026-12-08)."
+      "thinking_types": ["adaptive", "between_tools"],
+      "notes": "Same $2.20/$11.00 per MTok in-region as Sonnet 5 but cache reads at $0.11 against Sonnet 5's $0.22, so it carries its own key. Destinations us-east-1/us-east-2/us-west-2 from ListInferenceProfiles and the rate card from ListFoundationModelAgreementOffers in us-east-1 (both measured 2026-12-08). thinking_types confirmed live against InvokeModel 2026-12-23 (#387): only adaptive succeeds; both disabled and enabled 400 with \"is not supported for this model\". `between_tools` added per the Thinking configuration docs (platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration, fetched 2026-12-23): \"Only Claude Sonnet 5.5 accepts between_tools ... every other model returns a 400 error for it\" -- this value was not in the original live InvokeModel probe above, so it is confirmed from the documented contract rather than re-measured; every other populated entry in this file already omits between_tools, which the same docs confirm is the correct (rejecting) answer for all of them."
     },
     {
       "provider": "anthropic",
@@ -317,7 +330,9 @@
       "access": "general",
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
-      "pricing_key": "sonnet"
+      "pricing_key": "sonnet",
+      "thinking_types": ["adaptive", "disabled", "enabled"],
+      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive, disabled, and enabled (with budget_tokens) all succeed."
     },
     {
       "provider": "anthropic",
@@ -334,7 +349,9 @@
       "access": "general",
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
-      "pricing_key": "sonnet"
+      "pricing_key": "sonnet",
+      "thinking_types": ["disabled", "enabled"],
+      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): disabled and enabled (with budget_tokens) succeed; adaptive 400s with \"adaptive thinking is not supported on this model\". NOT the model #387's own repro used (an earlier guess that it was has been retracted -- #387's repro failed on \"the account's own default model\", and this entry genuinely accepts enabled; the compiled-in default, mvp.models.DEFAULT_MODEL = us.anthropic.claude-opus-5, is the one confirmed live to reject it)."
     },
     {
       "provider": "anthropic",
@@ -351,7 +368,9 @@
       "access": "general",
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
-      "pricing_key": "haiku"
+      "pricing_key": "haiku",
+      "thinking_types": ["disabled", "enabled"],
+      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): disabled and enabled (with budget_tokens) succeed; adaptive 400s with \"adaptive thinking is not supported on this model\"."
     },
     {
       "provider": "anthropic",
@@ -666,7 +685,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "jp",
       "pricing_key": "opus",
-      "notes": "The Japan variant of us.anthropic.claude-opus-4-7: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $5.50/$27.50 per MTok equals the shared pricing_key 'opus' (both measured 2026-11-14)."
+      "thinking_types": ["adaptive", "disabled"],
+      "notes": "The Japan variant of us.anthropic.claude-opus-4-7: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $5.50/$27.50 per MTok equals the shared pricing_key 'opus' (both measured 2026-11-14). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one."
     },
     {
       "provider": "anthropic",
@@ -686,7 +706,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "jp",
       "pricing_key": "sonnet",
-      "notes": "The Japan variant of us.anthropic.claude-sonnet-4-6: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $3.30/$16.50 per MTok equals the shared pricing_key 'sonnet' (both measured 2026-11-14)."
+      "thinking_types": ["adaptive", "disabled", "enabled"],
+      "notes": "The Japan variant of us.anthropic.claude-sonnet-4-6: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $3.30/$16.50 per MTok equals the shared pricing_key 'sonnet' (both measured 2026-11-14). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one."
     },
     {
       "provider": "anthropic",
@@ -706,7 +727,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "jp",
       "pricing_key": "sonnet-5-5",
-      "notes": "The Japan variant of us.anthropic.claude-sonnet-5-5: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from ListInferenceProfiles in ap-northeast-1 and ap-northeast-3, and the Tokyo Regional CRIS price $2.20/$11.00 per MTok (cache read $0.11, cache write $2.75) equals the shared pricing_key 'sonnet-5-5' (both measured 2026-12-08)."
+      "thinking_types": ["adaptive", "between_tools"],
+      "notes": "The Japan variant of us.anthropic.claude-sonnet-5-5: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from ListInferenceProfiles in ap-northeast-1 and ap-northeast-3, and the Tokyo Regional CRIS price $2.20/$11.00 per MTok (cache read $0.11, cache write $2.75) equals the shared pricing_key 'sonnet-5-5' (both measured 2026-12-08). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one."
     },
     {
       "provider": "anthropic",
@@ -727,7 +749,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "jp",
       "pricing_key": "sonnet",
-      "notes": "The Japan variant of us.anthropic.claude-sonnet-4-5-20250929-v1:0: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $3.30/$16.50 per MTok equals the shared pricing_key 'sonnet' (both measured 2026-11-14)."
+      "thinking_types": ["disabled", "enabled"],
+      "notes": "The Japan variant of us.anthropic.claude-sonnet-4-5-20250929-v1:0: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $3.30/$16.50 per MTok equals the shared pricing_key 'sonnet' (both measured 2026-11-14). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one."
     },
     {
       "provider": "anthropic",
@@ -748,7 +771,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "jp",
       "pricing_key": "haiku",
-      "notes": "The Japan variant of us.anthropic.claude-haiku-4-5-20251001-v1:0: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $1.10/$5.50 per MTok equals the shared pricing_key 'haiku' (both measured 2026-11-14)."
+      "thinking_types": ["disabled", "enabled"],
+      "notes": "The Japan variant of us.anthropic.claude-haiku-4-5-20251001-v1:0: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $1.10/$5.50 per MTok equals the shared pricing_key 'haiku' (both measured 2026-11-14). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one."
     }
   ]
 }

@@ -40,6 +40,7 @@ from . import _converse_core
 from ._converse_types import additional_model_request_fields as _additional_model_request_fields
 from ._converse_types import bedrock_client_error_status_and_message
 from ._converse_types import bedrock_error_code
+from ._converse_types import rejected_thinking_type as _rejected_thinking_type
 from . import _money, _openai_transport
 from . import provider_outcome as _provider_outcome
 from .task_tag import asserted as _asserted_task_tag
@@ -775,6 +776,71 @@ def chat_completions(
             # than invoking against a guessed region.
             pass
 
+    # The hold is opened HERE — before the #387 check below, not after it as
+    # originally written — because the reserve above already committed a real
+    # reservation against `tenants_repo`. A check that raises without ever
+    # touching `hold` would leak that reservation until the reaper runs (see
+    # `mvp.anthropic.messages`'s identical comment on its own `hold`).
+    # Constructing a `Hold` has no side effect by itself — only a `claim_*`
+    # call does — so opening it early costs nothing, and both outcomes below
+    # can use the same object: `claim_not_submitted()` if rejected, or reuse
+    # by the non-streaming invoke further down if accepted. The streaming
+    # branch (`_stream_chat`) builds its own independent hold from the same
+    # `tenants_repo`/`reservation`/`model_id` when the request is ACCEPTED, so
+    # this one is simply never claimed in that case.
+    hold = _open_hold(
+        user=user, tenants_repo=tenants_repo, reservation=reservation,
+        model_id=model_id, request_id=ctx.request_id if ctx else None,
+        route="chat_completions", asserted_task_tag=_asserted_task_tag(ctx),
+    )
+
+    # #387: same check as `mvp.anthropic.messages` (see its own comment) — a
+    # `thinking.type` this model's registry entry declares it does not accept
+    # must 400 here, before `StreamingResponse` below ever gets constructed,
+    # not as a mid-stream SSE `error` event.
+    #
+    # Re-resolved from `model_id` (not reused from `entry`) ON PURPOSE: when
+    # the cascade re-resolve just above (`resolve_model(selected_id)`) hits its
+    # own `except ValueError: pass`, `entry` is deliberately left pointing at
+    # the ORIGINALLY-validated model while `model_id` has already moved on to
+    # `selected_id` — the comment on that `except` says invoking the original
+    # entry is "safer than guessing a transport" for the Bedrock CLIENT choice,
+    # but `entry.thinking_types` in that state describes a model Bedrock is
+    # NOT about to be asked to serve. Checking it there would pair the wrong
+    # model's capability tuple with `model_id` in both the accept/reject
+    # decision and the error message. A second, independent `resolve_model`
+    # call — identical in shape to `mvp.anthropic.messages`'s own re-resolve,
+    # and to the same failure mode every other post-cascade re-resolve in this
+    # file treats the same way: skip the check rather than fail a request
+    # Bedrock itself might still accept.
+    _thinking = getattr(body, "thinking", None)
+    if _thinking is not None:
+        try:
+            _capability_entry = resolve_model(model_id)
+        except ValueError:
+            _capability_entry = None
+        if _capability_entry is not None:
+            _bad_type = _rejected_thinking_type(_capability_entry.thinking_types, _thinking)
+            if _bad_type is not None:
+                # Nothing left this process — the provider was never called —
+                # so the reservation is returned, not settled as a zero-cost
+                # call. See the comment on `hold` above.
+                _run_ending(hold.claim_not_submitted())
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "error": {
+                            "message": (
+                                f"{model_id} does not support thinking.type="
+                                f"{_bad_type!r}; this model accepts "
+                                f"{sorted(_capability_entry.thinking_types)}."
+                            ),
+                            "type": "invalid_request_error",
+                            "code": "unsupported_parameter",
+                        }
+                    },
+                )
+
     if body.stream:
         return StreamingResponse(
             _stream_chat(body, model_id, user, tenants_repo, reservation, kwargs,
@@ -791,12 +857,8 @@ def chat_completions(
             },
         )
 
-    # Non-streaming path
-    hold = _open_hold(
-        user=user, tenants_repo=tenants_repo, reservation=reservation,
-        model_id=model_id, request_id=ctx.request_id if ctx else None,
-        route="chat_completions", asserted_task_tag=_asserted_task_tag(ctx),
-    )
+    # Non-streaming path. `hold` was already opened above, before the #387
+    # check, so it is reused here rather than reconstructed.
     # The marker that lets an abandoned call be found in the provider's own
     # invocation log. Bedrock does not tokenise it, so it cannot move the token
     # bound the payload was priced against — see `Hold.request_metadata`.

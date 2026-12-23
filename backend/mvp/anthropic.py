@@ -61,6 +61,7 @@ from ._converse_core import usage_from_bedrock
 from ._converse_types import additional_model_request_fields as _additional_model_request_fields
 from ._converse_types import bedrock_client_error_status_and_message
 from ._converse_types import bedrock_error_code
+from ._converse_types import rejected_thinking_type as _rejected_thinking_type
 from . import _money
 from .task_tag import asserted as _asserted_task_tag
 from . import provider_outcome as _provider_outcome
@@ -81,7 +82,7 @@ from .reservation_bound import (
     survey_and_hash_converse_kwargs,
 )
 from .observability.context import RequestContext, response_headers as _corr_headers
-from .models import registry_entries, resolve_bedrock_model
+from .models import registry_entries, resolve_bedrock_model, resolve_model
 
 # Backward-compatible aliases for tests that import the underscore-prefixed
 # functions from this module. New code should import directly from
@@ -1223,6 +1224,68 @@ def messages(
     # threading `kwargs` through `_stream_messages` too.
     kwargs["modelId"] = model_id
 
+    # The hold is opened HERE — before the #387 check below, not after it as
+    # originally written — because `_reserve_credit_for_model` above already
+    # committed a real reservation against `tenants_repo`. A check that raises
+    # without ever touching `hold` would leak that reservation until the reaper
+    # runs: exactly the defect this file's own comment on
+    # `_survey_and_hash_converse_kwargs` already names once ("AFTER a hold was
+    # reserved, with no refund path"), now reachable again through a second
+    # gap unless the check releases what it rejects. Opening the hold early
+    # costs nothing (constructing a `Hold` has no side effect — only a
+    # `claim_*` call does), and lets BOTH outcomes of the check use the same
+    # object: `claim_not_submitted()` below if rejected (`hold
+    # .provider_call_starting()` is never called on this path, so the
+    # underlying reservation is returned exactly as if the request had been
+    # refused before this point, which it was), or reuse by the non-streaming
+    # invoke further down if accepted. The streaming branch (`_stream_messages`)
+    # builds its own independent hold from the same `tenants_repo`/
+    # `reservation`/`model_id` primitives when the request is ACCEPTED, so
+    # this one is simply never claimed in that case — harmless, since claiming
+    # is what writes anything, not construction.
+    hold = _open_hold(
+        user=user, tenants_repo=tenants_repo, reservation=reservation,
+        model_id=model_id, request_id=ctx.request_id if ctx else None,
+        route="messages", asserted_task_tag=_asserted_task_tag(ctx),
+    )
+
+    # #387: a `thinking.type` Bedrock's own schema for THIS model rejects (e.g.
+    # `"enabled"` on a model that only accepts `"adaptive"`) must 400 here, before
+    # either branch below ever reaches Bedrock — not as a mid-stream SSE `error`
+    # event after `message_start` already went out. Checked against the FINAL,
+    # cascade-resolved `model_id` (immediately above), not the originally
+    # requested one: a cascade can land on a different model with different
+    # thinking support. `resolve_model` falls back to the alias map when the
+    # bedrock id map misses, which cannot happen for an id this registry itself
+    # just selected, but a defensive `ValueError` is still handled the same way
+    # every other post-cascade re-resolve in this file treats one (see
+    # `_build_chat_bedrock_kwargs`'s sibling in `chat_completions.py`): skip the
+    # check rather than fail a request Bedrock itself might still accept.
+    _thinking = getattr(body, "thinking", None)
+    if _thinking is not None:
+        try:
+            _entry = resolve_model(model_id)
+        except ValueError:
+            _entry = None
+        if _entry is not None:
+            _bad_type = _rejected_thinking_type(_entry.thinking_types, _thinking)
+            if _bad_type is not None:
+                # Nothing left this process — the provider was never called —
+                # so the reservation is returned, not settled as a zero-cost
+                # call. See the comment on `hold` above.
+                _run_ending(hold.claim_not_submitted())
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "type": "invalid_request_error",
+                        "message": (
+                            f"{model_id} does not support thinking.type="
+                            f"{_bad_type!r}; this model accepts "
+                            f"{sorted(_entry.thinking_types)}."
+                        ),
+                    },
+                )
+
     if body.stream:
         # SAAR replay headers are known BEFORE the stream (replay id, chosen
         # model, phase, decision) since the reserve already committed the model;
@@ -1253,7 +1316,8 @@ def messages(
     # `kwargs` was built (and surveyed/hashed) BEFORE the reserve above, then
     # re-stamped with the actually-selected model id — reused here rather
     # than rebuilt, so this is provably the SAME payload the bound was priced
-    # against.
+    # against. `hold` was already opened above, before the #387 check, so it
+    # is reused here rather than reconstructed.
     #
     # `requestMetadata` is added after that survey on purpose. It is not model
     # input: Bedrock does not tokenise it, so it cannot move the token bound the
@@ -1263,11 +1327,6 @@ def messages(
     # whose record was retrieved by this marker alone and carried the exact token
     # counts. The pinned hash therefore covers the priced CONTENT, not every byte
     # on the wire.
-    hold = _open_hold(
-        user=user, tenants_repo=tenants_repo, reservation=reservation,
-        model_id=model_id, request_id=ctx.request_id if ctx else None,
-        route="messages", asserted_task_tag=_asserted_task_tag(ctx),
-    )
     _attempt_md = hold.request_metadata()
     if _attempt_md:
         kwargs["requestMetadata"] = _attempt_md
