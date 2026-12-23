@@ -355,9 +355,9 @@ export const GATEWAY_FIRST_EVENT_BUDGET_SECONDS = 120;
  * default, already below the OLD 60s value here, and this change would
  * have widened that pre-existing gap further without it.
  */
-export const ORIGIN_READ_TIMEOUT_SECONDS = 60; // THROWAWAY REVERT -- see commit message, will be restored
+export const ORIGIN_READ_TIMEOUT_SECONDS = GATEWAY_FIRST_EVENT_BUDGET_SECONDS;
 export const ORIGIN_KEEPALIVE_TIMEOUT_SECONDS = 60;
-export const ALB_IDLE_TIMEOUT_SECONDS = 60; // THROWAWAY REVERT -- see commit message, will be restored
+export const ALB_IDLE_TIMEOUT_SECONDS = GATEWAY_FIRST_EVENT_BUDGET_SECONDS + 30;
 
 /**
  * The listener port on the `STRATOCLAVE_ENTRY=both` shared internal ALB that
