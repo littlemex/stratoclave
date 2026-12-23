@@ -31,8 +31,15 @@ export const WAF_REGION = 'us-east-1'; // AWS hard requirement: CLOUDFRONT-scope
 // The fallback DEFAULT_BEDROCK_MODEL when the operator sets none. Named so
 // every message that talks about it interpolates this constant rather than
 // repeating the literal, which would drift silently if this value ever
-// changes.
-export const DEFAULT_BEDROCK_MODEL_FALLBACK = 'us.anthropic.claude-opus-5';
+// changes. Kept in sync BY HAND with the two Python call sites that share
+// this literal, backend/mvp/models.py::DEFAULT_MODEL_FALLBACK and (through
+// that constant) backend/mvp/well_known.py::_DEFAULT_CLI_MODEL_FALLBACK, and
+// with the Rust CLI's own last-resort constants,
+// cli/src/mvp/config.rs::DEFAULT_MODEL_FALLBACK and cli/src/client.rs::DEFAULT_MODEL
+// (TypeScript cannot import either language's constant across the
+// repository's three build toolchains, so there is no single source of truth
+// across all four; within Python the two call sites DO share one).
+export const DEFAULT_BEDROCK_MODEL_FALLBACK = 'us.anthropic.claude-opus-5-6';
 
 // Default cross-region failover targets when STRATOCLAVE_FAILOVER_REGIONS is
 // unset. Mirrors mvp/routing/chains.py::_DEFAULT_FAILOVER_REGIONS — if you

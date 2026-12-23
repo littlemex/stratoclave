@@ -182,6 +182,26 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   consistent with every other unconfirmed model's own behaviour, not a
   regression of a bound that used to exist.
 
+- **Claude Opus 5.6 is now `general` access, and is the default Bedrock model**
+  everywhere a deployment or CLI resolves one without being told otherwise,
+  moving off Claude Opus 5 the same way Opus 5 moved off Opus 4.7, above. The
+  four call sites agree again: the Anthropic Messages route's own fallback
+  (`models.py::DEFAULT_MODEL`, via the new `models.py::DEFAULT_MODEL_FALLBACK`),
+  the `.well-known/stratoclave-config` fallback the CLI advertises
+  (`well_known.py::_DEFAULT_CLI_MODEL_FALLBACK`, now importing that same
+  constant instead of repeating the literal), the CLI's own last-resort
+  defaults (`cli/src/mvp/config.rs::DEFAULT_MODEL_FALLBACK` and
+  `cli/src/client.rs::DEFAULT_MODEL`), and the fallback `iac` injects
+  (`iac/lib/region-config.ts::DEFAULT_BEDROCK_MODEL_FALLBACK`). Opus 5 itself
+  is untouched — still a shipped, `general`-access registry entry, just no
+  longer the fallback. This changes behaviour only for a deployment that never
+  sets `DEFAULT_BEDROCK_MODEL` and for a CLI that has never run
+  `stratoclave setup` against the deployment it is talking to; set
+  `DEFAULT_BEDROCK_MODEL` (backend/iac) or `STRATOCLAVE_DEFAULT_MODEL` (CLI) to
+  keep the previous default. As with the Opus 5 move, there is no `jp.` entry
+  for Opus 5.6 either, so the same `jp.`-bounded-deployment caveat applies
+  unchanged.
+
 ### Fixed
 
 - `/v1/messages`, `/v1/chat/completions` and `/openai/v1/responses` no longer reject
