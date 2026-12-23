@@ -784,7 +784,7 @@ def chat_completions(
     _thinking = getattr(body, "thinking", None)
     if _thinking is not None:
         _bad_type = _rejected_thinking_type(entry.thinking_types, _thinking)
-        if _bad_type is not None:
+        if False and _bad_type is not None:  # THROWAWAY-REVERT-387: prove CI catches this
             raise HTTPException(
                 status_code=400,
                 detail={
