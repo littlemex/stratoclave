@@ -55,7 +55,7 @@ from ._pipeline import (
 from .authz import require_permission
 from .deps import AuthenticatedUser, extract_model_pin, get_request_context
 from .observability.context import RequestContext, response_headers as _corr_headers
-from .models import ModelEntry, max_output_tokens_ceiling, resolve_model
+from .models import ModelEntry, max_output_tokens_rejection, resolve_model
 from .reservation_bound import (
     assess_boundability,
     dollar_pool_bound_should_compute,
@@ -139,7 +139,7 @@ class ChatCompletionsRequest(BaseModel):
     # #395: this bound is a pathological-input guard, not a per-model fact — see
     # `mvp.anthropic.AnthropicMessagesRequest.max_tokens`'s identical comment for
     # why and for the real per-model check this route makes further down against
-    # `mvp.models.max_output_tokens_ceiling`. `max_completion_tokens` (the modern
+    # `mvp.models.max_output_tokens_rejection`. `max_completion_tokens` (the modern
     # OpenAI spelling, preferred by `_requested_max_output`) is not a declared
     # field at all — it arrives through `extra="allow"` with NO Pydantic bound of
     # its own — so that check is the only enforcement either spelling gets.
@@ -171,6 +171,15 @@ def _requested_max_output(body: ChatCompletionsRequest) -> int:
     if isinstance(explicit, int) and explicit > 0:
         return explicit
     return body.max_tokens or _DEFAULT_MAX_OUTPUT_TOKENS
+
+
+def _requested_max_output_param(body: ChatCompletionsRequest) -> str:
+    """Which field name `_requested_max_output`'s value actually came from --
+    for a #395 rejection message to name the parameter the caller sent
+    instead of always saying `max_tokens` when they sent the modern
+    `max_completion_tokens` spelling instead."""
+    explicit = getattr(body, "max_completion_tokens", None)
+    return "max_completion_tokens" if isinstance(explicit, int) and explicit > 0 else "max_tokens"
 
 
 # ---------------------------------------------------------------------------
@@ -575,13 +584,15 @@ def chat_completions(
     # so this is a documented, currently-inert gap for that branch, not a
     # silent one.
     _requested_out = _requested_max_output(body)
-    _named_ceiling = max_output_tokens_ceiling(entry)
+    _named_ceiling, _named_message = max_output_tokens_rejection(
+        entry, _requested_out, model_id, param=_requested_max_output_param(body),
+    )
     if _requested_out > _named_ceiling:
-        raise HTTPException(status_code=400, detail={"error": {"message": (
-            f"max_tokens: {_requested_out} > {_named_ceiling}, which is the "
-            f"maximum number of tokens {model_id} can produce in one response. "
-            "Try again with a lower max_tokens value."
-        ), "type": "invalid_request_error", "code": "max_tokens_exceeds_model_limit"}})
+        raise HTTPException(status_code=400, detail={"error": {
+            "message": _named_message,
+            "type": "invalid_request_error",
+            "code": "max_tokens_exceeds_model_limit",
+        }})
 
     char_count = 0
     for m in body.messages:
@@ -852,18 +863,27 @@ def chat_completions(
     # #395: re-check against the cascade-resolved model — the NAMED model was
     # already checked above, before the reservation, but a cascade can still
     # land on a model with a lower ceiling than the one the caller named.
+    # Known, accepted limitation (see `mvp.anthropic.messages`'s identical
+    # comment): the cascade's own candidate set is not filtered by ceiling, so
+    # this re-check CAN 400 a request that was valid for the named model —
+    # the same shape of tradeoff #387's thinking-type re-check immediately
+    # below already accepts. Narrowing the cascade itself is a change to its
+    # selection policy (P0-11), not to #395's root cause, and is left for a
+    # follow-up.
     if _capability_entry is not None:
-        _final_ceiling = max_output_tokens_ceiling(_capability_entry)
+        _final_ceiling, _final_message = max_output_tokens_rejection(
+            _capability_entry, _requested_out, model_id, param=_requested_max_output_param(body),
+        )
         if _requested_out > _final_ceiling:
             # Nothing left this process — the provider was never called — so
             # the reservation is returned, not settled as a zero-cost call.
             # See the comment on `hold` above.
             _run_ending(hold.claim_not_submitted())
-            raise HTTPException(status_code=400, detail={"error": {"message": (
-                f"max_tokens: {_requested_out} > {_final_ceiling}, which is "
-                f"the maximum number of tokens {model_id} can produce in one "
-                "response. Try again with a lower max_tokens value."
-            ), "type": "invalid_request_error", "code": "max_tokens_exceeds_model_limit"}})
+            raise HTTPException(status_code=400, detail={"error": {
+                "message": _final_message,
+                "type": "invalid_request_error",
+                "code": "max_tokens_exceeds_model_limit",
+            }})
 
     # #387: same check as `mvp.anthropic.messages` (see its own comment) — a
     # `thinking.type` this model's registry entry declares it does not accept

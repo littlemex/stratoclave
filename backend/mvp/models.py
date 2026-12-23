@@ -54,8 +54,8 @@ DEFAULT_MODEL = os.getenv(
 # FALLBACK for any entry whose real ceiling is not yet confirmed (see that
 # field's docstring) — not a per-model fact, just the pre-#395 behaviour,
 # preserved so an unconfirmed entry does not regress. Read only through
-# `max_output_tokens_ceiling()`; nothing should compare against this constant
-# directly.
+# `max_output_tokens_ceiling()` / `max_output_tokens_rejection()`; nothing
+# should compare against this constant directly.
 UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING = 65536
 
 
@@ -279,15 +279,21 @@ class ModelEntry:
     # For a Converse (`wire_protocol="messages"`) model, Bedrock's own
     # `ValidationException` states the exact ceiling in its message ("The
     # maximum tokens you requested exceeds the model limit of N") — confirmed
-    # live (`converse`, us-east-1/ap-northeast-1, 2026-12-23) by requesting an
-    # absurdly high `maxTokens` against every family in this file and reading
-    # the number back out of the rejection, then confirming the boundary both
-    # ways (`N` accepted, `N+1` rejected) for a sample of them. Five Claude 3.x
-    # / Opus-4 families could not be probed this way at all — Bedrock now
-    # answers `ResourceNotFoundException` ("this model version has reached the
-    # end of its life") for every one of them — so their ceiling stays
-    # unconfirmed rather than guessed from a generation that is no longer
-    # servable.
+    # live (`converse`, us-east-1, 2026-12-23) by requesting an absurdly high
+    # `maxTokens` against every US-scoped family in this file and reading the
+    # number back out of the rejection, then confirming the boundary both ways
+    # (`N` accepted, `N+1` rejected) for a sample of them. The `ap-northeast-1`
+    # (`jp.*`) and `global.*` siblings of an already-probed US entry were NOT
+    # independently probed in their own region/scope — their value is
+    # inherited from the sibling that was (see each such entry's own `notes`
+    # field for which one), on the assumption that one Anthropic model has one
+    # real ceiling regardless of which Bedrock endpoint serves it; this is
+    # recorded honestly rather than claimed as independently confirmed. Six
+    # Claude 3.x / Opus-4 families could not be probed this way at all —
+    # Bedrock now answers `ResourceNotFoundException` ("this model version has
+    # reached the end of its life") for every one of them — so their ceiling
+    # stays unconfirmed rather than guessed from a generation that is no
+    # longer servable.
     #
     # For an OpenAI-compatible-Responses (`wire_protocol="responses"`) model, the
     # same probe found NO enforced ceiling: the endpoint accepted
@@ -571,6 +577,51 @@ def max_output_tokens_ceiling(entry: ModelEntry) -> int:
         if entry.max_output_tokens is not None
         else UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING
     )
+
+
+def max_output_tokens_rejection(
+    entry: Optional[ModelEntry], requested: int, model_id: str, *, param: str = "max_tokens",
+) -> tuple[int, str]:
+    """The `(ceiling, message)` pair every route's #395 check raises with,
+    computed once so the three routes' rejections stay in the same words.
+    `param` is the field name to echo in the message -- every route spells
+    this request field `max_tokens` except `/openai/v1/responses`, which
+    spells it `max_output_tokens`.
+
+    `entry=None` covers BOTH "this model is not in the registry at all" (a
+    defensive case the route layer's own comments explain cannot happen for
+    an id the registry itself just resolved or selected) and is treated the
+    same as a registered-but-`max_output_tokens=None` entry: fail CLOSED to
+    `UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING`, the same number every model was
+    already being held to before #395, rather than silently falling through
+    to the much larger Pydantic pathological-input guard (1,000,000) that
+    bound's comment explicitly says is not a per-model cap.
+
+    The message itself only claims a number IS the model's real ceiling when
+    `entry.max_output_tokens` is actually confirmed. For an unconfirmed
+    model, claiming the fallback number "is the maximum this model can
+    produce" would be false -- the live probe this fix's PR records found
+    Bedrock's `responses` transport enforces no ceiling at all up to
+    50,000,000 for the entries that fall into this branch, so the honest
+    message says the gateway's own enforced limit, not a fact about the
+    model.
+    """
+    confirmed = entry.max_output_tokens if entry is not None else None
+    ceiling = confirmed if confirmed is not None else UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING
+    if confirmed is not None:
+        message = (
+            f"{param}: {requested} > {ceiling}, which is the maximum "
+            f"number of tokens {model_id} can produce in one response. Try "
+            f"again with a lower {param} value."
+        )
+    else:
+        message = (
+            f"{param}: {requested} > {ceiling}. {model_id}'s own real "
+            "output limit has not been confirmed against Bedrock yet, so "
+            f"this gateway enforces {ceiling} until it is. Try again with a "
+            f"lower {param} value."
+        )
+    return ceiling, message
 
 
 def _parse_thinking_types(path: str, where: str, raw: dict) -> Optional[tuple[str, ...]]:

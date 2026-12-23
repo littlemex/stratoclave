@@ -179,12 +179,12 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   Pydantic field bound moves from 65536 to 1,000,000 (a pathological-input guard,
   comfortably above the highest confirmed ceiling, 262144 — not a per-model fact), and
   the real check runs after the model is resolved, against `mvp.models
-  .max_output_tokens_ceiling`, before any reservation (`/v1/messages`,
+  .max_output_tokens_rejection`, before any reservation (`/v1/messages`,
   `/v1/chat/completions`, `/openai/v1/responses`) and again after a cascade's final
   model selection (`/v1/messages`, `/v1/chat/completions`), returning `400
-  invalid_request_error` before any streaming starts. Twenty-four entries (every
+  invalid_request_error` before any streaming starts. Twenty-five entries (every
   live Anthropic, Amazon and self-hosted-foundation-model family) gained a confirmed
-  ceiling; five Claude 3.x/Opus-4 families now answer Bedrock's own
+  ceiling; six Claude 3.x/Opus-4 families now answer Bedrock's own
   `ResourceNotFoundException` ("reached the end of its life") and stay unconfirmed
   rather than guessed, and every `responses`-protocol model stays unconfirmed too —
   the OpenAI-compatible endpoint enforced no ceiling up to 50,000,000 for any of them

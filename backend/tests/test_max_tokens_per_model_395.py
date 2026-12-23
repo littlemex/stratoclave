@@ -11,10 +11,10 @@ Converse (`wire_protocol="messages"`) model family in the registry and
 reading the real ceiling back out of Bedrock's own `ValidationException`
 ("The maximum tokens you requested exceeds the model limit of N"), then
 confirming the boundary both ways (`N` accepted, `N+1` rejected) for a
-sample including `claude-sonnet-5` and `claude-opus-5-6`. Five Claude 3.x /
+sample including `claude-sonnet-5` and `claude-opus-5-6`. Six Claude 3.x /
 Opus-4 families could not be probed this way -- Bedrock answers
 `ResourceNotFoundException` ("this model version has reached the end of its
-life") for all five -- so they stay unconfirmed. The OpenAI-compatible
+life") for all six -- so they stay unconfirmed. The OpenAI-compatible
 Responses surface (`wire_protocol="responses"`) enforces no ceiling at all up
 to 50,000,000 for any model tried, so every `responses` entry stays
 unconfirmed too; see `mvp.models.ModelEntry.max_output_tokens`'s own
@@ -23,11 +23,16 @@ docstring for the full probe writeup.
 The fix is the same shape as #387's `thinking_types`:
 
 1. `ModelEntry.max_output_tokens` (`mvp/models.py`) -- a per-model fact from
-   the registry/catalog, `None` meaning "not yet confirmed" -- and
-   `max_output_tokens_ceiling()`, the pure function every route calls with it,
-   falling back to `UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING` (the same flat
-   65536 every model was validated against before this field existed) when
-   unconfirmed.
+   the registry/catalog, `None` meaning "not yet confirmed" -- plus two pure
+   functions: `max_output_tokens_ceiling()` (the number alone, used by this
+   file's own pure tests and anything that only needs the number) and
+   `max_output_tokens_rejection()` (the `(ceiling, message)` pair every route
+   actually raises with, so the three routes' rejections stay in the same
+   words and an unconfirmed model's message does not falsely claim a probed
+   fact about it). Both fall back to `UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING`
+   (the same flat 65536 every model was validated against before this field
+   existed) when unconfirmed -- including when the model cannot be resolved
+   at all, so this check never fails OPEN to the much larger Pydantic guard.
 2. Each Pydantic request field's `le=` bound moved from 65536 (a de facto
    per-model cap applied before any model was even resolved) to 1,000,000 (a
    pathological-input guard only, comfortably above the highest confirmed
@@ -35,7 +40,10 @@ The fix is the same shape as #387's `thinking_types`:
 3. `/v1/messages` and `/v1/chat/completions` check `max_tokens` against the
    NAMED model before reserving credit, and again against the
    cascade-resolved FINAL model next to their existing #387 thinking-type
-   check (same reasoning, same release-on-reject mechanism).
+   check (same reasoning, same release-on-reject mechanism). That second
+   check is a known, accepted limitation, not a full fix for the cascade
+   case: narrowing the cascade's own candidate set to ceiling-eligible models
+   is a change to cascade selection policy (P0-11), left for a follow-up.
    `/openai/v1/responses` checks only against the NAMED model (see its own
    comment for why the post-cascade case is a documented, currently-inert
    gap there).
@@ -198,7 +206,7 @@ class TestMaxOutputTokensRegistryField:
         assert entries[OPUS_4_1].max_output_tokens == 32000
 
     def test_eol_claude_models_are_left_unconfirmed_not_guessed(self):
-        """Five Claude 3.x / Opus-4 families answer `ResourceNotFoundException`
+        """Six Claude 3.x / Opus-4 families answer `ResourceNotFoundException`
         ("reached the end of its life") on Bedrock -- there is no live
         ceiling to read for them, so the registry must not guess one."""
         entries = {e.bedrock_model_id: e for e in load_registry()}
@@ -252,18 +260,24 @@ class TestFieldBoundsAreNoLongerThePerModelCap:
         CONFIRMED model actually accepts -- that is the per-model check's
         job. Pins that invariant against the live registry rather than a
         hard-coded number, so a future model with a higher real ceiling
-        trips this test instead of silently 422ing at the proxy layer."""
-        from mvp.anthropic import AnthropicMessagesRequest as _Req
+        trips this test instead of silently 422ing at the proxy layer.
 
-        field = _Req.model_fields["max_tokens"]
-        guard = next(
-            (m.le for m in field.metadata if hasattr(m, "le")), None,
-        )
+        Checks BOTH `/v1/messages`'s field and `/v1/chat/completions`'s --
+        the highest confirmed ceilings on record (262144: `qwen3-next-80b`,
+        `nemotron-super-3-120b`, `ergo-1.0`) belong to non-Anthropic entries
+        that the Claude-only Messages route can never resolve to in the
+        first place, so checking only that route's field would miss them."""
+        from mvp.anthropic import AnthropicMessagesRequest as _MessagesReq
+        from mvp.chat_completions import ChatCompletionsRequest as _ChatReq
+
         confirmed = [
             e.max_output_tokens for e in load_registry() if e.max_output_tokens is not None
         ]
         assert confirmed, "expected at least one confirmed entry in the shipped registry"
-        assert guard is not None and guard > max(confirmed)
+        for req_cls in (_MessagesReq, _ChatReq):
+            field = req_cls.model_fields["max_tokens"]
+            guard = next((m.le for m in field.metadata if hasattr(m, "le")), None)
+            assert guard is not None and guard > max(confirmed), req_cls.__name__
 
 
 # ---------------------------------------------------------------------------
@@ -307,9 +321,28 @@ def _mock_converse_stream(**kwargs):
 
 
 @pytest.fixture
-def api_client(dynamodb_mock, seed_active_tenant, monkeypatch):
+def seed_tenant_with_room_for_a_full_output_window(dynamodb_mock) -> dict:
+    """The same identity `seed_active_tenant` seeds (same `user_id`, same
+    `tenant_id="default-org"`), but with a budget big enough to reserve
+    #395's own repro value -- `max_tokens=128000` -- without tripping
+    `credit_exhausted`. `seed_active_tenant`'s fixed 10,000-token budget is
+    smaller than that single request's own reservation."""
+    from dynamo.user_tenants import UserTenantsRepository
+
+    user_id = "user-11111111-1111-1111-1111-111111111111"
+    tenant_id = "default-org"
+    UserTenantsRepository().ensure(
+        user_id=user_id, tenant_id=tenant_id, role="user", total_credit=10_000_000,
+    )
+    return {"user_id": user_id, "tenant_id": tenant_id, "total_credit": 10_000_000}
+
+
+@pytest.fixture
+def api_client(dynamodb_mock, seed_tenant_with_room_for_a_full_output_window, monkeypatch):
     """All three routers, mocked auth, mocked Bedrock -- same shape as
-    `test_thinking_capability_387.py`'s fixture of the same name."""
+    `test_thinking_capability_387.py`'s fixture of the same name, but with a
+    larger seeded budget (see the fixture above) since this file's own
+    requests ask for far more output than #387's ever did."""
     monkeypatch.setitem(_PERMS_CACHE, "user", (
         ["messages:send", "responses:send", "usage:read-self"], time.time() + 3600,
     ))
@@ -414,13 +447,16 @@ class TestMessagesRouteEnforcesThePerModelCeiling:
         mock_bedrock.return_value.converse_stream.assert_not_called()
         mock_routing.return_value.converse_stream.assert_not_called()
 
-    def test_rejection_releases_the_reservation_instead_of_leaking_it(self, api_client):
-        """Same proof as #387's identical test: the early #395 check runs
-        BEFORE any reservation, so this proves the EARLY check path leaks
-        nothing (there is no hold to release) by asserting `_release_pool`
-        is never called for a request rejected before reserving credit."""
+    def test_early_rejection_never_reserves_so_nothing_is_released(self, api_client):
+        """The NAMED-model check runs BEFORE any reservation, so a request it
+        rejects never opens a hold -- there is nothing to release. Proven by
+        asserting BOTH that no reservation function ran and that
+        `_release_pool` was never called, so a regression that accidentally
+        reserves first (making the lack-of-release call coincidental rather
+        than structural) would trip this."""
         client, mock_bedrock, _, _ = api_client
-        with patch("mvp.anthropic._release_pool") as mock_release:
+        with patch("mvp.anthropic._reserve_credit_for_model") as mock_reserve, \
+                patch("mvp.anthropic._release_pool") as mock_release:
             resp = client.post("/v1/messages", json={
                 "model": SONNET_5,
                 "messages": [{"role": "user", "content": "hi"}],
@@ -429,7 +465,37 @@ class TestMessagesRouteEnforcesThePerModelCeiling:
 
         assert resp.status_code == 400
         mock_bedrock.return_value.converse.assert_not_called()
+        mock_reserve.assert_not_called()
         mock_release.assert_not_called()
+
+    def test_cascade_to_a_lower_ceiling_model_releases_the_reservation_and_400s(
+        self, api_client, monkeypatch,
+    ):
+        """The NAMED-model check passes `claude-sonnet-5`'s own 128000
+        ceiling, so a reservation opens; forcing the cascade (P0-11) to land
+        on Opus 4.1 (32000) afterwards must still 400, and -- unlike the
+        early-rejection case above -- must go through the real release path
+        since a hold now exists. This is the gap Opus 5.6's review of this
+        PR found: both `test_rejection_releases_...` tests above only
+        exercised the early, pre-reservation path and would still pass with
+        the post-cascade check (or its `claim_not_submitted()` call) deleted
+        entirely."""
+        client, mock_bedrock, _, _ = api_client
+        monkeypatch.setattr(
+            "mvp.anthropic._selected_bedrock_model", lambda *a, **kw: OPUS_4_1,
+        )
+        with patch("mvp.anthropic._release_pool") as mock_release:
+            resp = client.post("/v1/messages", json={
+                "model": SONNET_5,
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 128000,
+            })
+
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert "32000" in detail["message"]
+        mock_bedrock.return_value.converse.assert_not_called()
+        mock_release.assert_called_once()
 
 
 class TestChatCompletionsRouteEnforcesThePerModelCeiling:
@@ -445,6 +511,8 @@ class TestChatCompletionsRouteEnforcesThePerModelCeiling:
 
         assert resp.status_code == 200
         mock_chat_bedrock.return_value.converse.assert_called_once()
+        kwargs = mock_chat_bedrock.return_value.converse.call_args.kwargs
+        assert kwargs["inferenceConfig"]["maxTokens"] == 128000
 
     def test_one_token_over_the_models_own_ceiling_is_a_clean_400(self, api_client):
         client, _, mock_chat_bedrock, _ = api_client
@@ -464,7 +532,8 @@ class TestChatCompletionsRouteEnforcesThePerModelCeiling:
         """`max_completion_tokens` is not a declared field at all (it arrives
         through `extra=\"allow\"`), so the flat Pydantic bound never covered
         it even before this fix -- the per-model check is its ONLY
-        enforcement, and must not skip it."""
+        enforcement, and must not skip it. The rejection message also must
+        name the parameter the caller actually sent, not always `max_tokens`."""
         client, _, mock_chat_bedrock, _ = api_client
         resp = client.post("/v1/chat/completions", json={
             "model": SONNET_5,
@@ -475,11 +544,44 @@ class TestChatCompletionsRouteEnforcesThePerModelCeiling:
         assert resp.status_code == 400
         detail = resp.json()["detail"]
         assert "128000" in detail["error"]["message"]
+        assert "max_completion_tokens" in detail["error"]["message"]
         mock_chat_bedrock.return_value.converse.assert_not_called()
 
-    def test_rejection_releases_the_reservation_instead_of_leaking_it(self, api_client):
+    def test_the_modern_spelling_also_succeeds_at_exactly_the_ceiling(self, api_client):
         client, _, mock_chat_bedrock, _ = api_client
-        with patch("mvp.chat_completions._release_pool") as mock_release:
+        resp = client.post("/v1/chat/completions", json={
+            "model": SONNET_5,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_completion_tokens": 128000,
+        })
+
+        assert resp.status_code == 200
+        mock_chat_bedrock.return_value.converse.assert_called_once()
+        kwargs = mock_chat_bedrock.return_value.converse.call_args.kwargs
+        assert kwargs["inferenceConfig"]["maxTokens"] == 128000
+
+    def test_streaming_over_ceiling_is_a_plain_400_not_a_mid_stream_error(self, api_client):
+        """Same proof shape as the Messages route's own test and as #387:
+        no `text/event-stream` body, no partial chunk, because the check
+        runs before `StreamingResponse` is ever constructed."""
+        client, _, mock_chat_bedrock, mock_routing = api_client
+        resp = client.post("/v1/chat/completions", json={
+            "model": SONNET_5,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 128001,
+            "stream": True,
+        })
+
+        assert resp.status_code == 400
+        assert resp.headers["content-type"].startswith("application/json")
+        assert "data:" not in resp.text
+        mock_chat_bedrock.return_value.converse_stream.assert_not_called()
+        mock_routing.return_value.converse_stream.assert_not_called()
+
+    def test_early_rejection_never_reserves_so_nothing_is_released(self, api_client):
+        client, _, mock_chat_bedrock, _ = api_client
+        with patch("mvp.chat_completions.reserve_credit_for_model") as mock_reserve, \
+                patch("mvp.chat_completions._release_pool") as mock_release:
             resp = client.post("/v1/chat/completions", json={
                 "model": SONNET_5,
                 "messages": [{"role": "user", "content": "hi"}],
@@ -488,7 +590,33 @@ class TestChatCompletionsRouteEnforcesThePerModelCeiling:
 
         assert resp.status_code == 400
         mock_chat_bedrock.return_value.converse.assert_not_called()
+        mock_reserve.assert_not_called()
         mock_release.assert_not_called()
+
+    def test_cascade_to_a_lower_ceiling_model_releases_the_reservation_and_400s(
+        self, api_client, monkeypatch,
+    ):
+        """Same proof as the Messages route's identical test: the NAMED-model
+        check passes, a reservation opens, and only the POST-cascade check
+        (next to #387's own thinking-type re-check) catches the final,
+        cascade-selected model's lower ceiling -- and must release the hold
+        it caught it after."""
+        client, _, mock_chat_bedrock, _ = api_client
+        monkeypatch.setattr(
+            "mvp.chat_completions._selected_bedrock_model", lambda *a, **kw: OPUS_4_1,
+        )
+        with patch("mvp.chat_completions._release_pool") as mock_release:
+            resp = client.post("/v1/chat/completions", json={
+                "model": SONNET_5,
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 128000,
+            })
+
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert "32000" in detail["error"]["message"]
+        mock_chat_bedrock.return_value.converse.assert_not_called()
+        mock_release.assert_called_once()
 
 
 class TestResponsesRouteEnforcesThePerModelCeilingWhenOneIsConfirmed:
@@ -526,8 +654,12 @@ class TestResponsesRouteEnforcesThePerModelCeilingWhenOneIsConfirmed:
         """The rejection above happens at the very top of the route, right
         after the model is resolved — before `reserve_credit_for_model` and
         before the OpenAI-compatible transport client is ever constructed.
-        Proven directly rather than inferred: patching `_openai_client` to
-        raise would fail THIS test if the route reached it."""
+        Proven directly rather than inferred on BOTH counts: patching
+        `_openai_client` to raise would fail this test if the route reached
+        it, and asserting `reserve_credit_for_model` was never called would
+        fail this test if a hold were opened first (Opus 5.6's review of
+        this PR noted the original version of this test only proved the
+        transport half)."""
         client, _, _, _ = api_client
         import mvp.openai_responses as orr
 
@@ -545,10 +677,12 @@ class TestResponsesRouteEnforcesThePerModelCeilingWhenOneIsConfirmed:
 
         monkeypatch.setattr(orr, "_openai_client", _boom)
 
-        resp = client.post("/openai/v1/responses", json={
-            "model": "us.openai.gpt-6-sol",
-            "input": "hi",
-            "max_output_tokens": 50001,
-        })
+        with patch("mvp.openai_responses.reserve_credit_for_model") as mock_reserve:
+            resp = client.post("/openai/v1/responses", json={
+                "model": "us.openai.gpt-6-sol",
+                "input": "hi",
+                "max_output_tokens": 50001,
+            })
 
+        mock_reserve.assert_not_called()
         assert resp.status_code == 400

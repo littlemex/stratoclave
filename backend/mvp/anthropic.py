@@ -83,7 +83,7 @@ from .reservation_bound import (
 )
 from .observability.context import RequestContext, response_headers as _corr_headers
 from .models import (
-    max_output_tokens_ceiling,
+    max_output_tokens_rejection,
     registry_entries,
     resolve_bedrock_model,
     resolve_model,
@@ -382,7 +382,7 @@ class AnthropicMessagesRequest(BaseModel):
     # ceiling on record (262144, qwen3-next-80b — see `mvp.models.ModelEntry
     # .max_output_tokens`) so it never functions as the real limit for any model.
     # THE real limit is model-specific and enforced in `messages()` below, against
-    # `mvp.models.max_output_tokens_ceiling`, after the model is resolved — that
+    # `mvp.models.max_output_tokens_rejection`, after the model is resolved — that
     # is the fix for #395 (every model previously shared this one flat 65536,
     # which rejected Claude Code 2.1.348's own `max_tokens=128000` default for
     # `claude-sonnet-5`, a model whose real Bedrock ceiling is 128000).
@@ -983,25 +983,27 @@ def messages(
     # model with a different ceiling; that case is re-checked against the
     # FINAL model further down, next to the #387 thinking-type check, for the
     # same reason that check is deferred (see its own comment).
+    #
+    # `resolve_model(model_id)` failing here is defensive only — `model_id`
+    # already passed `resolve_bedrock_model`'s own registry check above — but
+    # unlike every POST-cascade re-resolve in this file (which skips its check
+    # on this same `ValueError`, reasoning that a cascade-selected id cannot
+    # really miss), this is the FIRST check a request sees, so it fails
+    # CLOSED: `max_output_tokens_rejection(None, ...)` applies the same flat
+    # ceiling every model was held to before #395, rather than silently
+    # falling through to the much larger pathological-input guard.
     try:
         _named_entry = resolve_model(model_id)
     except ValueError:
         _named_entry = None
-    if _named_entry is not None:
-        _named_ceiling = max_output_tokens_ceiling(_named_entry)
-        if body.max_tokens > _named_ceiling:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "type": "invalid_request_error",
-                    "message": (
-                        f"max_tokens: {body.max_tokens} > {_named_ceiling}, "
-                        f"which is the maximum number of tokens {model_id} can "
-                        "produce in one response. Try again with a lower "
-                        "max_tokens value."
-                    ),
-                },
-            )
+    _named_ceiling, _named_message = max_output_tokens_rejection(
+        _named_entry, body.max_tokens, model_id,
+    )
+    if body.max_tokens > _named_ceiling:
+        raise HTTPException(
+            status_code=400,
+            detail={"type": "invalid_request_error", "message": _named_message},
+        )
 
     # Hard-ceiling reservation bound (docs/design/hard-ceiling.md section 3a):
     # build the CANONICAL Bedrock payload NOW, before anything else — routing
@@ -1309,9 +1311,18 @@ def messages(
     # NAMED model was already checked above, before the reservation, but a
     # cascade can still land on a model with a lower ceiling than the one the
     # caller named (e.g. a cascade from a 128000-ceiling model to a
-    # 32000-ceiling one).
+    # 32000-ceiling one). Known, accepted limitation, same shape as #387's own
+    # thinking-type re-check immediately below: a cascade CAN turn a request
+    # that was valid for the named model into a 400 against the final one.
+    # Narrowing the cascade's own candidate set to models that can serve the
+    # requested `max_tokens` would close this, but that is a change to the
+    # cascade's selection policy (P0-11), not to this issue's root cause (a
+    # single hardcoded flat ceiling evaluated before any model was known);
+    # left for a follow-up.
     if _entry is not None:
-        _final_ceiling = max_output_tokens_ceiling(_entry)
+        _final_ceiling, _final_message = max_output_tokens_rejection(
+            _entry, body.max_tokens, model_id,
+        )
         if body.max_tokens > _final_ceiling:
             # Nothing left this process — the provider was never called — so
             # the reservation is returned, not settled as a zero-cost call.
@@ -1319,15 +1330,7 @@ def messages(
             _run_ending(hold.claim_not_submitted())
             raise HTTPException(
                 status_code=400,
-                detail={
-                    "type": "invalid_request_error",
-                    "message": (
-                        f"max_tokens: {body.max_tokens} > {_final_ceiling}, "
-                        f"which is the maximum number of tokens {model_id} can "
-                        "produce in one response. Try again with a lower "
-                        "max_tokens value."
-                    ),
-                },
+                detail={"type": "invalid_request_error", "message": _final_message},
             )
 
     # #387: a `thinking.type` Bedrock's own schema for THIS model rejects (e.g.
