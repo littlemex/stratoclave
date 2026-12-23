@@ -195,11 +195,7 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   by Bedrock id, gets the `general` entry. An existing entitlement grant for
   `claude-opus-5-6`/`us` (if any tenant held one) still works, but granting a
   NEW one now fails (`admin_entitlements.validate_grant_target` refuses a
-  grant whose resolved entry is already `general` as meaningless). Opus 5.6
-  also drops `thinking.type="disabled"` support relative to Opus 5 (only
-  `adaptive` is accepted, confirmed live against Bedrock) -- a caller that
-  was relying on the OLD default and explicitly sending `disabled` now gets a
-  clean `400` (#387's pre-Bedrock check) instead of a successful response.
+  grant whose resolved entry is already `general` as meaningless).
 
 - **Claude Opus 5.6 is also the default Bedrock model** everywhere a
   deployment or CLI resolves one with no explicit override, moving off Claude
@@ -218,9 +214,15 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   for a CLI that has never run `stratoclave setup` against the deployment it
   is talking to; set `DEFAULT_BEDROCK_MODEL` (backend/iac) or
   `STRATOCLAVE_DEFAULT_MODEL` (CLI) to keep the previous default model (the
-  access change above applies regardless). As with the Opus 5 move, there is
-  no `jp.` entry for Opus 5.6 either, so the same `jp.`-bounded-deployment
-  caveat applies unchanged.
+  access change above applies regardless). Opus 5.6 also drops
+  `thinking.type="disabled"` support relative to Opus 5 (only `adaptive` is
+  accepted, confirmed live against Bedrock), so a caller that was relying on
+  the OLD default and explicitly sending `disabled` now gets a clean `400`
+  (#387's pre-Bedrock check) instead of a successful response; pin
+  `DEFAULT_BEDROCK_MODEL`/`STRATOCLAVE_DEFAULT_MODEL` back to Opus 5, or stop
+  sending `disabled`, to avoid it. As with the Opus 5 move, there is no `jp.`
+  entry for Opus 5.6 either, so the same `jp.`-bounded-deployment caveat
+  applies unchanged.
 
 ### Fixed
 

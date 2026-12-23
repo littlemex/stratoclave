@@ -369,27 +369,31 @@ class TestNoDiscoveredRecordPassesUntouched:
         bundled registry, not a copy of the claim.
 
         At `ce32ca8` this was exactly one entry (`claude-fable-5`/global).
-        The catalog-completion change that onboarded the 8 production models
+        The catalog-completion change that onboarded 8 production models
         activated through the ops path (Opus 5.5, Opus 5.6, Fable 5.1, Fable
         5.2, Sonnet 5.6, GPT-6 Sol, GPT-6 Astra, GPT-6.1 Terra -- all shipped
-        as `entitlement_required` because that is what their live DynamoDB
-        `ACTIVE#` rows carry) brought the real count to 9. Moving Opus 5.6 to
-        `general` access (the default-model change that made it the shipped
-        fallback) drops the count back to 8: the bundled `general` entry now
-        wins every alias/id lookup over the still-`entitlement_required`
-        `ACTIVE#` row for the same model (`mvp.inference_boundary.compose`'s
-        VARIANT rule), so Opus 5.6 is no longer counted here even though its
-        DynamoDB row is untouched. The scoping rule this class protects does
-        not depend on there being exactly one grantable entry: it depends on
-        there being at least one with no discovered record, which remains
-        true, so this now pins the full measured set rather than a single
-        entry."""
+        as `entitlement_required` here because that is what their live
+        DynamoDB `ACTIVE#` row carries, with no activation store reachable
+        in this test environment to override it) brought the BUNDLED count
+        to 9. Moving Opus 5.6's own bundled entry to `general` access (the
+        default-model change that made it the shipped fallback) drops this
+        count back to 8 directly, by removing one `entitlement_required`
+        entry from `defaults/models.json` -- this test never loads an
+        activated row, so it does not exercise the VARIANT-shadowing rule a
+        real deployment relies on for the SAME effect against Opus 5.6's
+        still-`entitlement_required` production `ACTIVE#` row (see
+        `test_inference_boundary.py`'s
+        `test_a_general_bundled_entry_shadows_an_entitlement_required_activated_row`
+        for that). The scoping rule this class protects does not depend on
+        there being exactly one grantable entry: it depends on there being
+        at least one with no discovered record, which remains true, so this
+        now pins the full measured set rather than a single entry."""
         from mvp.models import registry_entries
 
         grantable = [e for e in registry_entries() if e.access == "entitlement_required"]
         by_family_scope = {(e.model_family, e.profile_scope): e for e in grantable}
         assert len(grantable) == 8, (
-            f"expected the 8 entitlement_required entries live in production "
+            f"expected 8 entitlement_required entries in the bundled registry "
             f"as of this change; found {len(grantable)}: "
             f"{sorted(by_family_scope)}."
         )
