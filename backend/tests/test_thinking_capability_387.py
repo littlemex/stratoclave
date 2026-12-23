@@ -1,13 +1,22 @@
 """#387: `/v1/messages` with `"thinking": {"type": "enabled", ...}` failed on
 every model tried -- `message_start` arrived, then a mid-stream `error` event
 carrying Bedrock's generic `ValidationException`. The issue's own report
-tried TWO models, one per family -- "the account's own default model
-[Sonnet 4.5, enabled-only] and a second model from a different family
-[Opus 4.7, adaptive-only]" -- and `enabled` failed on both, for the opposite
-reason in each case; this file's two per-family tests
-(`test_the_opposite_split_rejects_adaptive_on_an_enabled_only_model` and
-`test_the_bug_reports_own_minimal_repro_now_400s_cleanly`) each pin one of
-those two.
+tried two models and named neither: "the account's own default model and a
+second model from a different family". `mvp.models.DEFAULT_MODEL` is
+`us.anthropic.claude-opus-5` absent a `DEFAULT_BEDROCK_MODEL` override, and
+direct Bedrock probing (both `InvokeModel` and `ConverseStream`) confirms
+`enabled` genuinely fails on it ("adaptive"/"disabled" both succeed) --
+consistent with the report's "default model" leg. An EARLIER version of this
+file's docstring guessed the default model was Sonnet 4.5 instead; that
+guess was wrong and is retracted here -- the same direct probing confirms
+Sonnet 4.5 genuinely ACCEPTS `enabled` (both `InvokeModel` and
+`ConverseStream` succeed), so it cannot be the model #387's report describes
+failing on `enabled`. This file's `ADAPTIVE_ONLY_MODEL` test
+(`test_the_bug_reports_own_minimal_repro_now_400s_cleanly`, using Opus 4.7 --
+same adaptive-only bucket as the actual default model, Opus 5) reproduces
+the report's failing shape directly; `ENABLED_ONLY_MODEL` (Sonnet 4.5) is
+used purely as a distinct, independently-confirmed test case for the
+OPPOSITE rejection direction, not as a claim about which model #387 named.
 
 Root cause, confirmed live against real Bedrock (`InvokeModel`/`ConverseStream`,
 us-east-1, 2026-12-23): the Claude 5.x Opus/Sonnet generation accepts
@@ -65,12 +74,22 @@ from mvp.models import ModelEntry, load_registry
 # mark which side of the #387 split each model is on, NOT its full
 # `thinking_types` tuple -- `ADAPTIVE_ONLY_MODEL` also accepts `"disabled"`
 # and `ENABLED_ONLY_MODEL` also accepts `"disabled"`; both reject the ONE
-# type on the opposite side from their name, which is all these tests need:
-#   - rejects "enabled" (accepts "adaptive", also "disabled"): Opus 4.7, and
-#     (per the registry, not independently exercised by this file) Opus/
-#     Sonnet 5.5, Sonnet/Opus 5.6.
+# type on the opposite side from their name, which is all these tests need.
+# Per the CURRENT static registry (`mvp/defaults/models.json`, not
+# independently exercised by this file beyond the two constants below):
+#   - rejects "enabled" (accepts "adaptive", also "disabled"): Opus 4.7,
+#     Opus 5, Sonnet 5.
 #   - rejects "adaptive" (accepts "enabled", also "disabled"): Sonnet 4.5,
-#     and (per the registry) Opus 4.1/4.5, Haiku 4.5.
+#     Opus 4.1/4.5, Haiku 4.5.
+#   - rejects BOTH "enabled" and "disabled" (accepts only "adaptive" and
+#     "between_tools"): Sonnet 5.5.
+#   - Opus 5.5, Opus 5.6, Sonnet 5.6 have NO static row at all as of this
+#     writing (`mvp.models.ModelEntry.thinking_types`'s own comment) -- they
+#     are served only through the dynamic discovery/activation path, which
+#     does not carry this field, so `rejected_thinking_type` is a no-op for
+#     them today and this PR does NOT yet protect those three from #387's
+#     mid-stream-error symptom. That gap is tracked separately, not closed
+#     here.
 ADAPTIVE_ONLY_MODEL = "us.anthropic.claude-opus-4-7"
 ENABLED_ONLY_MODEL = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
 
@@ -183,6 +202,30 @@ class TestThinkingTypesRegistryField:
         assert entries[ENABLED_ONLY_MODEL].thinking_types is not None
         assert "adaptive" not in entries[ENABLED_ONLY_MODEL].thinking_types
         assert "enabled" in entries[ENABLED_ONLY_MODEL].thinking_types
+
+    def test_the_shipped_registry_gives_sonnet_5_5_between_tools_but_no_one_else(self):
+        """Pins the one `between_tools` fact this PR adds (per Anthropic's
+        Thinking configuration docs, cited in this entry's own `notes`):
+        Sonnet 5.5 is the only model that accepts it, and every OTHER
+        populated entry correctly has no `between_tools` in its tuple. A
+        regression here would either silently re-introduce the false
+        rejection this PR fixes for Sonnet 5.5, or silently grant the value
+        to a model that does not actually accept it."""
+        entries = {e.bedrock_model_id: e for e in load_registry()}
+        sonnet_5_5 = entries["us.anthropic.claude-sonnet-5-5"]
+        assert sonnet_5_5.thinking_types is not None
+        assert "between_tools" in sonnet_5_5.thinking_types
+        jp_sonnet_5_5 = entries["jp.anthropic.claude-sonnet-5-5"]
+        assert jp_sonnet_5_5.thinking_types is not None
+        assert "between_tools" in jp_sonnet_5_5.thinking_types
+        for model_id, entry in entries.items():
+            if model_id in ("us.anthropic.claude-sonnet-5-5", "jp.anthropic.claude-sonnet-5-5"):
+                continue
+            if entry.thinking_types is not None:
+                assert "between_tools" not in entry.thinking_types, (
+                    f"{model_id} should not accept between_tools per the "
+                    "Thinking configuration docs"
+                )
 
 
 # ---------------------------------------------------------------------------
@@ -333,10 +376,12 @@ class TestMessagesRouteRejectsBeforeAnyStreamByte:
         mock_routing.return_value.converse_stream.assert_called_once()
 
     def test_the_opposite_split_rejects_adaptive_on_an_enabled_only_model(self, api_client):
-        """#387's own minimal repro used an older, `enabled`-only model
-        (confirmed live: Claude Sonnet 4.5) -- the SAME mechanism must reject
-        the opposite direction too, not just the adaptive-only one the other
-        tests in this class use."""
+        """The SAME mechanism must reject the opposite direction too, not
+        just the adaptive-only one the other tests in this class use --
+        Sonnet 4.5 is picked for this because it is independently confirmed
+        live to reject `adaptive` (NOT because it is #387's own repro model;
+        see the module docstring's retraction of that earlier, wrong guess:
+        Sonnet 4.5 genuinely ACCEPTS `enabled`)."""
         client, mock_bedrock, _, _ = api_client
         resp = client.post("/v1/messages", json={
             "model": ENABLED_ONLY_MODEL,

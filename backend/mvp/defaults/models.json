@@ -67,7 +67,7 @@
       "jurisdiction": "us",
       "pricing_key": "opus",
       "thinking_types": ["adaptive", "disabled"],
-      "notes": "Shares pricing_key \"opus\" with Opus 4.5 through 4.8, whose in-region rate is the same $5.50/$27.50 per MTok (measured 2026-08-31 against bedrock:ListFoundationModelAgreementOffers). Opus 4 and 4.1 are NOT in this tier — they list at $15/$75 — and carry \"opus-legacy\". thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive and disabled succeed, enabled 400s with \"'thinking.type.enabled' is not supported for this model\"."
+      "notes": "Shares pricing_key \"opus\" with Opus 4.5 through 4.8, whose in-region rate is the same $5.50/$27.50 per MTok (measured 2026-08-31 against bedrock:ListFoundationModelAgreementOffers). Opus 4 and 4.1 are NOT in this tier — they list at $15/$75 — and carry \"opus-legacy\". thinking_types confirmed live against InvokeModel 2026-12-23 (#387): adaptive and disabled succeed, enabled 400s with \"'thinking.type.enabled' is not supported for this model\". This is `mvp.models.DEFAULT_MODEL`'s compiled-in fallback (absent a `DEFAULT_BEDROCK_MODEL` override) -- the live `enabled` rejection above is consistent with #387's report that \"the account's own default model\" failed on `enabled`."
     },
     {
       "provider": "anthropic",
@@ -192,7 +192,8 @@
       "access": "general",
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
-      "pricing_key": "opus-legacy"
+      "pricing_key": "opus-legacy",
+      "notes": "No thinking_types: live-probed 2026-12-23 (#387) and every thinking.type (adaptive/disabled/enabled) 400s with ResourceNotFoundException -- this model id is retired on Bedrock, not merely unconfirmed, so it is left out of scope rather than populated with a guess."
     },
     {
       "provider": "anthropic",
@@ -265,7 +266,7 @@
       "jurisdiction": "us",
       "pricing_key": "sonnet",
       "thinking_types": ["disabled", "enabled"],
-      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387, the model this issue's minimal repro used): disabled and enabled (with budget_tokens) succeed; adaptive 400s with \"adaptive thinking is not supported on this model\"."
+      "notes": "thinking_types confirmed live against InvokeModel 2026-12-23 (#387): disabled and enabled (with budget_tokens) succeed; adaptive 400s with \"adaptive thinking is not supported on this model\". NOT the model #387's own repro used (an earlier guess that it was has been retracted -- #387's repro failed on \"the account's own default model\", and this entry genuinely accepts enabled; the compiled-in default, mvp.models.DEFAULT_MODEL = us.anthropic.claude-opus-5, is the one confirmed live to reject it)."
     },
     {
       "provider": "anthropic",
