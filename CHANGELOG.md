@@ -167,6 +167,20 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
+- `compose()` no longer crashes startup on a bounded deployment
+  (`STRATOCLAVE_INFERENCE_REGIONS` set) that already has an `ACTIVE` row, through the
+  discovery/promotion/activation ops path, for a model this repo also now ships
+  statically in `defaults/models.json` with the same alias — the shape #386 put every
+  one of its eight newly-bundled models into, for any bounded deployment that had
+  already activated one of them itself. The two `ModelEntry` objects share a
+  `bedrock_model_id`: when both survive the existing boundary filter and still claim
+  one alias, that is the same model recorded twice, not two models claiming one name,
+  and `compose()` now excludes the second as a non-fatal `VARIANT` rather than a fatal
+  `ALIAS_CONFLICT`. The identity check runs only after the boundary filter, so a copy
+  that cannot actually be served here can never evict an in-boundary copy of the same
+  model just because it happens to be declared first; a genuine naming collision
+  between two DIFFERENT models still raises `ALIAS_CONFLICT` and still refuses
+  startup. #389
 - The `vpc-contract` step of the VPC-origin migration no longer fails on a deployment
   that sets `BACKEND_REQUESTS_PER_TARGET`. The request-count scaling policy imports the
   public ALB's listener ARN and target-group full name, and `vpc-contract` removed both
