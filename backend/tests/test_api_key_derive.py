@@ -991,8 +991,7 @@ class TestDeriveReplace:
     """`POST /api/mvp/me/api-keys/derive` with `replaces_key_id` (Issue #139):
     re-deriving a fresh child to stand in for an existing, already-narrow
     ephemeral child, billed to a per-chain rate limit instead of the
-    owner-wide mint budget. See decisions/key-mint-rate.md for the full
-    design this covers."""
+    owner-wide mint budget."""
 
     def _mint_parent(self, api_keys_repo, users_repo, user_id="u-1",
                       scopes=None, derivations_remaining=1):

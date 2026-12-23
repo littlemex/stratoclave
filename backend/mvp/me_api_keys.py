@@ -298,8 +298,8 @@ class DeriveApiKeyRequest(BaseModel):
     # minting a brand-new child (unaffected by anything below). When given,
     # the handler bills this call to a per-chain rate limit instead of the
     # owner-wide mint budget (`check_key_replace_rate_limit` vs
-    # `check_derive_rate_limit` -- see that route's own docstring and
-    # decisions/key-mint-rate.md for the full design). Does NOT revoke the
+    # `check_derive_rate_limit` -- see that route's own docstring below
+    # for the full design). Does NOT revoke the
     # named key -- the caller keeps doing that itself, on its own schedule.
     replaces_key_id: Optional[str] = Field(default=None, max_length=128)
 
@@ -836,8 +836,7 @@ def derive_my_api_key(
     coarser per-owner backstop (`check_key_replace_owner_rate_limit`, run
     before the lookup so even a bogus `replaces_key_id` is bounded). This
     exists because the owner-wide mint budget does not scale with how many
-    jobs one owner is concurrently running -- see decisions/
-    key-mint-rate.md for the full design and the numbers. The replacement
+    jobs one owner is concurrently running (Issue #139). The replacement
     must still be no wider than EITHER the parent (every check above,
     unchanged) OR the key it replaces (new, additional checks just below
     this docstring) -- it never revokes the key it replaces; that stays
@@ -864,8 +863,8 @@ def derive_my_api_key(
 
     # #351 / Issue #139: a REPLACE-shaped call (one naming `replaces_key_id`)
     # is billed to the owner-wide REPLACE backstop, not the ordinary mint
-    # budget -- see `check_key_replace_owner_rate_limit`'s own docstring and
-    # decisions/key-mint-rate.md. This runs BEFORE the lookup below (and
+    # budget -- see `check_key_replace_owner_rate_limit`'s own docstring.
+    # This runs BEFORE the lookup below (and
     # before `replaces_key_id` is known to even resolve to a real key), so
     # a flood of calls naming a bogus/foreign id is still bounded. An
     # ordinary derive (no `replaces_key_id`) is unaffected: bucketed by
