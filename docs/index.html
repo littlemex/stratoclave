@@ -828,7 +828,7 @@ X-Stratoclave-Attempt-Id: e339...</pre></div>
         <div class="body"><p data-t="how.d4p">Discovery finds the new model and its price, an operator makes it a candidate, a real probe call confirms the charge actually appears, and then it is activated and granted to tenants. The catalogue is data. A model with a new price still needs its reviewed price row, which ships in a release.</p></div>
       </details>
       <details class="more"><summary data-t="how.d5">One time limit, not four independent timeouts</summary>
-        <div class="body"><p data-t="how.d5p">The gateway itself waits up to 120 seconds for a model's first token — the longest plausible silent stretch before one arrives. Every timeout in front of it on the deployed path is now computed from that same number instead of each being chosen on its own: CloudFront's origin read timeout is set to exactly 120 seconds (the most this account's CloudFront quota allows without a quota increase), the internal load balancer's idle timeout adds a 30-second margin on top of that, and uvicorn's own keep-alive follows the load balancer's value, so the three cannot drift apart. CloudFront's clock on this hop starts before the gateway's own 120-second wait does, so a call whose first token lands very close to the full 120 seconds can still lose a narrow race against CloudFront's own, earlier-starting clock; closing that fully needs an actual increase to CloudFront's own service quota for this setting, above its account default.</p></div>
+        <div class="body"><p data-t="how.d5p">The gateway itself waits up to 120 seconds for a model's first token — the longest plausible silent stretch before one arrives. Every timeout in front of it on the deployed path is now computed from that same number instead of each being chosen on its own: CloudFront's origin read timeout is set to exactly 120 seconds (the most the default CloudFront quota allows without a quota increase), the internal load balancer's idle timeout adds a 30-second margin on top of that, and uvicorn's own keep-alive follows the load balancer's value, so the three cannot drift apart. CloudFront's clock on this hop starts before the gateway's own 120-second wait does, so a call whose first token lands very close to the full 120 seconds can still lose a narrow race against that earlier clock; closing that fully needs an actual increase to CloudFront's own service quota for this setting, above its account default.</p></div>
       </details>
     </div>
     </div></details>
@@ -925,8 +925,8 @@ component, under the axioms stated at the top of each test file above.</pre>
     </div>
 
     <div class="sec-head rv" id="capabilities" style="margin-top:56px">
-      <div class="eyebrow" data-t="mc.eyebrow">Declared per model, not guessed</div>
-      <h2 data-t="mc.h">Each model's output ceiling and accepted thinking types are tracked on its own, not guessed.</h2>
+      <div class="eyebrow" data-t="mc.eyebrow">Declared per model</div>
+      <h2 data-t="mc.h">Output ceilings and accepted thinking types are recorded per model.</h2>
       <p class="lede" data-t="mc.lede">Models differ in how much they can write and in which <code>thinking.type</code> settings they accept: <code>enabled</code>, <code>adaptive</code>, or <code>disabled</code>. Claude Opus 4.1 stops at 32,000 output tokens; Claude Sonnet 5 allows 128,000. One shared default cannot describe both.</p>
     </div>
     <div class="table-scroll rv"><table class="rows wrapcells">
@@ -941,9 +941,9 @@ component, under the axioms stated at the top of each test file above.</pre>
     <p class="muted" style="font-size:13px;margin:10px 2px 0" data-t="mc.measured">Every Bedrock figure here was confirmed live (<code>converse</code> and <code>InvokeModel</code>, us-east-1, 2026-12-23): the stated ceiling accepted and one token over it refused with Bedrock's own <code>ValidationException</code>, and each declared thinking type tried against the model directly and accepted.</p>
     <div class="chips rv" style="margin-top:20px">
       <div class="chip"><b data-t="mc.c1">Unconfirmed models use a fixed default</b><span data-t="mc.c1p">Without a confirmed ceiling, the gateway assumes 65,536 tokens rather than the highest ceiling ever confirmed on any model. The model's real ceiling may be lower, in which case Bedrock itself can still refuse the request even though the gateway let it through.</span></div>
-      <div class="chip"><b data-t="mc.c2">Routed to a model that fits, not just checked after</b><span data-t="mc.c2p">If the model you named cannot handle the requested output length or thinking type, the gateway tries another model your policy already allows that can, before opening a reservation against either one. If none can, the request is refused with an error naming the real ceiling and the accepted types.</span></div>
+      <div class="chip"><b data-t="mc.c2">Routed to a model that fits, not just checked after</b><span data-t="mc.c2p">If the model you named cannot handle the requested output length or thinking type, the gateway selects another model your policy already allows that can, before opening a reservation against either one. If none can, the request is refused naming the ceiling and accepted types the gateway has on record for the model it ended up at.</span></div>
       <div class="chip"><b data-t="mc.c3">A self-hosted entry must declare its own ceiling</b><span data-t="mc.c3p">The 65,536 default was chosen for Bedrock models and says nothing about your own server's limit (<code>--max-model-len</code> in vLLM), so a <code>served_by: "vllm"</code> entry with no <code>max_output_tokens</code> fails to load, the same way a missing <code>endpoint_key</code> already does.</span></div>
-      <div class="chip"><b data-t="mc.c4">A self-hosted entry cannot declare thinking types</b><span data-t="mc.c4p">This adapter never forwards <code>thinking</code> to a self-hosted endpoint, so letting an entry declare a type here would accept a request and silently drop the capability it was charged for. The registry records this field as <code>disabled</code> for every such entry instead, and a caller asking for any other type is refused before the model is ever called; the reservation opened for that attempt is released rather than settled.</span></div>
+      <div class="chip"><b data-t="mc.c4">A self-hosted entry cannot declare thinking types</b><span data-t="mc.c4p">This adapter never forwards <code>thinking</code> to a self-hosted endpoint, so letting an entry declare a type here would accept a request and silently drop the capability it was charged for. The registry records this field as <code>disabled</code> for every such entry instead, so a caller asking for any other type is routed to another allowed model that can serve it, if there is one, and otherwise refused before the model is ever called; a refusal like this releases the reservation opened for that attempt rather than settling it.</span></div>
     </div>
 
     <div class="sec-head rv" id="residency" style="margin-top:56px">
@@ -1733,8 +1733,8 @@ Object.assign(window.__JA, {
   'ag.c4p': 'エージェントの鍵も、人の鍵と同じ ApiKeys テーブルの 1 行で、同じ監査ログに書かれます。別に動かすものはありません。',
 });
 Object.assign(window.__JA, {
-  'mc.eyebrow': 'モデルごとに申告する、推測しない',
-  'mc.h': '各モデルの出力上限と受け付ける思考の種類は、推測ではなく個別に記録する。',
+  'mc.eyebrow': 'モデルごとに申告する',
+  'mc.h': '出力上限と受け付ける思考の種類は、モデルごとに記録する。',
   'mc.lede': 'モデルによって書ける量も、受け付ける <code>thinking.type</code> (<code>enabled</code>・<code>adaptive</code>・<code>disabled</code>) も異なります。Claude Opus 4.1 は出力 32,000 トークンで頭打ちになり、Claude Sonnet 5 は 128,000 トークンまで書けます。1 つの共通の既定値では、このどちらも表せません。',
   'mc.c.model': 'モデル',
   'mc.c.ceiling': 'max_output_tokens',
@@ -1746,16 +1746,16 @@ Object.assign(window.__JA, {
   'mc.c1': '未確認のモデルは固定の既定値を使う',
   'mc.c1p': '上限が未確認のモデルは、これまでに確認済みの中で一番大きい値を引き継ぐのではなく、65,536 トークンという値を仮に使います。モデルの実際の上限がそれより低い場合、ゲートウェイを通過しても Bedrock 自身がそのリクエストを拒否することがあります。',
   'mc.c2': '後から確かめるだけでなく、合うモデルへ振り分ける',
-  'mc.c2p': '名指ししたモデルが求められた出力の長さや思考の種類を扱えない場合、ゲートウェイはポリシーで許された他のモデルのうち、それを扱えるものを、どちらに対しても確保を始める前に試します。どれも扱えない場合は、実際の上限と対応する種類を示してそのリクエストを拒否します。',
+  'mc.c2p': '名指ししたモデルが求められた出力の長さや思考の種類を扱えない場合、ゲートウェイはポリシーで許された他のモデルのうち、それを扱えるものを、どちらに対しても確保を始める前に選びます。どれも扱えない場合は、最終的に行き着いたモデルについてゲートウェイが記録している上限と対応する種類を示して、そのリクエストを拒否します。',
   'mc.c3': '自前のエンドポイントは自分の上限を申告しなければならない',
   'mc.c3p': '65,536 という既定値は Bedrock のモデル向けに選んだ値で、自分のサーバーの上限 (vLLM の <code>--max-model-len</code>) とは何の関係もありません。<code>max_output_tokens</code> を書かずに <code>served_by: "vllm"</code> のエントリを読み込もうとすると、<code>endpoint_key</code> が無いときと同じように読み込みの時点で失敗します。',
   'mc.c4': '自前のエンドポイントは思考の種類を申告できない',
-  'mc.c4p': 'このアダプターは <code>thinking</code> を自前のエンドポイントへ転送することが一切ないので、ここで種類を申告できてしまうと、リクエストを受け付けて課金しておきながら、頼まれた機能をこっそり落とすことになります。レジストリはこの項目を自前のエンドポイント向けにすべて <code>disabled</code> として記録し、それ以外の種類を頼んだ呼び出しはモデルを呼び出す前に拒否されます。その試みのために開いていた確保は、精算せずに解放します。',
+  'mc.c4p': 'このアダプターは <code>thinking</code> を自前のエンドポイントへ転送することが一切ないので、ここで種類を申告できてしまうと、リクエストを受け付けて課金しておきながら、頼まれた機能をこっそり落とすことになります。レジストリはこの項目を自前のエンドポイント向けにすべて <code>disabled</code> として記録します。そのため、それ以外の種類を頼んだ呼び出しは、それを扱える別の許可済みモデルがあればそちらへ回され、無ければモデルを呼び出す前に拒否されます。この拒否は、その試みのために開いていた確保を、精算せずに解放します。',
   'tn.d3': 'ある鍵が、自分が起動するものに、より狭い鍵を手渡す仕組み',
   'tn.d3p': 'API キーしか持たず、頼れるログイン済みのセッションが無く、かつ自分の鍵がまだ少なくとも 1 世代分は下に派生を許している呼び出し元は、自分自身を上回ることが決してない子の鍵を発行できます。子が求める権限はすべて親がすでに持っているものに限られ、子の有効期限は親自身より後にはできず、子からさらに下に派生できる世代数は、親から下に派生できる世代数より少なく、かつシステム全体の深さの上限以下でなければなりません。派生した鍵からのどの呼び出しも、子自身に保存された行だけでなく保存された祖先の鎖全体をその都度確かめ直すので、どの祖先を失効させても、次の呼び出しでそこから連なる鍵がすべて失効します。',
   'tn.d3p2': '親の鍵を持ち続け、そこから発行した短命の子の鍵を定期的に置き換えているジョブ — 使い捨ての子の上限は 60 分です — は、新しく無関係な系統を始める代わりに、置き換える鍵を指定できます。この置き換えも親または置き換え対象のどちらよりも広くなることはなく、新しい系統がすべて汲む共有の割り当てではなく、その 1 本の鎖専用の発行上限に計上されるので、ある鎖での置き換えがほかの鎖の割り当てを減らすことはありません。置き換えられる鍵をいつ失効させるかはゲートウェイ自身が決めることはなく、呼び出し元自身が自分の予定で行う作業のままです。',
   'how.d5': '独立した 4 つのタイムアウトではなく、1 つの時間制限',
-  'how.d5p': 'ゲートウェイ自身は、モデルからの最初の 1 トークンを最大 120 秒待ちます。これは最初の 1 トークンが届くまでに黙っていてよい最長の時間です。その手前にあるタイムアウトは、いまはすべてこの同じ数値から計算し、それぞれ別に決めてはいません。CloudFront のオリジン読み取りタイムアウトはちょうど 120 秒 (このアカウントの CloudFront クォータを引き上げずに設定できる上限) に、内部ロードバランサーのアイドルタイムアウトはそれに 30 秒の余裕を足した値に、uvicorn 自身の keep-alive はロードバランサーの値に合わせてあり、3 つがばらばらに動くことはありません。CloudFront の時計はこの区間でゲートウェイ自身の 120 秒の待ちより早く動き出すので、最初の 1 トークンが 120 秒ぎりぎりに届く呼び出しは、CloudFront 自身の、より早く動き出す時計との際どい競走にまだ負けることがあります。これを完全に閉じるには、この設定について CloudFront 自身のサービスクォータをアカウントの既定より引き上げる必要があります。',
+  'how.d5p': 'ゲートウェイ自身は、モデルからの最初の 1 トークンを最大 120 秒待ちます。これは最初の 1 トークンが届くまでに黙っていてよい最長の時間です。その手前にあるタイムアウトは、いまはすべてこの同じ数値から計算し、それぞれ別に決めてはいません。CloudFront のオリジン読み取りタイムアウトはちょうど 120 秒 (クォータを引き上げずに設定できる既定の上限) に、内部ロードバランサーのアイドルタイムアウトはそれに 30 秒の余裕を足した値に、uvicorn 自身の keep-alive はロードバランサーの値に合わせてあり、3 つがばらばらに動くことはありません。CloudFront の時計はこの区間でゲートウェイ自身の 120 秒の待ちより早く動き出すので、最初の 1 トークンが 120 秒ぎりぎりに届く呼び出しは、この早く動き出す時計との際どい競走にまだ負けることがあります。これを完全に閉じるには、この設定について CloudFront 自身のサービスクォータをアカウントの既定より引き上げる必要があります。',
 });
 </script>
 <script>
