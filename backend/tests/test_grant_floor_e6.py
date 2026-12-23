@@ -366,19 +366,34 @@ class TestNoDiscoveredRecordPassesUntouched:
 
     def test_the_real_grantable_entry_has_no_discovered_record_today(self):
         """Pins this scoping rule's own measurement against the real
-        bundled registry, not a copy of the claim."""
+        bundled registry, not a copy of the claim.
+
+        At `ce32ca8` this was exactly one entry (`claude-fable-5`/global).
+        The catalog-completion change that onboarded the 8 production models
+        activated through the ops path (Opus 5.5, Opus 5.6, Fable 5.1, Fable
+        5.2, Sonnet 5.6, GPT-6 Sol, GPT-6 Astra, GPT-6.1 Terra -- all shipped
+        as `entitlement_required` because that is what their live DynamoDB
+        `ACTIVE#` rows carry) brought the real count to 9. The scoping rule
+        this class protects does not depend on there being exactly one
+        grantable entry: it depends on there being at least one with no
+        discovered record, which remains true, so this now pins the full
+        measured set rather than a single entry."""
         from mvp.models import registry_entries
 
         grantable = [e for e in registry_entries() if e.access == "entitlement_required"]
-        assert len(grantable) == 1, (
-            f"exactly one entitlement_required entry was measured at "
-            f"`ce32ca8`; found {len(grantable)}: "
-            f"{[(e.model_family, e.profile_scope) for e in grantable]}."
+        by_family_scope = {(e.model_family, e.profile_scope): e for e in grantable}
+        assert len(grantable) == 9, (
+            f"expected the 9 entitlement_required entries live in production "
+            f"as of this change; found {len(grantable)}: "
+            f"{sorted(by_family_scope)}."
         )
-        entry = grantable[0]
-        assert (entry.model_family, entry.profile_scope, entry.pricing_key) == (
-            REAL_FAMILY, REAL_SCOPE, REAL_PRICING_KEY,
-        ), f"the measured grantable entry no longer matches: {entry!r}"
+        assert (REAL_FAMILY, REAL_SCOPE) in by_family_scope, (
+            f"the measured grantable entry no longer matches: {sorted(by_family_scope)}"
+        )
+        entry = by_family_scope[(REAL_FAMILY, REAL_SCOPE)]
+        assert entry.pricing_key == REAL_PRICING_KEY, (
+            f"the measured grantable entry's pricing key no longer matches: {entry!r}"
+        )
 
     def test_granting_the_real_entry_succeeds_with_no_discovered_record(self, dynamodb_mock):
         from mvp.admin_entitlements import grant_entitlement

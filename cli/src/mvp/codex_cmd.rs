@@ -718,6 +718,15 @@ pub(crate) fn codex_context_window_for(model: &str) -> u64 {
         "gpt-5.5" => 400_000,
         "gpt-5.6-sol" => 400_000,
         "gpt-5.6-terra" => 400_000,
+        // Same 1,050,000 window (max output 128,000) on its own card:
+        // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-sol.html
+        "gpt-6-sol" => 1_050_000,
+        // Same 1,050,000 window (max output 128,000) on its own card:
+        // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-astra.html
+        "gpt-6-astra" => 1_050_000,
+        // Same 1,050,000 window (max output 128,000) on its own card:
+        // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-terra.html
+        "gpt-6.1-terra" => 1_050_000,
         // AWS's own model card states 1,050,000 (max output 128,000), not the 400k the GPT-5.x
         // family uses: https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-sol.html
         "gpt-6.2-sol" => 1_050_000,
@@ -958,6 +967,12 @@ mod tests {
         assert_eq!(codex_context_window_for("gpt-5.4"), 400_000);
         assert_eq!(codex_context_window_for("openai.gpt-5.5"), 400_000);
         assert_eq!(codex_context_window_for("gpt-5.5"), 400_000);
+        assert_eq!(codex_context_window_for("openai.gpt-6-sol"), 1_050_000);
+        assert_eq!(codex_context_window_for("gpt-6-sol"), 1_050_000);
+        assert_eq!(codex_context_window_for("openai.gpt-6-astra"), 1_050_000);
+        assert_eq!(codex_context_window_for("gpt-6-astra"), 1_050_000);
+        assert_eq!(codex_context_window_for("openai.gpt-6.1-terra"), 1_050_000);
+        assert_eq!(codex_context_window_for("gpt-6.1-terra"), 1_050_000);
         assert_eq!(codex_context_window_for("openai.gpt-6.2-sol"), 1_050_000);
         assert_eq!(codex_context_window_for("gpt-6.2-sol"), 1_050_000);
         assert_eq!(codex_context_window_for("openai.gpt-6.3-astra"), 1_050_000);

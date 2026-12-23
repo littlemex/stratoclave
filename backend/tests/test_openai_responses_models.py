@@ -183,10 +183,15 @@ def test_openai_models_lists_only_openai_provider(monkeypatch, dynamodb_mock):
     body = resp.json()
     assert body["object"] == "list"
     ids = {row["id"] for row in body["data"]}
-    # Every listed id must resolve to a provider="openai" entry.
+    # Every listed id must resolve to a provider="openai" entry this caller is
+    # eligible for. The test caller holds no entitlement grants (C8,
+    # tests/test_eligibility_listings.py covers the granted/ungranted axis in
+    # isolation), so an `entitlement_required` entry is correctly absent here
+    # too -- not a leak, the same "absent, not present-and-marked" rule C8
+    # documents for any ungranted caller.
     openai_aliases = {
         alias for entry in _REGISTRY for alias in entry.aliases
-        if entry.provider == "openai"
+        if entry.provider == "openai" and entry.access != "entitlement_required"
     }
     assert ids == openai_aliases
     # Crucially, no Claude-family ids leak through.

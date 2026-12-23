@@ -683,6 +683,10 @@ class TestMigrationEquivalence:
         "claude-3-opus": "us.anthropic.claude-3-opus-20240229-v1:0",
         "claude-3-sonnet": "us.anthropic.claude-3-sonnet-20240229-v1:0",
         "claude-fable-5": "us.anthropic.claude-fable-5",
+        # Claude Fable 5.1/5.2, onboarded through the ops path (already active
+        # in production before this entry existed in the bundled registry).
+        "claude-fable-5-1": "us.anthropic.claude-fable-5-1",
+        "claude-fable-5-2": "us.anthropic.claude-fable-5-2",
         # C12: the second, global-profile-scope entry of the same model family --
         # verified against the actual pair the shipped `us.` entry above already
         # carries (alias -> bedrock_model_id, and the bedrock_model_id reflexively
@@ -699,15 +703,24 @@ class TestMigrationEquivalence:
         "claude-opus-4-6": "us.anthropic.claude-opus-4-6-v1",
         "claude-opus-4-7": "us.anthropic.claude-opus-4-7",
         "claude-opus-5": "us.anthropic.claude-opus-5",
+        # Claude Opus 5.5/5.6, onboarded through the ops path.
+        "claude-opus-5-5": "us.anthropic.claude-opus-5-5",
+        "claude-opus-5-6": "us.anthropic.claude-opus-5-6",
         "claude-sonnet-4-5": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
         "claude-sonnet-4-5-20250929": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
         "claude-sonnet-4-6": "us.anthropic.claude-sonnet-4-6",
         "claude-sonnet-5": "us.anthropic.claude-sonnet-5",
         "claude-sonnet-5-5": "us.anthropic.claude-sonnet-5-5",
+        # Claude Sonnet 5.6, onboarded through the ops path.
+        "claude-sonnet-5-6": "us.anthropic.claude-sonnet-5-6",
         "ergo-1.0": "us.amazon.ergo-1.0",
         "global.anthropic.claude-fable-5": "global.anthropic.claude-fable-5",
         "gpt-5.6-sol": "us.openai.gpt-5.6-sol",
         "gpt-5.6-terra": "us.openai.gpt-5.6-terra",
+        # GPT-6 Sol/Astra and GPT-6.1 Terra, onboarded through the ops path.
+        "gpt-6-astra": "us.openai.gpt-6-astra",
+        "gpt-6-sol": "us.openai.gpt-6-sol",
+        "gpt-6.1-terra": "us.openai.gpt-6.1-terra",
         "gpt-6.2-sol": "us.openai.gpt-6.2-sol",
         "gpt-6.3-astra": "us.openai.gpt-6.3-astra",
         "grok-4.6": "us.xai.grok-4.6",
@@ -715,6 +728,9 @@ class TestMigrationEquivalence:
         "nvidia.nemotron-super-3-120b": "nvidia.nemotron-super-3-120b",
         "openai.gpt-5.6-sol": "us.openai.gpt-5.6-sol",
         "openai.gpt-5.6-terra": "us.openai.gpt-5.6-terra",
+        "openai.gpt-6-astra": "us.openai.gpt-6-astra",
+        "openai.gpt-6-sol": "us.openai.gpt-6-sol",
+        "openai.gpt-6.1-terra": "us.openai.gpt-6.1-terra",
         "openai.gpt-6.2-sol": "us.openai.gpt-6.2-sol",
         "openai.gpt-6.3-astra": "us.openai.gpt-6.3-astra",
         "qwen.qwen3-next-80b-a3b": "qwen.qwen3-next-80b-a3b",
