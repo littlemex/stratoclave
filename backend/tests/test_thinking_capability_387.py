@@ -180,18 +180,35 @@ class TestThinkingTypesRegistryField:
         (entry,) = load_registry(path)
         assert entry.thinking_types is None
 
-    def test_absent_thinking_types_on_a_vllm_entry_defaults_to_no_support(self, tmp_path):
+    def test_absent_thinking_types_on_a_vllm_entry_defaults_to_disabled_only(self, tmp_path):
         """A Bedrock entry's `None` means "not yet confirmed, forward it and let
         Bedrock's own schema validate it" -- there is no such downstream
         validator for a self-hosted endpoint (`serving/vllm.py` never forwards
-        `thinking` to it at all), so an unset `thinking_types` on a
-        `served_by="vllm"` entry must mean "supports none of them" instead,
-        or a thinking request would be silently dropped rather than
-        rejected."""
+        `thinking` to it at all), so a `served_by="vllm"` entry always computes
+        `("disabled",)` instead: every type that needs the adapter to actually
+        DO something (`enabled`, `adaptive`, `between_tools`) 400s before
+        dispatch rather than being silently dropped, but `disabled` -- which
+        needs no forwarding to be true, since an adapter that never thinks
+        already satisfies "please don't think" -- is not a capability this
+        entry lacks, and an explicit opt-out should not be rejected as if it
+        were."""
         path = _write(tmp_path, _doc(_entry(
             served_by="vllm", endpoint_key="k", max_output_tokens=4096)))
         (entry,) = load_registry(path)
-        assert entry.thinking_types == ()
+        assert entry.thinking_types == ("disabled",)
+
+    def test_a_vllm_entry_may_not_declare_thinking_types_explicitly(self, tmp_path):
+        """`["enabled"]` is a value the loader's own vocabulary accepts, so
+        declaring it on a `served_by="vllm"` entry would load fine and then
+        silently misbehave exactly the way the no-support default exists to
+        prevent -- `serving/vllm.py` still would not forward `thinking` to the
+        endpoint. There is no honest value an operator could write here today,
+        so the key itself is rejected at load time rather than trusted."""
+        path = _write(tmp_path, _doc(_entry(
+            served_by="vllm", endpoint_key="k", max_output_tokens=4096,
+            thinking_types=["enabled"])))
+        with pytest.raises(ValueError, match="must not declare thinking_types"):
+            load_registry(path)
 
     def test_thinking_types_parses_to_a_sorted_tuple(self, tmp_path):
         path = _write(tmp_path, _doc(_entry(thinking_types=["enabled", "adaptive"])))

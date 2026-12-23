@@ -266,10 +266,14 @@ class ModelEntry:
     # rejected with a 400 before any SSE bytes go out, instead of the generic,
     # mid-stream `ValidationException` #387 reported.
     #
-    # A `served_by="vllm"` entry never gets `None` here — `_parse_thinking_types`
-    # defaults an unset `thinking_types` to `()` for that `served_by`, not
-    # `None`, because there is no Bedrock-equivalent downstream validator for a
-    # self-hosted endpoint to fall back on; see that function's own docstring.
+    # A `served_by="vllm"` entry loaded through the JSON registry never gets
+    # `None` here, and never gets anything it declared itself either —
+    # `_parse_entry` rejects the key outright and `_parse_thinking_types`
+    # always computes `("disabled",)` for that `served_by`, because there is
+    # no Bedrock-equivalent downstream validator for a self-hosted endpoint
+    # to fall back on; see that function's own docstring. (A `ModelEntry`
+    # built directly by a caller that predates this field, as every current
+    # test fixture does, still gets the dataclass default below.)
     thinking_types: Optional[tuple[str, ...]] = None
     # The real ceiling THIS model's own Bedrock schema enforces on `max_tokens`
     # (Converse `inferenceConfig.maxTokens`) / `max_output_tokens` (the
@@ -324,12 +328,17 @@ class ModelEntry:
     # unconfirmed entry's behaviour does not regress; it simply has not yet
     # gained a model-specific number. See `max_output_tokens_ceiling()`.
     #
-    # A `served_by="vllm"` entry can never be `None` here — `_parse_entry`
-    # requires it at load time. `UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING` is a
+    # A `served_by="vllm"` entry loaded through the JSON registry can never be
+    # `None` here — `_parse_entry` requires it at load time. (A `ModelEntry`
+    # built directly by a caller that predates this field still gets the
+    # dataclass default below.) `UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING` is a
     # Bedrock fact (the flat cap every model shared before #395), not a
     # property of an arbitrary self-hosted server; silently inheriting it
-    # would let the gateway admit a request the real endpoint (whatever its
-    # `--max-model-len` actually is) was never going to be able to serve.
+    # would let the gateway admit a request the real endpoint was never
+    # going to be able to serve. The value an operator sets here is an
+    # OUTPUT-only ceiling, not `--max-model-len` (which bounds prompt plus
+    # output together) — see `_parse_entry`'s own check for why conflating
+    # the two is wrong.
     max_output_tokens: Optional[int] = None
 
 
@@ -552,16 +561,20 @@ def _parse_entry(path: str, index: int, raw: object) -> ModelEntry:
     # model was already held to before #395 existed. There is no such shared
     # history for a self-hosted entry: 65536 is not a fact about any vLLM
     # server, and an operator who forgets to set it would silently inherit a
-    # number with no relationship to `--max-model-len` (or whatever the real
-    # ceiling of the box on the other end of `endpoint_key` is) — a request
-    # the gateway admits as fine could then still be rejected deep inside the
-    # self-hosted server, or (worse) accepted and truncated with no 400 at
-    # all. A vLLM entry must say its own ceiling rather than borrow Bedrock's.
+    # number with no relationship to the real ceiling of the box on the other
+    # end of `endpoint_key` — a request the gateway admits as fine could then
+    # still be rejected deep inside the self-hosted server, or (worse)
+    # accepted and truncated with no 400 at all. A vLLM entry must say its
+    # own OUTPUT ceiling rather than borrow Bedrock's; `--max-model-len` is
+    # not that number (it bounds prompt plus output together), only an upper
+    # bound ON it with no prompt headroom subtracted yet.
     if served_by == "vllm" and raw.get("max_output_tokens") is None:
         _fail(path, f"{where} is served_by 'vllm', so it must set max_output_tokens "
-                    f"to this endpoint's real ceiling (e.g. the vLLM server's "
-                    f"--max-model-len, or lower); there is no safe flat default "
-                    f"for a self-hosted entry")
+                    f"to a real ceiling on OUTPUT alone, comfortably below this "
+                    f"endpoint's `--max-model-len` (which bounds prompt PLUS output, "
+                    f"not output alone — setting this field equal to it admits a "
+                    f"request that cannot fit once there is any prompt); there is no "
+                    f"safe flat default for a self-hosted entry")
     return ModelEntry(
         provider=raw["provider"],
         bedrock_model_id=raw["bedrock_model_id"],
@@ -675,11 +688,11 @@ def max_output_tokens_rejection(
 
 
 def _parse_thinking_types(
-    path: str, where: str, raw: dict, *, served_by: str = "bedrock",
+    path: str, where: str, raw: dict, *, served_by: str,
 ) -> Optional[tuple[str, ...]]:
-    """`thinking_types` is optional (absent means "not yet confirmed", see
-    `ModelEntry.thinking_types`) but, when present, a non-empty list of distinct
-    values from `_THINKING_TYPE_VALUES`.
+    """`thinking_types` is optional for a BEDROCK entry (absent means "not yet
+    confirmed", see `ModelEntry.thinking_types`) but, when present, a
+    non-empty list of distinct values from `_THINKING_TYPE_VALUES`.
 
     The "not yet confirmed" pass-through (`rejected_thinking_type` forwards
     `thinking` unvalidated when this is `None`) is safe for a BEDROCK entry
@@ -687,16 +700,38 @@ def _parse_thinking_types(
     an unconfirmed entry risks nothing worse than the pre-#387 mid-stream
     `ValidationException`. A `served_by="vllm"` entry has no such downstream
     validator: `serving/vllm.py`'s `_converse_to_openai` does not forward
-    `thinking` to the self-hosted endpoint at all, so "pass through
-    unvalidated" would actually mean "accept the request, silently drop the
-    capability the caller asked for and paid a reservation for, and never
-    say so." An absent `thinking_types` on a vLLM entry therefore means
-    "declared to support none of them" (`()`, not `None`) — the one case
-    where the registry corrects what "not yet confirmed" would otherwise
-    default to, because for this `served_by` it is not a safe default."""
+    `thinking` to the self-hosted endpoint AT ALL, in any configuration, so
+    "pass through unvalidated" would actually mean "accept the request,
+    silently drop the capability the caller asked for and paid a reservation
+    for, and never say so." This has two consequences, both enforced here
+    rather than left to a registry author's judgement:
+
+    - A vLLM entry's `thinking_types` is always computed, never read from the
+      document — `_parse_entry` rejects the key outright on a `served_by=
+      "vllm"` entry, because declaring `["enabled"]` (a value the loader's own
+      vocabulary accepts) would load fine and then silently misbehave exactly
+      the way this function exists to prevent; there is no honest value an
+      operator could write here today.
+    - The computed value is `("disabled",)`, not `()`. `disabled` is not a
+      capability the adapter forwards either, but it needs no forwarding to be
+      true: an adapter that never thinks already satisfies "please don't
+      think" by construction, so rejecting an explicit, caller-sent
+      `thinking.type="disabled"` against it would be a false negative, not a
+      safety measure. Every OTHER type (`enabled`, `adaptive`,
+      `between_tools`) still 400s before dispatch — the capability they ask
+      for genuinely does not exist on this transport."""
     value = raw.get("thinking_types")
+    if served_by == "vllm":
+        if value is not None:
+            _fail(path, f"{where} is served_by 'vllm', so it must not declare "
+                        f"thinking_types — this adapter does not forward `thinking` "
+                        f"to the self-hosted endpoint in any configuration, so the "
+                        f"registry always computes this field for a vLLM entry as "
+                        f"('disabled',), the only value it can truthfully claim to "
+                        f"honor")
+        return ("disabled",)
     if value is None:
-        return () if served_by == "vllm" else None
+        return None
     if (not isinstance(value, list) or not value
             or not all(isinstance(t, str) for t in value) or len(set(value)) != len(value)):
         _fail(path, f"{where}.thinking_types must be a non-empty list of distinct strings")
