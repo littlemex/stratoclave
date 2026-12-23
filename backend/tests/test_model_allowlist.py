@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from mvp.models import DEFAULT_MODEL, resolve_bedrock_model
+from mvp.models import DEFAULT_MODEL, resolve_bedrock_model, resolve_model
 
 
 @pytest.mark.parametrize(
@@ -31,6 +31,23 @@ def test_anthropic_aliases_resolve(alias: str) -> None:
 def test_default_returned_when_none() -> None:
     assert resolve_bedrock_model(None) == DEFAULT_MODEL
     assert resolve_bedrock_model("") == DEFAULT_MODEL
+
+
+def test_the_bare_default_never_requires_an_entitlement_grant() -> None:
+    """The fallback a caller gets with no `model` in the request and no
+    `DEFAULT_BEDROCK_MODEL` override has to work for every caller, including
+    one holding no entitlement grant at all -- an `entitlement_required`
+    default would 403 instead of answering. A registry entry's own
+    `pricing_key`/`model_family` make it easy to onboard a new model as
+    `entitlement_required` (the production row this PR's models.json
+    entries were copied from always is); this pins that such an entry is
+    never also the shipped fallback."""
+    entry = resolve_model(None)
+    assert entry.bedrock_model_id == DEFAULT_MODEL
+    assert entry.access == "general", (
+        f"DEFAULT_MODEL {DEFAULT_MODEL!r} is {entry.access!r}, not 'general' -- "
+        "an ungranted caller hitting the bare default would get refused"
+    )
 
 
 @pytest.mark.parametrize(
