@@ -839,6 +839,56 @@ class TestChatCompletionsRouteEnforcesThePerModelCeiling:
         mock_reserve.assert_called_once()
         mock_release.assert_called_once()
 
+    def test_the_check_fails_closed_when_resolve_model_itself_raises(self, api_client, monkeypatch):
+        """Mirrors `TestMessagesRouteEnforcesThePerModelCeiling`'s identical
+        test -- see its own docstring for the full reasoning. The sole
+        remaining check's `try/except ValueError` around the post-cascade
+        `resolve_model` call used to be guarded by `if _capability_entry is
+        not None`, skipping the check entirely when resolution raised; that
+        was harmless before #397 because the (now-removed) early check
+        against the NAMED model had already enforced the flat UNCONFIRMED
+        ceiling in that same, practically-unreachable case. With the early
+        check gone, skipping here would fail OPEN to the much larger Pydantic
+        absolute guard instead -- exactly what #397 says never to do -- so
+        the check now runs unconditionally and must still 400 at the flat
+        ceiling (65536), not let `max_tokens=65537` through to Bedrock."""
+        client, _, mock_chat_bedrock, _ = api_client
+        import mvp.chat_completions as chat_module
+
+        # Unlike the Messages route (where `resolve_model` has exactly one
+        # call site, the post-cascade check itself), this route's handler
+        # ALSO calls `resolve_model` once up front to validate `body.model`
+        # (`entry = resolve_model(body.model)`, before any reservation) --
+        # that call must keep succeeding, or the request 400s on
+        # `invalid_model` before ever reaching reservation, which would prove
+        # nothing about the check under test here. With no routing config
+        # (this fixture's own `api_client`), the cascade never reroutes, so
+        # `resolve_model` is called exactly twice: once for that up-front
+        # validation (must succeed), once for the post-cascade check this
+        # test targets (must raise). A call-counting side effect lets the
+        # first call through to the real function and only booms the second.
+        real_resolve_model = chat_module.resolve_model
+        calls = {"n": 0}
+
+        def _boom_after_first_call(model_id):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return real_resolve_model(model_id)
+            raise ValueError(f"no such model: {model_id}")
+
+        monkeypatch.setattr(chat_module, "resolve_model", _boom_after_first_call)
+        resp = client.post("/v1/chat/completions", json={
+            "model": SONNET_5,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING + 1,
+        })
+
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]["error"]
+        assert str(UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING) in detail["message"]
+        assert calls["n"] == 2
+        mock_chat_bedrock.return_value.converse.assert_not_called()
+
     def test_cascade_to_a_lower_ceiling_model_releases_the_reservation_and_400s(
         self, api_client, monkeypatch,
     ):

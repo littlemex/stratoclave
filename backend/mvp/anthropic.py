@@ -1315,34 +1315,43 @@ def messages(
     # value when a servable one existed in the chain, so reaching a rejection
     # here means EVERY admissible candidate's own confirmed ceiling is below
     # `body.max_tokens` — a fact about the request, not a routing accident.
-    # This is therefore a safety net, not the primary enforcement point, but it
-    # stays exactly as it was (same shape as #387's thinking-type re-check
-    # immediately below) because the cascade filter degrades gracefully to "no
-    # filter" rather than ever raising on its own (see its docstring) — this is
-    # what actually turns that degraded case into a clean, correctly-worded
-    # 400 instead of a generic one. The message below names the reroute when
+    # This is therefore a safety net, not the primary enforcement point.
+    #
+    # Called UNCONDITIONALLY on `_entry`, including when it is `None` —
+    # `max_output_tokens_rejection(None, ...)` already falls back to the
+    # UNCONFIRMED ceiling rather than skipping (that is the whole point of its
+    # own fail-CLOSED design, see its docstring). The #387 thinking-type
+    # re-check right below this one DOES still skip on `_entry is None`, and
+    # that is intentionally left alone — an unconfirmed `thinking_types` is
+    # #388's own deliberate "forward unvalidated" policy, not a flat ceiling
+    # this function already knows how to apply safely without an entry. Before
+    # #397, this skip-on-`None` was harmless here too: the EARLY check against
+    # the NAMED model (removed above) had already enforced the flat ceiling in
+    # that same, practically-unreachable case. Now that this is the ONLY
+    # ceiling check on the route, skipping here would silently fail OPEN to
+    # the much larger Pydantic absolute guard instead — exactly what #397
+    # itself says never to do. The message below names the reroute when
     # `_pre_cascade_model_id` shows one actually happened, so a caller who
     # gets this 400 is not left thinking the model they named is the one
     # that rejected them.
-    if _entry is not None:
-        _final_ceiling, _final_message = max_output_tokens_rejection(
-            _entry, body.max_tokens, model_id,
-        )
-        if body.max_tokens > _final_ceiling:
-            if _pre_cascade_model_id != model_id:
-                _final_message += (
-                    f" (This request was rerouted from '{_pre_cascade_model_id}' "
-                    f"to '{model_id}' before this check ran, so this limit is "
-                    f"'{model_id}'s, not the model you named.)"
-                )
-            # Nothing left this process — the provider was never called — so
-            # the reservation is returned, not settled as a zero-cost call.
-            # See the comment on `hold` above.
-            _run_ending(hold.claim_not_submitted())
-            raise HTTPException(
-                status_code=400,
-                detail={"type": "invalid_request_error", "message": _final_message},
+    _final_ceiling, _final_message = max_output_tokens_rejection(
+        _entry, body.max_tokens, model_id,
+    )
+    if body.max_tokens > _final_ceiling:
+        if _pre_cascade_model_id != model_id:
+            _final_message += (
+                f" (This request was rerouted from '{_pre_cascade_model_id}' "
+                f"to '{model_id}' before this check ran, so this limit is "
+                f"'{model_id}'s, not the model you named.)"
             )
+        # Nothing left this process — the provider was never called — so
+        # the reservation is returned, not settled as a zero-cost call.
+        # See the comment on `hold` above.
+        _run_ending(hold.claim_not_submitted())
+        raise HTTPException(
+            status_code=400,
+            detail={"type": "invalid_request_error", "message": _final_message},
+        )
 
     # #387: a `thinking.type` Bedrock's own schema for THIS model rejects (e.g.
     # `"enabled"` on a model that only accepts `"adaptive"`) must 400 here, before

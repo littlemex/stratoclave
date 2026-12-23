@@ -919,26 +919,34 @@ def chat_completions(
     # a fact about the request, not a routing accident. `_cascaded_from_
     # model_id` lets the message below name the reroute when one actually
     # happened.
-    if _capability_entry is not None:
-        _final_ceiling, _final_message = max_output_tokens_rejection(
-            _capability_entry, _requested_out, model_id, param=_requested_max_output_param(body),
-        )
-        if _requested_out > _final_ceiling:
-            if _cascaded_from_model_id is not None:
-                _final_message += (
-                    f" (This request was rerouted from '{_cascaded_from_model_id}' "
-                    f"to '{model_id}' before this check ran, so this limit is "
-                    f"'{model_id}'s, not the model you named.)"
-                )
-            # Nothing left this process — the provider was never called — so
-            # the reservation is returned, not settled as a zero-cost call.
-            # See the comment on `hold` above.
-            _run_ending(hold.claim_not_submitted())
-            raise HTTPException(status_code=400, detail={"error": {
-                "message": _final_message,
-                "type": "invalid_request_error",
-                "code": "max_tokens_exceeds_model_limit",
-            }})
+    #
+    # Called UNCONDITIONALLY on `_capability_entry`, including when it is
+    # `None` — see `mvp.anthropic.messages`'s identical comment at its own
+    # sibling check for why: `max_output_tokens_rejection(None, ...)` already
+    # falls back to the UNCONFIRMED ceiling rather than skipping, and skipping
+    # here (the removed early check's `if entry is not None` guard used to
+    # make this harmless) would now silently fail OPEN to the much larger
+    # Pydantic absolute guard instead, on the ONLY ceiling check this route
+    # has left for a `messages` request.
+    _final_ceiling, _final_message = max_output_tokens_rejection(
+        _capability_entry, _requested_out, model_id, param=_requested_max_output_param(body),
+    )
+    if _requested_out > _final_ceiling:
+        if _cascaded_from_model_id is not None:
+            _final_message += (
+                f" (This request was rerouted from '{_cascaded_from_model_id}' "
+                f"to '{model_id}' before this check ran, so this limit is "
+                f"'{model_id}'s, not the model you named.)"
+            )
+        # Nothing left this process — the provider was never called — so
+        # the reservation is returned, not settled as a zero-cost call.
+        # See the comment on `hold` above.
+        _run_ending(hold.claim_not_submitted())
+        raise HTTPException(status_code=400, detail={"error": {
+            "message": _final_message,
+            "type": "invalid_request_error",
+            "code": "max_tokens_exceeds_model_limit",
+        }})
 
     # #387: same check as `mvp.anthropic.messages` (see its own comment) — a
     # `thinking.type` this model's registry entry declares it does not accept
