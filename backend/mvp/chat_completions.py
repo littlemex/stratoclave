@@ -558,12 +558,35 @@ def chat_completions(
     except ValueError as e:
         raise HTTPException(status_code=400, detail={"error": {"message": str(e), "type": "invalid_request_error", "code": "invalid_model"}})
     # `resolve_model` resolves the WHOLE registry, including entries this route
-    # cannot serve: self-hosted vLLM entries (`served_by="vllm"`) have no Bedrock
-    # region or the OpenAI-compatible endpoint endpoint, and virtual semantic-router pool entries are
-    # candidate-chain placeholders that must never be a charge-of-record model.
-    # The old Claude-only resolver excluded both by accident; now it is explicit.
-    if getattr(entry, "served_by", "bedrock") != "bedrock" or getattr(entry, "virtual", False):
-        raise HTTPException(status_code=400, detail={"error": {"message": f"model '{body.model}' is not servable by this route", "type": "invalid_request_error", "code": "invalid_model"}})
+    # cannot serve at all: a virtual semantic-router pool entry is a
+    # candidate-chain placeholder that must never be a charge-of-record
+    # model. The old Claude-only resolver excluded it by accident; now it is
+    # explicit.
+    #
+    # A `served_by="vllm"` entry IS servable here (see the dispatch branches
+    # below, next to `deployment_client().converse(...)` and
+    # `client.converse_stream(...)`) -- but only on the `messages` wire
+    # protocol: `serving/vllm.py`'s `_converse_to_openai` expects a Converse-
+    # shaped kwargs dict, which only the `messages` branch below builds. A
+    # `responses` entry forks into `_openai_chat_completion` further down,
+    # which speaks Bedrock's own OpenAI-Responses surface directly and has no
+    # self-hosted equivalent; a `served_by="vllm", wire_protocol="responses"`
+    # combination (not one any shipped entry uses) stays unservable here for
+    # that reason, not because of `served_by` alone.
+    _entry_served_by = getattr(entry, "served_by", "bedrock")
+    if (
+        _entry_served_by not in ("bedrock", "vllm")
+        or (_entry_served_by == "vllm" and entry.wire_protocol != "messages")
+        or getattr(entry, "virtual", False)
+    ):
+        if _entry_served_by == "vllm" and entry.wire_protocol != "messages":
+            _msg = (
+                f"model '{body.model}' is not servable by this route: self-hosted "
+                f"models require wire_protocol=\"messages\" here"
+            )
+        else:
+            _msg = f"model '{body.model}' is not servable by this route"
+        raise HTTPException(status_code=400, detail={"error": {"message": _msg, "type": "invalid_request_error", "code": "invalid_model"}})
     if entry.wire_protocol not in ("messages", "responses"):
         # Fail fast rather than defaulting to a transport: a new wire_protocol that
         # silently fell through to one of these two would be misrouted.
@@ -932,10 +955,30 @@ def chat_completions(
                     },
                 )
 
+    # Hybrid serving (P0): a served_by="vllm" entry has no route through
+    # `deployment_client().converse()`/`.converse_stream()` at all -- see
+    # `mvp.anthropic.messages`'s identical check for why this is checked HERE
+    # (bypasses the chain/catalog entirely, so the flag/allowlist must be
+    # re-checked) rather than relying on `_build_catalog` the way the
+    # ROUTED (InfraRouter) paths can. Checked against `_capability_entry`
+    # (the FINAL, cascade-resolved model), not the possibly-stale `entry`
+    # resolved before the cascade, for the same reason #395/#387 above use it.
+    _is_vllm = _capability_entry is not None and _capability_entry.served_by == "vllm"
+    if _is_vllm:
+        from .serving import vllm as _vllm
+
+        if not _vllm.endpoint_is_servable(_capability_entry.endpoint_key):
+            _run_ending(hold.claim_not_submitted())
+            raise HTTPException(status_code=400, detail={"error": {
+                "message": f"model '{model_id}' is not currently servable",
+                "type": "invalid_request_error",
+                "code": "invalid_model",
+            }})
+
     if body.stream:
         return StreamingResponse(
             _stream_chat(body, model_id, user, tenants_repo, reservation, kwargs,
-                         entry=entry,
+                         entry=_capability_entry,
                          request_id=ctx.request_id if ctx else None,
                          asserted_task_tag=_asserted_task_tag(ctx),
                          timing=timing),
@@ -962,7 +1005,14 @@ def chat_completions(
             # been billed, before here it cannot have been. See
             # `Hold.provider_call_starting`.
             hold.provider_call_starting()
-            resp = deployment_client().converse(**kwargs)
+            if _is_vllm:
+                from .routing.types import Target as _Target
+
+                target = _Target(model_id=model_id, region="self-hosted", served_by="vllm",
+                                  endpoint_key=_capability_entry.endpoint_key)
+                resp = _vllm.vllm_invoke_blocking(target, kwargs)
+            else:
+                resp = deployment_client().converse(**kwargs)
     except Exception as e:
         _run_ending(hold.claim_unobserved(exc=e))
         from core.error_handler import sanitize_exception_message
@@ -973,11 +1023,21 @@ def chat_completions(
         # call `.get` on `None` and crash inside this `except` block instead of
         # returning the intended 502 -- `bedrock_error_code` checks the shape
         # at every step rather than assuming it.
-        status, message = bedrock_client_error_status_and_message(
-            error_code=bedrock_error_code(e),
-            sanitized_message=sanitize_exception_message(str(e)),
-            forwarded_fields=tuple(sorted((kwargs.get("additionalModelRequestFields") or {}).keys())),
-        )
+        #
+        # `VllmClientError` is split out first, same reasoning as `mvp.
+        # anthropic.messages`'s identical branch: it means the self-hosted
+        # endpoint rejected the REQUEST (a 4xx it returned), not that the
+        # transport failed, and `bedrock_error_code` returning `None` for it
+        # must not fall into the generic "every other non-ClientError
+        # exception here is a 502" path below.
+        if _is_vllm and isinstance(e, _vllm.VllmClientError):
+            status, message = 400, sanitize_exception_message(str(e))
+        else:
+            status, message = bedrock_client_error_status_and_message(
+                error_code=bedrock_error_code(e),
+                sanitized_message=sanitize_exception_message(str(e)),
+                forwarded_fields=tuple(sorted((kwargs.get("additionalModelRequestFields") or {}).keys())),
+            )
         # "invalid_request_error" when the REQUEST was the problem (400): the
         # existing "api_error"/"upstream_error" labels both say "it broke
         # upstream", which is false for a request Bedrock rejected outright and
@@ -1688,6 +1748,25 @@ async def _stream_chat(
         # (today they always match — this path does not go through InfraRouter,
         # so there is no model failover — but keeping model_id load-bearing
         # avoids a silent same-model re-invoke if that ever changes).
+        #
+        # Hybrid serving (P0): `entry` is the FINAL, cascade-resolved
+        # ModelEntry the caller already checked `endpoint_is_servable` for
+        # (see `chat_completions`'s own pre-dispatch check) — a
+        # `served_by="vllm"` entry has no Bedrock `converse_stream` to call
+        # at all, so this is the non-InfraRouter-routed sibling of
+        # `infrarouter._attempt_invoke`'s identical branch. `_invoke` itself
+        # runs under `asyncio.to_thread` already (`_budget_flow.run_stream`'s
+        # `inspect.iscoroutinefunction` check — this is a plain `def`), so
+        # `vllm_invoke`'s own synchronous, blocking HTTP call is made from
+        # the same kind of worker thread the router uses it from.
+        if getattr(entry, "served_by", "bedrock") == "vllm":
+            from .routing.types import Target as _Target
+            from .serving import vllm as _vllm
+
+            marker_payload = {**kwargs, "requestMetadata": request_metadata} if request_metadata else kwargs
+            target = _Target(model_id=model_id, region="self-hosted", served_by="vllm",
+                              endpoint_key=entry.endpoint_key)
+            return _vllm.vllm_invoke(target, marker_payload)
         client = deployment_client()
         marker = {"requestMetadata": request_metadata} if request_metadata else {}
         return client.converse_stream(**{**kwargs, **marker, "modelId": model_id})

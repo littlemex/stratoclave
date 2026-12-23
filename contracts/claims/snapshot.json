@@ -1090,9 +1090,6 @@
   "cl-e8bbe2d2fa24": {
    "first_seen": "seeded from contracts/claims/anchored.json at the point the ratchet was introduced (CONTRACT-claim-coverage item 3)"
   },
-  "cl-e91923a74c6c": {
-   "first_seen": "seeded from contracts/claims/anchored.json at the point the ratchet was introduced (CONTRACT-claim-coverage item 3)"
-  },
   "cl-e9197975739b": {
    "first_seen": "seeded from contracts/claims/anchored.json at the point the ratchet was introduced (CONTRACT-claim-coverage item 3)"
   },
@@ -1659,6 +1656,9 @@
   },
   "cl-6c63835927ea": {
    "first_seen": "docs/DEPLOYMENT.md, Upgrade step: re-run discovery after a rate-card parser fix section (PR #367): states the Caution paragraph's own limit on trusting reconcile --apply's exit code, and the remedy (read the full dry-run output, not only the target profile) that actually matches the risk it names"
+  },
+  "cl-14eb873bb5e6": {
+   "first_seen": "added when docs/ARCHITECTURE.md's chat_completions servability sentence was split to stop overclaiming that the unservable-endpoint rejection (checked after the hold is opened) happens \"before the reservation\" the same way the wire_protocol=responses and virtual-placeholder rejections genuinely do"
   }
  },
  "retired": {
@@ -1911,6 +1911,16 @@
    "disposition": "reworded-to",
    "target": "cl-3753105bd497",
    "why": "merging the VPC BPA pre-flight refusal bullets into one per-condition list (PR #353, STRATOCLAVE_ECS_EGRESS 2-phase migration) folded this general summary sentence into cl-3753105bd497, the more specific lead-in sentence that already states what check_vpc_bpa_compatibility reads and when it runs"
+  },
+  "cl-e91923a74c6c": {
+   "disposition": "reworded-to",
+   "target": "cl-14eb873bb5e6",
+   "why": "the sentence was reworded from \"served_by != bedrock is rejected\" to describe the new, narrower rejection (a served_by=\"vllm\" entry is rejected only on wire_protocol=\"responses\" or when its endpoint is not currently servable; otherwise it is now dispatched) now that a served_by=\"vllm\" entry on wire_protocol=\"messages\" is servable from this route. That rewording (cl-c75512a57507) was itself later split because it overclaimed that the unservable-endpoint rejection happens before the reservation; this retirement's target is updated to the final, live claim (cl-14eb873bb5e6) that still covers the pre-reservation part, rather than left pointing at the intermediate id, which is itself now retired"
+  },
+  "cl-c75512a57507": {
+   "disposition": "reworded-to",
+   "target": "cl-14eb873bb5e6",
+   "why": "the sentence was split: it previously said all three rejection categories (wire_protocol=responses, virtual, and an unservable vLLM endpoint) are rejected \"before the reservation\", which was false for the third -- that check runs after the hold is opened (bypassing the chain/catalog, it must be re-checked inline) and is released via claim_not_submitted(), not avoided outright. The sentence now covers only the two categories that are genuinely pre-reservation; the third moved to its own sentence, which does not use guarantee vocabulary and so carries no separate claim id"
   }
  },
  "detector": {

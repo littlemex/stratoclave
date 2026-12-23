@@ -70,8 +70,25 @@ def _sse_error_type_and_message(e: Exception, body: Any) -> tuple[str, str]:
     "invalid_request_error" on both the Anthropic and OpenAI wire vocabularies,
     not "api_error" (which says the failure was upstream/transport, the thing
     a 502 means).
+
+    A `serving.vllm.VllmClientError` is checked FIRST, ahead of the generic
+    Bedrock-shaped mapping below: it is not a botocore `ClientError`, so
+    `bedrock_error_code(e)` always returns `None` for it (no `.response`
+    attribute), which would otherwise fall into the same "every other
+    ClientError keeps 502" branch as a genuine connect failure or read
+    timeout -- `VllmClientError` means the self-hosted endpoint itself
+    rejected the REQUEST (a 4xx it returned, e.g. prompt + max_tokens over
+    its own `--max-model-len`), which the model was never asked to run and
+    which retrying or failing over cannot fix, exactly the distinction this
+    docstring already draws for a Bedrock `ValidationException`. Importing
+    `serving.vllm` here is safe: that module never imports this one.
     """
     from core.error_handler import sanitize_exception_message
+
+    from .serving.vllm import VllmClientError
+
+    if isinstance(e, VllmClientError):
+        return "invalid_request_error", sanitize_exception_message(str(e))
 
     forwarded = t.additional_model_request_fields(body) or {}
     status, message = t.bedrock_client_error_status_and_message(

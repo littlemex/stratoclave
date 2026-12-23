@@ -57,9 +57,16 @@ _MAX_DELAY_S = 2.0
 # below): the alternative is exactly the bug the round-3 fix closes, where
 # a hang is not always caught within `_FIRST_EVENT_TIMEOUT_S` of this
 # attempt starting. `_peek_first_event` remains a useful backstop for a
-# genuinely hung connection (in particular for the vLLM branch, whose own
-# much tighter `_READ_TIMEOUT_S` in `serving/vllm.py` reaps a dead
-# connection well before this guard would ever need to fire).
+# genuinely hung connection, including for the vLLM branch — `serving/
+# vllm.py`'s own `_READ_TIMEOUT_S` used to be a much tighter, independently
+# chosen 8.0s so a dead self-hosted endpoint was reaped well before this
+# guard would need to fire, but that same short timeout also fired on a
+# merely-slow-but-healthy first token from a real (non-trivial) self-hosted
+# model, indistinguishable from a hang. It is now the SAME
+# `_BEDROCK_READ_TIMEOUT_S` this guard derives from, so a genuinely hung
+# vLLM connection is caught by httpx's own read timeout at roughly the same
+# point this guard would have caught it anyway, rather than needlessly
+# early.
 _FIRST_EVENT_TIMEOUT_S = float(_BEDROCK_READ_TIMEOUT_S)
 
 # Public, because this is now the retry budget the pipeline's reap-timeout

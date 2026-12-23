@@ -1,10 +1,28 @@
 """Self-hosted vLLM serving branch (hybrid serving, P0).
 
-This module is the ENTIRE vLLM transport. It is reachable ONLY from
-``infrarouter._attempt_invoke`` and ONLY when both are true:
+This module is the ENTIRE vLLM transport, reachable from FOUR call sites, only
+one of which goes through InfraRouter:
+
+  * ``infrarouter._attempt_invoke`` calls ``vllm_invoke`` for the streaming
+    branch of `anthropic.messages` (`_stream_messages`'s `_invoke` always
+    calls `routing.route_stream`, for every `served_by`, Bedrock or vLLM
+    alike — unchanged by hybrid serving).
+  * `chat_completions.chat_completions`'s streaming branch (`_stream_chat`'s
+    `_invoke`) calls ``vllm_invoke`` DIRECTLY, bypassing InfraRouter, for the
+    same reason the two non-streaming branches below do — see
+    `_stream_chat`'s own comment. (Unlike `anthropic.messages`, this route's
+    streaming dispatch is NOT routed for a vLLM entry; it IS still routed,
+    through `deployment_client().converse_stream()`, for a Bedrock one.)
+  * Both routes' NON-streaming branches call ``vllm_invoke_blocking``
+    DIRECTLY — neither goes through the router at all (see
+    `vllm_invoke_blocking`'s own docstring).
+
+Every one of the four is reachable ONLY when both are true:
 
   * ``HYBRID_SERVING_ENABLED=true`` on the ECS task, AND
-  * the committed ``Target.served_by == "vllm"``.
+  * the committed ``Target.served_by == "vllm"`` (the two routed-or-direct
+    STREAMING call sites) / the resolved ``ModelEntry.served_by == "vllm"``
+    (the two DIRECT non-streaming call sites).
 
 With the flag off (the shipped default) and every registry entry defaulting
 ``served_by="bedrock"``, nothing here is imported on the hot path and no HTTP
@@ -89,21 +107,77 @@ def hybrid_serving_enabled() -> bool:
 class VllmClientError(Exception):
     """A 4xx from the vLLM endpoint: a malformed/unservable REQUEST (bad params,
     an old build rejecting stream_options, ...). Routes to FATAL in classify()
-    because retrying or failing over an invalid request cannot help."""
+    because retrying or failing over an invalid request cannot help.
+
+    `status_code` is the HTTP status this maps to for the LEDGER only
+    (`provider_outcome.classify_exception` reads it via `classify_http_
+    status`, the SAME function `chat_completions.py`'s other OpenAI-
+    compatible proxy already uses for an identical shape). It does NOT
+    change what the caller sees -- every call site still reports this as a
+    flat 400 `invalid_request_error` regardless of the real status, on
+    purpose: a self-hosted endpoint's 401/403 (operator auth misconfigured
+    on the server side) is not the CALLER's request being invalid, but
+    billing it as a refused-before-inference attempt is still correct
+    regardless of whose fault the refusal was. Widening the caller-facing
+    status to match would be a separate change this one does not make.
+    Defaults to 400 because every site that raises this WITHOUT reading a
+    real response -- `_converse_to_openai`'s tool/non-text checks, an
+    unknown `endpoint_key` -- is itself a request-shaped refusal, never a
+    request this process actually sent. The one site that DID read a real
+    response (`status >= 400` below) passes the status it read instead."""
+
+    def __init__(self, message: str, *, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
-# Connect fast, with a read timeout kept a small, fixed number of seconds —
-# well UNDER the router's first-event backstop (infrarouter._FIRST_EVENT_
-# TIMEOUT_S, sized for Bedrock's own documented worst case, not vLLM's) —
-# so a 200-that-never-chunks endpoint is reaped by httpx's own read timeout
-# long before the router's guard would ever need to fire. The reader thread
-# is blocked in the socket read and only checks its stop signal between
-# frames, so the socket read timeout (not the stop flag) is the real leak
-# bound: keeping this short means the thread + pooled connection are
-# released promptly rather than pinned for tens of seconds, regardless of
-# how large the router's own guard is.
-_CONNECT_TIMEOUT_S = 2.0
-_READ_TIMEOUT_S = 8.0
+# This used to be a small, fixed pair (2.0 / 8.0) picked only to be "well
+# under" the router's first-event backstop (infrarouter._FIRST_EVENT_TIMEOUT_S,
+# itself derived from `_bedrock_clients.READ_TIMEOUT_SECONDS` — "sized for
+# Bedrock's own documented worst case before a first token"), so a dead
+# connection would be reaped quickly. That reasoning conflates two different
+# things: how fast a GENUINELY dead connection should be noticed, and how long
+# a REAL model is allowed to take before its first token. httpx's `read`
+# timeout bounds the gap before every frame, including the very first one — on
+# a self-hosted endpoint serving a real, non-trivial model (as opposed to the
+# tiny one `docs/LOCAL_MODELS.md`'s laptop walkthrough uses), prefill under
+# load can easily take longer than 8 seconds, and this timeout firing on a
+# merely-slow-but-healthy request is indistinguishable, to the router, from
+# the endpoint being dead: both raise `TimeoutError` -> FAILOVER. The
+# first-event commit's own module docstring already says this translation is
+# "deliberately symmetric with the Bedrock stream's commit point" — the
+# tolerance for a slow-but-real first token should be symmetric too, not a
+# second, independently-chosen number a fraction of the size. Importing
+# `_bedrock_clients`'s own constants (not duplicating their values) means a
+# future change to Bedrock's own budget cannot silently leave this module
+# holding a stale copy the way the old 2.0/8.0 pair never tracked anything.
+#
+# This is not a free trade. The read timeout is ALSO the bound on how long a
+# connection that accepted the TCP handshake but then never answers (not
+# "dead", just silent) stays open before `_translate_sse`'s `finally` closes
+# it — that bound rises from 8s to `_BEDROCK_READ_TIMEOUT_S` (120s at the time
+# of writing) too, including after the CLIENT has disconnected (the pooled
+# httpx client has no idea the caller went away until its own read times
+# out). A single-target vLLM chain exhausting and failing over to Bedrock
+# after a dead self-hosted endpoint now takes up to 120s instead of up to 8s
+# before the caller sees anything. Both costs are accepted, not overlooked:
+# a slow-but-real first token wrongly timing out and failing a request that
+# would have succeeded is judged worse than a dead endpoint being noticed
+# more slowly, for the same reason the router's own first-event backstop is
+# sized this large for Bedrock. The CONNECT timeout is raised from 2.0s to
+# `_BEDROCK_CONNECT_TIMEOUT_S` (10s) for the same "track one source of
+# truth, don't hold a second independently-chosen number" reason, not
+# because a TCP handshake to a healthy self-hosted endpoint plausibly takes
+# anywhere near 10s — that number has no slow-prefill justification of its
+# own the way the read timeout does; it only has to not be the one case this
+# file goes back to duplicating a value nothing else tracks.
+from .._bedrock_clients import (  # noqa: E402 — after the module docstring/imports above
+    CONNECT_TIMEOUT_SECONDS as _BEDROCK_CONNECT_TIMEOUT_S,
+    READ_TIMEOUT_SECONDS as _BEDROCK_READ_TIMEOUT_S,
+)
+
+_CONNECT_TIMEOUT_S = float(_BEDROCK_CONNECT_TIMEOUT_S)
+_READ_TIMEOUT_S = float(_BEDROCK_READ_TIMEOUT_S)
 
 _ENDPOINTS: Optional[dict[str, str]] = None
 _endpoints_lock = threading.Lock()
@@ -208,12 +282,27 @@ def _client_for(endpoint_key: str) -> tuple[httpx.Client, str]:
 
 # --------------------------------------------------------------------------
 # Converse payload -> OpenAI chat.completions (text + system + inferenceConfig).
-# P0 does NOT map tools/multimodal: a request carrying those makes a vLLM entry
-# unservable at resolve time (pre-reserve), so this branch only ever sees plain
-# text turns. We assert that here as a defensive backstop, not a feature.
+# P0 does NOT map tools/multimodal: this branch only ever handles plain text
+# turns, and `_converse_to_openai` below REJECTS (raises `VllmClientError`,
+# the same "a malformed/unservable REQUEST" taxonomy a 4xx from the endpoint
+# itself gets -- retrying or failing over cannot help either) a `toolConfig`
+# or any non-text content block rather than silently dropping it. There is no
+# pre-reserve filter upstream of this that makes those requests unservable --
+# unlike a Bedrock-only capability check (#387's thinking, #395's
+# max_output_tokens), nothing in `models.py`/`chains.py` inspects a REQUEST'S
+# own `tools`/content shape at resolve time, only the registry ENTRY's static
+# fields, so this assertion is the only place in the whole vLLM path tools or
+# multimodal content is ever actually rejected rather than merely assumed
+# absent by whoever wrote the comment that used to say so here.
 # --------------------------------------------------------------------------
 
 def _converse_to_openai(model_id: str, payload: dict) -> dict:
+    if payload.get("toolConfig"):
+        raise VllmClientError(
+            "vllm: tool use is not supported on a self-hosted (served_by=\"vllm\") "
+            "entry; resend without `tools`/`tool_choice`"
+        )
+
     messages: list[dict] = []
     system = payload.get("system")
     if system:
@@ -229,11 +318,44 @@ def _converse_to_openai(model_id: str, payload: dict) -> dict:
         role = m.get("role", "user")
         content = m.get("content", "")
         if isinstance(content, list):
-            # P0: text-only. Non-text blocks should have been filtered pre-reserve.
-            text = "".join(
-                b.get("text", "") for b in content
-                if isinstance(b, dict) and "text" in b
-            )
+            # Every block must be plain text, OR one of two shapes that carry
+            # no content of their own and are safe to drop silently:
+            #   - `cachePoint`: a zero-byte prompt-cache marker (Anthropic's
+            #     `cache_control` becomes exactly this in `anthropic.py`'s
+            #     Messages->Converse translation) -- there is no text to lose,
+            #     only a caching HINT this endpoint has no cache to honour.
+            #   - `reasoningContent`: a PRIOR turn's thinking echoed back by
+            #     the caller for conversation history, not new content the
+            #     caller is asking this request to use -- the visible answer
+            #     from that same turn is its own separate `text` block and is
+            #     kept; only the hidden reasoning trace is dropped, and this
+            #     endpoint cannot replay it as hidden state regardless.
+            # A `toolUse`/`toolResult`/image block, by contrast, silently
+            # rendered as empty text would be a request the caller believes
+            # included that turn's real content, losing it without a trace
+            # (the exact shape of defect C13.1 names for a dropped
+            # parameter). Reject rather than drop: this can only be reached
+            # via a PRIOR turn still carrying tool content even when the
+            # CURRENT request's own `tools` is absent (an agentic loop
+            # continuing a conversation that used tools earlier), since the
+            # `toolConfig` check above already catches a request that
+            # declares `tools` on this turn.
+            _safe_to_drop = ("cachePoint", "reasoningContent")
+            _non_text = [
+                b for b in content
+                if not (isinstance(b, dict) and ("text" in b or any(k in b for k in _safe_to_drop)))
+            ]
+            if _non_text:
+                raise VllmClientError(
+                    "vllm: non-text content ({}) is not supported on a "
+                    "self-hosted (served_by=\"vllm\") entry".format(
+                        ", ".join(sorted({
+                            next(iter(b.keys() - {"text"}), "unknown") for b in _non_text
+                            if isinstance(b, dict)
+                        })) or "unknown"
+                    )
+                )
+            text = "".join(b.get("text", "") for b in content)
         else:
             text = str(content)
         messages.append({"role": role, "content": text})
@@ -412,7 +534,7 @@ def vllm_invoke(target, payload: dict) -> dict:
             resp.close()
         finally:
             cm.__exit__(None, None, None)
-        raise VllmClientError(f"vllm {status}")
+        raise VllmClientError(f"vllm {status}", status_code=status)
 
     def _stream() -> Iterator[dict]:
         try:
@@ -424,3 +546,72 @@ def vllm_invoke(target, payload: dict) -> dict:
                 pass
 
     return {"stream": _stream(), "ResponseMetadata": {"HTTPStatusCode": status}}
+
+
+def vllm_invoke_blocking(target, payload: dict) -> dict:
+    """Synchronous, NON-streaming vLLM invoke: the same request `vllm_invoke`
+    makes, drained into a single Converse ``converse()``-shaped response dict
+    (``{"output": {"message": {...}}, "stopReason": ..., "usage": {...}}``)
+    instead of a blocking generator.
+
+    This exists because `anthropic.messages`'s and `chat_completions.
+    chat_completions`'s non-streaming branches both call the provider
+    DIRECTLY (``_bedrock_client().converse(**kwargs)`` /
+    ``deployment_client().converse(**kwargs)``) rather than through
+    InfraRouter's ``_attempt_invoke`` — the same way `chat_completions`'s
+    own STREAMING sibling (`_stream_chat`) now also dispatches a vLLM entry
+    directly rather than through the router (only `anthropic.messages`'s
+    streaming branch still reaches `vllm_invoke` via the router for every
+    `served_by`, unchanged by hybrid serving — see this module's own
+    docstring). There is no Converse-shaped non-streaming call on the vLLM
+    side to delegate to, so this drains `vllm_invoke`'s own translated event
+    sequence instead of duplicating the HTTP/SSE handling above it.
+
+    Raises the SAME exception taxonomy as `vllm_invoke`: everything up to
+    and including `_translate_sse`'s own translations (connect failure,
+    timeout, 5xx/429, 4xx, a malformed frame, a mid-stream disconnect, an
+    empty stream) surfaces here exactly as it would to a caller iterating
+    `vllm_invoke`'s stream directly — this function's `for` loop is that
+    iteration, just eager rather than lazy. A caller already prepared to
+    translate those exceptions via `bedrock_error_code`'s "no `.response`
+    attribute -> `None`" fallback (every non-streaming Bedrock route already
+    is, for the identical `ReadTimeoutError`/`ConnectionClosedError` case)
+    needs no new branch for this function specifically.
+
+    No usage chunk read (a clean stream that ended before the self-hosted
+    server's own final `usage` frame — `docs/LOCAL_MODELS.md`'s "local
+    server stopped mid-flight" case) -> no `"usage"` key in the returned
+    dict at all, never a zero. Settling a vanished usage block as zero would
+    be the exact "billed call recorded as free and fully observed" defect
+    `anthropic.messages`'s own comment on this state warns against; omitting
+    the key lets that EXISTING "upstream response carried no readable usage"
+    502 + `claim_unobserved` handling run unchanged, the same as it already
+    does for a Bedrock `converse()` response with an absent/malformed usage
+    block.
+    """
+    resp = vllm_invoke(target, payload)
+    text_parts: list[str] = []
+    stop_reason_bedrock = "end_turn"
+    usage: Optional[dict] = None
+    for event in resp["stream"]:
+        if "contentBlockDelta" in event:
+            text = event["contentBlockDelta"].get("delta", {}).get("text")
+            if text:
+                text_parts.append(text)
+        elif "messageStop" in event:
+            stop_reason_bedrock = event["messageStop"].get("stopReason", stop_reason_bedrock)
+        elif "metadata" in event:
+            usage = event["metadata"].get("usage")
+    out: dict = {
+        "output": {
+            "message": {
+                "role": "assistant",
+                "content": [{"text": "".join(text_parts)}] if text_parts else [],
+            },
+        },
+        "stopReason": stop_reason_bedrock,
+        "ResponseMetadata": resp.get("ResponseMetadata", {}),
+    }
+    if usage is not None:
+        out["usage"] = usage
+    return out

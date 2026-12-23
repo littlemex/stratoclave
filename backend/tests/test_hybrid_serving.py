@@ -23,10 +23,50 @@ import json
 
 import pytest
 
+from mvp import _bedrock_clients
 from mvp.routing import chains
 from mvp.routing.classify import classify
 from mvp.routing.types import Disposition, Target
 from mvp.serving import vllm
+
+
+# --------------------------------------------------------------------------
+# Read/connect timeout (first-event budget symmetry with Bedrock)
+# --------------------------------------------------------------------------
+
+def test_vllm_timeouts_are_derived_from_bedrocks_own_budget_not_a_second_number():
+    """These used to be an independently-chosen 2.0/8.0 pair, short enough
+    that a real (non-trivial) self-hosted model's first token under load
+    could exceed it and fail over as if the endpoint were dead. They must
+    track `_bedrock_clients`'s own constants -- the same documented
+    "longest plausible silent stretch before a first token" the router's own
+    `_FIRST_EVENT_TIMEOUT_S` derives from -- rather than hold a second, independent
+    copy that can silently drift back to something too short."""
+    assert vllm._CONNECT_TIMEOUT_S == float(_bedrock_clients.CONNECT_TIMEOUT_SECONDS)
+    assert vllm._READ_TIMEOUT_S == float(_bedrock_clients.READ_TIMEOUT_SECONDS)
+    # Not merely equal by coincidence of two small literals: both must be
+    # the real, nontrivial production budget (minutes, not single-digit
+    # seconds) for this assertion to mean what it says.
+    assert vllm._READ_TIMEOUT_S >= 60.0
+
+
+def test_the_real_constructed_client_actually_carries_the_new_timeouts(monkeypatch):
+    """The assertions above compare two MODULE-LEVEL CONSTANTS to each other --
+    they would still pass even if `_client_for` never read `_CONNECT_TIMEOUT_S`/
+    `_READ_TIMEOUT_S` at all (a copy/paste typo using a literal instead of the
+    name, say). This drives the real `_client_for` -- the one function every
+    vLLM call site actually gets its `httpx.Client` from -- and reads the
+    `httpx.Timeout` it built, so a drift between "the constant is right" and
+    "the constant is USED" fails here instead of silently shipping."""
+    monkeypatch.setenv("HYBRID_SERVING_ENABLED", "true")
+    monkeypatch.setenv("STRATOCLAVE_VLLM_ENDPOINTS", json.dumps({"vllm-primary": "http://vsr:8000"}))
+    vllm.reset_for_test()
+    client, _base = vllm._client_for("vllm-primary")
+    try:
+        assert client.timeout.connect == float(_bedrock_clients.CONNECT_TIMEOUT_SECONDS)
+        assert client.timeout.read == float(_bedrock_clients.READ_TIMEOUT_SECONDS)
+    finally:
+        vllm.reset_for_test()
 
 
 # --------------------------------------------------------------------------
@@ -299,6 +339,74 @@ def test_converse_to_openai_maps_system_and_inference():
     assert out["stop"] == ["X"]
 
 
+def test_converse_to_openai_rejects_tool_config_instead_of_silently_dropping_it():
+    """A `toolConfig` key means the CALLER asked for tool use. There is no
+    pre-reserve filter anywhere in `models.py`/`chains.py` that inspects a
+    REQUEST's own `tools` and makes a vLLM entry unservable for carrying them
+    -- only this function's own check does, so this is the one place in the
+    whole vLLM path a tool-bearing request is rejected rather than silently
+    answered as plain text with the tools quietly discarded."""
+    payload = {
+        "messages": [{"role": "user", "content": [{"text": "hi"}]}],
+        "toolConfig": {"tools": [{"toolSpec": {"name": "get_weather"}}]},
+    }
+    with pytest.raises(vllm.VllmClientError, match="tool use"):
+        vllm._converse_to_openai("vllm-llama-3", payload)
+
+
+def test_converse_to_openai_rejects_non_text_content_blocks_instead_of_emitting_them_as_empty():
+    """A `toolUse`/`toolResult` block from an earlier turn of an agentic loop
+    can appear even when the CURRENT request's own top-level `tools` is
+    absent (the check above only catches a request that currently declares
+    `tools`). Silently rendering it as empty text would make that turn's real
+    content vanish without a trace -- the same shape of defect C13.1 names
+    for a dropped parameter -- so it is rejected instead."""
+    payload = {
+        "messages": [{"role": "assistant", "content": [
+            {"toolUse": {"toolUseId": "t1", "name": "get_weather", "input": {}}},
+        ]}],
+    }
+    with pytest.raises(vllm.VllmClientError, match="non-text content"):
+        vllm._converse_to_openai("vllm-llama-3", payload)
+
+
+def test_converse_to_openai_still_accepts_plain_text_only_messages():
+    """The two rejections above must not have widened into rejecting the
+    ordinary case this function exists to serve."""
+    payload = {"messages": [{"role": "user", "content": [{"text": "hi"}]}]}
+    out = vllm._converse_to_openai("vllm-llama-3", payload)
+    assert out["messages"] == [{"role": "user", "content": "hi"}]
+
+
+def test_converse_to_openai_drops_cache_point_blocks_instead_of_rejecting_them():
+    """A `cachePoint` block is a zero-byte prompt-cache marker -- Anthropic's
+    `cache_control` becomes exactly this, ALONGSIDE the text block it marks,
+    in `anthropic.py`'s Messages->Converse translation. It carries no
+    content of its own, so treating it as a `toolUse`/image-shaped non-text
+    block (and rejecting an otherwise ordinary text-only request for it)
+    would be a false positive, not the C13.1 protection the rejection
+    above exists for."""
+    payload = {"messages": [{"role": "user", "content": [
+        {"text": "remember this"}, {"cachePoint": {"type": "default"}},
+    ]}]}
+    out = vllm._converse_to_openai("vllm-llama-3", payload)
+    assert out["messages"] == [{"role": "user", "content": "remember this"}]
+
+
+def test_converse_to_openai_drops_reasoning_content_blocks_instead_of_rejecting_them():
+    """A `reasoningContent` block is a PRIOR turn's thinking echoed back for
+    conversation history, not new content the caller is asking this request
+    to use -- the visible answer from that same turn is its own separate
+    `text` block and must survive; only the hidden reasoning trace is
+    dropped, since this endpoint has no thinking mode to replay it into."""
+    payload = {"messages": [{"role": "assistant", "content": [
+        {"reasoningContent": {"reasoningText": {"text": "2+2 is 4"}}},
+        {"text": "4"},
+    ]}]}
+    out = vllm._converse_to_openai("vllm-llama-3", payload)
+    assert out["messages"] == [{"role": "assistant", "content": "4"}]
+
+
 # --------------------------------------------------------------------------
 # SSE translation -> Bedrock event dicts
 # --------------------------------------------------------------------------
@@ -404,6 +512,55 @@ def test_translate_sse_malformed_usage_numeric_fails_over_not_fatal():
 ])
 def test_vllm_exceptions_classify_correctly(exc, expected):
     assert classify(exc, Target(model_id="m", region="self-hosted")) == expected
+
+
+# --------------------------------------------------------------------------
+# `VllmClientError.status_code` and the billing classification that reads it
+# (`provider_outcome.classify_exception`). The routing classifier above
+# (FATAL vs FAILOVER) answers a DIFFERENT question -- whether to fail over --
+# from the money classifier here, which answers what a failed attempt obliges
+# the pool to hold.
+# --------------------------------------------------------------------------
+
+def test_vllm_client_error_defaults_status_code_to_400():
+    """Every site that raises this WITHOUT reading a real response
+    (`_converse_to_openai`'s tool/non-text checks, an unknown endpoint_key)
+    is itself a request-shaped refusal that never reached the wire -- 400 is
+    the right default for all of them, not a placeholder."""
+    assert vllm.VllmClientError("vllm: tool use is not supported").status_code == 400
+
+
+def test_vllm_client_error_carries_the_real_status_it_was_given():
+    assert vllm.VllmClientError("vllm 404", status_code=404).status_code == 404
+
+
+@pytest.mark.parametrize("status_code,expected_state", [
+    # In `provider_outcome._REJECTION_STATUSES_BY_SHAPE`: a known
+    # request-shaped refusal, refunded immediately.
+    (400, "rejected_pre_inference"),
+    (404, "rejected_pre_inference"),
+    (422, "rejected_pre_inference"),
+    # NOT in that set: an unrecognised 4xx is not assumed cheap, and keeps
+    # the module's own "unknown is expensive by default" posture rather than
+    # being refunded on a guess.
+    (402, "submitted_unsettled"),
+])
+def test_classify_exception_reads_vllm_client_error_status_not_the_generic_catch_all(
+    status_code, expected_state,
+):
+    """Before this, EVERY `VllmClientError` fell into `classify_exception`'s
+    generic catch-all (`SUBMITTED_UNSETTLED`, a kept full-ceiling hold) --
+    the SAME reading as a genuine connect failure or read timeout, even
+    though the endpoint's own 4xx means the request was rejected and never
+    ran. That contradicted `docs/LOCAL_MODELS.md`'s claim that this case
+    "is released the same way" a pre-dispatch 400 is. Reading the status
+    through `classify_http_status` -- the SAME function `chat_completions.
+    py`'s other OpenAI-compatible proxy already uses for an identical shape
+    -- makes the two agree."""
+    from mvp import provider_outcome
+
+    exc = vllm.VllmClientError(f"vllm {status_code}", status_code=status_code)
+    assert provider_outcome.classify_exception(exc) == expected_state
 
 
 # --------------------------------------------------------------------------

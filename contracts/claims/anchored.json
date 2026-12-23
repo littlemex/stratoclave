@@ -1146,11 +1146,6 @@
    "anchor": "boundary:'not' is the limit stated in the sentence"
   },
   {
-   "id": "cl-e91923a74c6c",
-   "claim": "- Entries the route cannot serve are rejected before the reservation: `served_by != \"bedrock\"` (self-hosted vLLM has no Bedrock region) and `virtual` pool placeholders (never a charge-of-record model) return HTTP 400, and an unknown `wire_protocol` returns 500 rather than defaulting to a transport.",
-   "anchor": "contract:C1.3@1c9459ea,C13.1@71541376"
-  },
-  {
    "id": "cl-d0eb970e217d",
    "claim": "Without it an OpenAI-compatible stream carries no usage block, so every streamed request would settle at zero — a full refund of the hold.",
    "anchor": "boundary:'Without' is the limit stated in the sentence"
@@ -2869,6 +2864,12 @@
    "id": "cl-6c63835927ea",
    "claim": "Read the dry run's full printed output before running `--apply`, not only the line for the profile you are chasing, and re-check that profile directly (`GET /api/mvp/admin/discovery/records/<profile_id>`) afterward — a clean exit does not mean every profile came out clean.",
    "anchor": "boundary:'a clean exit does not mean every profile came out clean' is the limit the sentence states for itself; it instructs the operator to read the full dry-run output and re-check the target profile rather than trust the --apply exit code"
+  },
+  {
+   "id": "cl-14eb873bb5e6",
+   "claim": "- Two categories of entry the route cannot serve at all are rejected before the reservation, with HTTP 400: a `served_by == \"vllm\"` entry whose `wire_protocol` is `responses` (there is no self-hosted equivalent of Bedrock's own OpenAI-Responses surface — a vLLM entry is only servable here on `wire_protocol == \"messages\"`, dispatched directly to `backend/mvp/serving/vllm.py` the same way a Bedrock entry is dispatched directly to Bedrock, with no InfraRouter failover either way), and `virtual` pool placeholders (never a charge-of-record model).",
+   "anchor": "contract:C1.3@1c9459ea,C13.1@71541376",
+   "note": "narrowed from the retired cl-c75512a57507: this sentence now covers only the TWO categories genuinely rejected before the reservation (wire_protocol=responses, virtual placeholders); the unservable-endpoint category moved to its own, non-guarantee-worded sentence because it is checked after the hold is opened"
   }
  ]
 }

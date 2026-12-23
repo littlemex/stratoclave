@@ -263,6 +263,29 @@ def classify_exception(exc: BaseException) -> str:
     if _httpx_state is not None:
         return _httpx_state
 
+    # The self-hosted (served_by="vllm") OpenAI-compatible endpoint's own
+    # request-shaped refusal -- raised either because `serving/vllm.py`
+    # already read a response status (an upstream 4xx, `status_code` set to
+    # that real status) or because the LOCAL adapter rejected the request
+    # before any socket was opened (`_converse_to_openai`'s tool/non-text
+    # checks, defaulting to 400 since that refusal is request-shaped too).
+    # Never raised for a connect failure or a dead connection, which raise
+    # `ConnectionError`/`TimeoutError`/`RuntimeError` instead and are
+    # unaffected by this check. Routing it through `classify_http_status`
+    # rather than falling to the catch-all below gives it the SAME reading
+    # `chat_completions.py`'s other OpenAI-compatible proxy already gets for
+    # an identical shape (a status the endpoint returned before any token
+    # could have been generated) -- one taxonomy for "an OpenAI-compatible
+    # endpoint answered with a refusal status", not two. Imported lazily:
+    # `serving.vllm` imports this
+    # module at its own top level (for `marker_headers`), so a module-level
+    # import here would be circular; by the time this function runs, both
+    # modules have already finished loading.
+    from .serving.vllm import VllmClientError
+
+    if isinstance(exc, VllmClientError):
+        return classify_http_status(exc.status_code)
+
     if isinstance(exc, ClientError):
         code = str(exc.response.get("Error", {}).get("Code", ""))
         status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
