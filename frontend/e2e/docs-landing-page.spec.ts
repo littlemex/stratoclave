@@ -30,6 +30,8 @@ const DOCS_URL = pathToFileURL(DOCS).href + '/'
 const JA_NAMES = new Set([
   'hero.v.bedrock',
   'vs.eyebrow',
+  'mc.c.ceiling',
+  'mc.c.thinking',
   'arch.alb',
   'arch.apigw',
   'arch.br',

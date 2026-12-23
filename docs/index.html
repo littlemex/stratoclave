@@ -576,6 +576,9 @@ export OPENAI_API_KEY=$STRATOCLAVE_API_KEY</pre></div>
         <details class="more"><summary data-t="tn.d2">How a key renews itself with no human signing in</summary>
           <div class="body"><p data-t="tn.d2p">A program can swap its own API key for a brand-new one with no human signing in, but only if that key's scopes include permission to renew itself. A key created with no scopes does not get this by default. The old key keeps working until the new one has been used successfully once. Issuing the new key does not switch the old one off, so a lost reply never destroys a working key. Once the new key has taken over, any further use of the old key is treated as a sign it was copied, and the whole chain of keys descended from it is shut down, including the new one. Every chain also has a final expiry date of its own, so renewing over and over cannot keep it alive forever. A short-lived key made to die with one running process can never renew itself, whatever its scopes.</p></div>
         </details>
+        <details class="more"><summary data-t="tn.d3">How a key hands a narrower one to what it spawns</summary>
+          <div class="body"><p data-t="tn.d3p">A caller holding only an API key, with no signed-in session to fall back to and whose own key still allows at least one further generation, can mint a child key that can never exceed it: every scope the child asks for must already be held by the parent, the child's expiry can be no later than the parent's own, and how many further generations may descend from the child must be lower than however many may descend from the parent, and no higher than a fleet-wide depth limit. Every request from a derived key re-checks the whole stored ancestor chain, not only the child's own row, so revoking any ancestor revokes every key descended from it on its very next request.</p><p data-t="tn.d3p2">A job that holds a parent key and regularly replaces the short-lived child key it derived from it — an ephemeral child's own ceiling is 60 minutes — can name the key it is replacing instead of starting a new, unrelated chain of keys. The replacement still cannot be wider than either the parent or the key it replaces, and counts against a separate issuance limit scoped to that one chain rather than the shared allowance every brand-new chain draws from, so replacements in one chain never use up another chain's allowance. The gateway itself never revokes the key being replaced — that stays the caller's own job, on its own schedule.</p></div>
+        </details>
       </div>
     </div>
   </div>
@@ -711,7 +714,7 @@ X-Stratoclave-Attempt-Id: e339...</pre></div>
       <ol class="nm-track" id="nm-track">
         <li><span class="nm-dot"></span><div><b data-t="nm.s1">Discovered</b><span data-t="nm.s1p">Found in your account's Bedrock models, with its price read from AWS.</span></div></li>
         <li><span class="nm-dot"></span><div><b data-t="nm.s2">Candidate</b><span data-t="nm.s2p">An administrator picks it in the console and gives it an alias.</span></div></li>
-        <li><span class="nm-dot"></span><div><b data-t="nm.s3">Probed with a real call</b><span data-t="nm.s3p">One call per mode, sync and stream, and the charge is checked in the ledger.</span><span class="nm-checks" translate="no"><i>sync</i><i>stream</i></span></div></li>
+        <li><span class="nm-dot"></span><div><b data-t="nm.s3">Probed with a real call</b><span data-t="nm.s3p">One call per mode, sync and stream, and the charge is checked in the ledger. Activation also sends requests Bedrock is expected to refuse, and reads the model's real output ceiling and accepted thinking types out of those refusals, so a model promoted this way does not stay on the flat fallback.</span><span class="nm-checks" translate="no"><i>sync</i><i>stream</i></span></div></li>
         <li><span class="nm-dot"></span><div><b data-t="nm.s4">Live</b><span data-t="nm.s4p">Granted to tenants and listed in the gateway's model list. Clients call it by name through the same three APIs.</span></div></li>
       </ol>
       <figure class="browser nm-shot">
@@ -824,6 +827,9 @@ X-Stratoclave-Attempt-Id: e339...</pre></div>
       <details class="more"><summary data-t="how.d4">A new Bedrock model, usually without a release</summary>
         <div class="body"><p data-t="how.d4p">Discovery finds the new model and its price, an operator makes it a candidate, a real probe call confirms the charge actually appears, and then it is activated and granted to tenants. The catalogue is data. A model with a new price still needs its reviewed price row, which ships in a release.</p></div>
       </details>
+      <details class="more"><summary data-t="how.d5">One time limit, not four independent timeouts</summary>
+        <div class="body"><p data-t="how.d5p">The gateway itself waits up to 120 seconds for a model's first token — the longest plausible silent stretch before one arrives. Every timeout in front of it on the deployed path is now computed from that same number instead of each being chosen on its own: CloudFront's origin read timeout is set to exactly 120 seconds (the most the default CloudFront quota allows without a quota increase), the internal load balancer's idle timeout adds a 30-second margin on top of that, and uvicorn's own keep-alive follows the load balancer's value, so the three cannot drift apart. CloudFront's clock on this hop starts before the gateway's own 120-second wait does, so a call whose first token lands very close to the full 120 seconds can still lose a narrow race against that earlier clock; closing that fully needs an actual increase to CloudFront's own service quota for this setting, above its account default.</p></div>
+      </details>
     </div>
     </div></details>
   </div>
@@ -913,9 +919,31 @@ component, under the axioms stated at the top of each test file above.</pre>
       <svg id="models-svg" role="img" aria-labelledby="models-title"><title id="models-title" data-t="models.alt">Three sources, Claude on Amazon Bedrock, OpenAI-compatible models on Amazon Bedrock, and a self-hosted OpenAI-compatible endpoint, pass through the same reserve and settle and are recorded in one ledger. The self-hosted path is off by default.</title></svg>
       <div hidden><span data-t="models.l1">Claude on Amazon Bedrock</span><span data-t="models.l1s">Converse API, with region failover</span><span data-t="models.l2">OpenAI-compatible on Bedrock</span><span data-t="models.l2s">GPT family, Grok</span><span data-t="models.l3">Your GPU or local LLM</span><span data-t="models.l3s">vLLM, Ollama, any OpenAI-compatible server</span><span data-t="models.m1">Bedrock Claude</span><span data-t="models.m2">Bedrock GPT, Grok</span><span data-t="models.m3">local LLM</span><span data-t="models.gw">reserve</span><span data-t="models.gw2">rate, settle</span><span data-t="models.ledger">One ledger</span></div>
       <div class="note"><svg width="18" height="18" aria-hidden="true" style="flex:none;margin-top:2px"><rect x="2" y="2" width="14" height="14" fill="none" stroke="var(--accent)" stroke-width="2" stroke-dasharray="3 2"/></svg>
-        <div data-t="models.note"><b>Off by default.</b> The self-hosted transport is switched on with <code>HYBRID_SERVING_ENABLED</code>, and it only calls endpoints the operator lists in <code>STRATOCLAVE_VLLM_ENDPOINTS</code>. Your own hardware has no list price, so calls are rated at the cost-recovery rate the operator sets. Today it serves streaming <code>/v1/messages</code> calls (checked end to end with Ollama on a laptop); non-streaming calls and <code>/v1/chat/completions</code> still go to Bedrock only.</div>
+        <div data-t="models.note"><b>Off by default.</b> The self-hosted transport is switched on with <code>HYBRID_SERVING_ENABLED</code>, and it only calls endpoints the operator lists in <code>STRATOCLAVE_VLLM_ENDPOINTS</code>. Your own hardware has no list price, so calls are rated at the cost-recovery rate the operator sets. Self-hosted models can be called through <code>/v1/messages</code>, streaming or not, and through <code>/v1/chat/completions</code> when a request is translated to that same Messages shape (the streaming <code>/v1/messages</code> path was checked end to end against Ollama on a laptop; the other two were checked through the same production router code against a mocked endpoint, not a live model). Self-hosted models are not available through the OpenAI Responses API that <code>codex</code> uses; that surface only calls Bedrock. Connect and read timeouts for a self-hosted endpoint are derived from the same read timeout the Bedrock client uses, not a separate, shorter pair.</div>
       </div>
       <p style="margin:14px 0 0;font-size:15px"><a href="https://github.com/littlemex/stratoclave/blob/main/docs/LOCAL_MODELS.md" data-t="models.link">Set up a local model: docs/LOCAL_MODELS.md</a></p>
+    </div>
+
+    <div class="sec-head rv" id="capabilities" style="margin-top:56px">
+      <div class="eyebrow" data-t="mc.eyebrow">Declared per model</div>
+      <h2 data-t="mc.h">Output ceilings and accepted thinking types are recorded per model.</h2>
+      <p class="lede" data-t="mc.lede">Models differ in how much they can write and in which <code>thinking.type</code> settings they accept: <code>enabled</code>, <code>adaptive</code>, or <code>disabled</code>. Claude Opus 4.1 stops at 32,000 output tokens; Claude Sonnet 5 allows 128,000. One shared default cannot describe both.</p>
+    </div>
+    <div class="table-scroll rv"><table class="rows wrapcells">
+      <thead><tr><th data-t="mc.c.model">model</th><th data-t="mc.c.ceiling">max_output_tokens</th><th data-t="mc.c.thinking">thinking_types</th></tr></thead>
+      <tbody>
+        <tr><td translate="no">claude-sonnet-5</td><td class="mono">128,000</td><td translate="no">adaptive, disabled</td></tr>
+        <tr><td translate="no">claude-opus-5-6</td><td class="mono">128,000</td><td translate="no">adaptive</td></tr>
+        <tr><td translate="no">claude-opus-4-1</td><td class="mono">32,000</td><td translate="no">disabled, enabled</td></tr>
+        <tr><td data-t="mc.vllmrow">your self-hosted entry</td><td data-t="mc.required">required, no fallback</td><td data-t="mc.computed">computed: disabled only</td></tr>
+      </tbody>
+    </table></div>
+    <p class="muted" style="font-size:13px;margin:10px 2px 0" data-t="mc.measured">Every Bedrock figure here was confirmed live (<code>converse</code> and <code>InvokeModel</code>, us-east-1, 2026-12-23): the stated ceiling accepted and one token over it refused with Bedrock's own <code>ValidationException</code>, and each declared thinking type tried against the model directly and accepted.</p>
+    <div class="chips rv" style="margin-top:20px">
+      <div class="chip"><b data-t="mc.c1">Unconfirmed models use a fixed default</b><span data-t="mc.c1p">Without a confirmed ceiling, the gateway assumes 65,536 tokens rather than the highest ceiling ever confirmed on any model. The model's real ceiling may be lower, in which case Bedrock itself can still refuse the request even though the gateway let it through.</span></div>
+      <div class="chip"><b data-t="mc.c2">Routed to a model that fits, not just checked after</b><span data-t="mc.c2p">If the model you named cannot handle the requested output length or thinking type, the gateway selects another model your policy already allows that can, before opening a reservation against either one. If none can, the request is refused naming the ceiling and accepted types the gateway has on record for the model it ended up at.</span></div>
+      <div class="chip"><b data-t="mc.c3">A self-hosted entry must declare its own ceiling</b><span data-t="mc.c3p">The 65,536 default was chosen for Bedrock models and says nothing about your own server's limit (<code>--max-model-len</code> in vLLM), so a <code>served_by: "vllm"</code> entry with no <code>max_output_tokens</code> fails to load, the same way a missing <code>endpoint_key</code> already does.</span></div>
+      <div class="chip"><b data-t="mc.c4">A self-hosted entry cannot declare thinking types</b><span data-t="mc.c4p">This adapter never forwards <code>thinking</code> to a self-hosted endpoint, so letting an entry declare a type here would accept a request and silently drop the capability it was charged for. The registry records this field as <code>disabled</code> for every such entry instead, so a caller asking for any other type is routed to another allowed model that can serve it, if there is one, and otherwise refused before the model is ever called; a refusal like this releases the reservation opened for that attempt rather than settling it.</span></div>
     </div>
 
     <div class="sec-head rv" id="residency" style="margin-top:56px">
@@ -1337,7 +1365,7 @@ Object.assign(window.__JA, {
 'models.l2': 'Bedrock の OpenAI 互換モデル', 'models.l2s': 'GPT ファミリー、Grok',
 'models.l3': '手元の GPU やローカル LLM', 'models.l3s': 'vLLM、Ollama など OpenAI 互換のサーバー',
 'models.gw': '確保', 'models.gw2': '値付け、精算', 'models.ledger': '1 つの台帳',
-'models.note': '<b>既定では無効です。</b>自前のモデルへの経路は <code>HYBRID_SERVING_ENABLED</code> で有効にし、運用者が <code>STRATOCLAVE_VLLM_ENDPOINTS</code> に載せたエンドポイントだけを呼びます。自前のハードウェアには定価がないので、運用者が決めた原価回収の単価で値付けします。いまはストリーミングの <code>/v1/messages</code> がこの経路を通ります (ノート PC 上の Ollama で、確保から精算まで確認済み)。ストリーミングでない呼び出しと <code>/v1/chat/completions</code> は、まだ Bedrock にしか向きません。',
+'models.note': '<b>既定では無効です。</b>自前のモデルへの経路は <code>HYBRID_SERVING_ENABLED</code> で有効にし、運用者が <code>STRATOCLAVE_VLLM_ENDPOINTS</code> に載せたエンドポイントだけを呼びます。自前のハードウェアには定価がないので、運用者が決めた原価回収の単価で値付けします。自前のモデルは、ストリーミングか否かを問わず <code>/v1/messages</code> から呼び出せ、同じ Messages の形に変換されるリクエストであれば <code>/v1/chat/completions</code> からも呼び出せます (ストリーミングの <code>/v1/messages</code> 経路はノート PC 上の実際の Ollama に対して確保から精算まで確認済みです。残りの 2 つは同じ本番ルーターのコードを、実モデルではなくモックしたエンドポイント相手に通して確認しただけです)。codex が使う OpenAI の Responses API からは自前のモデルを呼べません。その面は常に Bedrock だけを呼びます。自前のエンドポイントの接続と読み取りのタイムアウトは、別に決めた短い数値ではなく、Bedrock クライアントが使うのと同じ読み取りタイムアウトから導かれます。',
 'models.link': 'ローカルモデルのつなぎ方: docs/LOCAL_MODELS.md',
 
 'tools.eyebrow': 'いまのツールのままで',
@@ -1616,7 +1644,7 @@ Object.assign(window.__JA, {
 'proof.y1': '確保と精算で、同じ金額を二重に計上することはありません。',
 'proof.y2': '確保額が実費の上界になっていれば、条件付き書き込みだけで上限は破られません。ドルのプールを持つテナントでは、この上界での確保が既定で有効です。',
 'proof.n3': 'リクエストの大きさからは上限を見積もれないトークン。画素数に比例する画像のトークンと、サーバー側のツールの結果です。',
-'models.note': '<b>既定では無効です。</b>自前のモデルへの経路は <code>HYBRID_SERVING_ENABLED</code> で有効にし、運用者が <code>STRATOCLAVE_VLLM_ENDPOINTS</code> に載せたエンドポイントだけを呼びます。自前のハードウェアには定価がないので、運用者が決めた原価回収の単価で値付けします。いまはストリーミングの <code>/v1/messages</code> がこの経路を通ります (ノート PC 上の Ollama で、確保から精算まで確認済み)。ストリーミングでない呼び出しと <code>/v1/chat/completions</code> は、現時点では Bedrock のみです。',
+'models.note': '<b>既定では無効です。</b>自前のモデルへの経路は <code>HYBRID_SERVING_ENABLED</code> で有効にし、運用者が <code>STRATOCLAVE_VLLM_ENDPOINTS</code> に載せたエンドポイントだけを呼びます。自前のハードウェアには定価がないので、運用者が決めた原価回収の単価で値付けします。自前のモデルは、ストリーミングか否かを問わず <code>/v1/messages</code> から呼び出せ、同じ Messages の形に変換されるリクエストであれば <code>/v1/chat/completions</code> からも呼び出せます (ストリーミングの <code>/v1/messages</code> 経路はノート PC 上の実際の Ollama に対して確保から精算まで確認済みです。残りの 2 つは同じ本番ルーターのコードを、実モデルではなくモックしたエンドポイント相手に通して確認しただけです)。codex が使う OpenAI の Responses API からは自前のモデルを呼べません。その面は常に Bedrock だけを呼びます。自前のエンドポイントの接続と読み取りのタイムアウトは、別に決めた短い数値ではなく、Bedrock クライアントが使うのと同じ読み取りタイムアウトから導かれます。',
 'm.h': 'Bedrock の請求を、実際に測った。',
 'm.lede': 'ゲートウェイを使うかどうかに関係なく役に立つ、3 つの実測結果です。予算のコードがいまの形をしている理由でもあります。',
 'lim.s': '既知の制限',
@@ -1655,7 +1683,7 @@ Object.assign(window.__JA, {
 'nm.lede': 'ゲートウェイはアカウントの Bedrock のモデル一覧と AWS 自身の価格 API を読み、新しいモデルを候補としてコンソールに表示します。管理者が実際に 1 回呼んで確かめ、昇格させると、約 1 分ですべてのゲートウェイに組み込まれます。コードの変更も再デプロイも要りません。いまある予算、枠、タグは、最初のリクエストからそのまま効きます。',
 'nm.s1': '発見', 'nm.s1p': 'アカウントの Bedrock のモデルから見つけ、価格を AWS から読み込みます。',
 'nm.s2': '候補', 'nm.s2p': '管理者がコンソールで選び、呼び出し用の名前を付けます。',
-'nm.s3': '実際に呼んで確認', 'nm.s3p': '同期とストリーミングで 1 回ずつ呼び、台帳に課金が記録されることを確かめます。',
+'nm.s3': '実際に呼んで確認', 'nm.s3p': '同期とストリーミングで 1 回ずつ呼び、台帳に課金が記録されることを確かめます。昇格の処理はさらに、Bedrock が拒否するはずのリクエストを別途送り、その拒否から実際の出力上限と受け付ける思考の種類を読み取るので、この経路で昇格したモデルは固定のフォールバック値のままにはなりません。',
 'nm.s4': '利用開始', 'nm.s4p': 'テナントに付与され、ゲートウェイのモデル一覧に載ります。クライアントは同じ 3 つの API から名前で呼べます。',
 'nm.shot': 'コンソールのモデル発見画面。2 つの候補モデルについて、呼び出し方式ごとの確認状態を表示している。',
 'nm.d': 'リリースが必要になる場合',
@@ -1703,6 +1731,31 @@ Object.assign(window.__JA, {
   'ag.c3p': '<code>stratoclave api-key revoke &lt;key_id&gt;</code> は、人の鍵でもエージェントのラッパーの鍵でも失効させます。失効は次の呼び出しから効きます。',
   'ag.c4': '専用の管理画面はいらない',
   'ag.c4p': 'エージェントの鍵も、人の鍵と同じ ApiKeys テーブルの 1 行で、同じ監査ログに書かれます。別に動かすものはありません。',
+});
+Object.assign(window.__JA, {
+  'mc.eyebrow': 'モデルごとに申告する',
+  'mc.h': '出力上限と受け付ける思考の種類は、モデルごとに記録する。',
+  'mc.lede': 'モデルによって書ける量も、受け付ける <code>thinking.type</code> (<code>enabled</code>・<code>adaptive</code>・<code>disabled</code>) も異なります。Claude Opus 4.1 は出力 32,000 トークンで頭打ちになり、Claude Sonnet 5 は 128,000 トークンまで書けます。1 つの共通の既定値では、このどちらも表せません。',
+  'mc.c.model': 'モデル',
+  'mc.c.ceiling': 'max_output_tokens',
+  'mc.c.thinking': 'thinking_types',
+  'mc.vllmrow': '自前のエンドポイント',
+  'mc.required': '必須、フォールバックなし',
+  'mc.computed': '自動計算: disabled のみ',
+  'mc.measured': 'ここに載せた Bedrock の数値はすべて実機で確認済みです (<code>converse</code> と <code>InvokeModel</code>、us-east-1、2026-12-23)。載せた上限はそのまま通り、1 トークン超えると Bedrock 自身の <code>ValidationException</code> で拒否され、申告した思考の種類はそれぞれモデルに直接試して受け付けられることを確かめました。',
+  'mc.c1': '未確認のモデルは固定の既定値を使う',
+  'mc.c1p': '上限が未確認のモデルは、これまでに確認済みの中で一番大きい値を引き継ぐのではなく、65,536 トークンという値を仮に使います。モデルの実際の上限がそれより低い場合、ゲートウェイを通過しても Bedrock 自身がそのリクエストを拒否することがあります。',
+  'mc.c2': '後から確かめるだけでなく、合うモデルへ振り分ける',
+  'mc.c2p': '名指ししたモデルが求められた出力の長さや思考の種類を扱えない場合、ゲートウェイはポリシーで許された他のモデルのうち、それを扱えるものを、どちらに対しても確保を始める前に選びます。どれも扱えない場合は、最終的に行き着いたモデルについてゲートウェイが記録している上限と対応する種類を示して、そのリクエストを拒否します。',
+  'mc.c3': '自前のエンドポイントは自分の上限を申告しなければならない',
+  'mc.c3p': '65,536 という既定値は Bedrock のモデル向けに選んだ値で、自分のサーバーの上限 (vLLM の <code>--max-model-len</code>) とは何の関係もありません。<code>max_output_tokens</code> を書かずに <code>served_by: "vllm"</code> のエントリを読み込もうとすると、<code>endpoint_key</code> が無いときと同じように読み込みの時点で失敗します。',
+  'mc.c4': '自前のエンドポイントは思考の種類を申告できない',
+  'mc.c4p': 'このアダプターは <code>thinking</code> を自前のエンドポイントへ転送することが一切ないので、ここで種類を申告できてしまうと、リクエストを受け付けて課金しておきながら、頼まれた機能をこっそり落とすことになります。レジストリはこの項目を自前のエンドポイント向けにすべて <code>disabled</code> として記録します。そのため、それ以外の種類を頼んだ呼び出しは、それを扱える別の許可済みモデルがあればそちらへ回され、無ければモデルを呼び出す前に拒否されます。この拒否は、その試みのために開いていた確保を、精算せずに解放します。',
+  'tn.d3': 'ある鍵が、自分が起動するものに、より狭い鍵を手渡す仕組み',
+  'tn.d3p': 'API キーしか持たず、頼れるログイン済みのセッションが無く、かつ自分の鍵がまだ少なくとも 1 世代分は下に派生を許している呼び出し元は、自分自身を上回ることが決してない子の鍵を発行できます。子が求める権限はすべて親がすでに持っているものに限られ、子の有効期限は親自身より後にはできず、子からさらに下に派生できる世代数は、親から下に派生できる世代数より少なく、かつシステム全体の深さの上限以下でなければなりません。派生した鍵からのどの呼び出しも、子自身に保存された行だけでなく保存された祖先の鎖全体をその都度確かめ直すので、どの祖先を失効させても、次の呼び出しでそこから連なる鍵がすべて失効します。',
+  'tn.d3p2': '親の鍵を持ち続け、そこから発行した短命の子の鍵を定期的に置き換えているジョブ — 使い捨ての子の上限は 60 分です — は、新しく無関係な系統を始める代わりに、置き換える鍵を指定できます。この置き換えも親または置き換え対象のどちらよりも広くなることはなく、新しい系統がすべて汲む共有の割り当てではなく、その 1 本の鎖専用の発行上限に計上されるので、ある鎖での置き換えがほかの鎖の割り当てを減らすことはありません。置き換えられる鍵をいつ失効させるかはゲートウェイ自身が決めることはなく、呼び出し元自身が自分の予定で行う作業のままです。',
+  'how.d5': '独立した 4 つのタイムアウトではなく、1 つの時間制限',
+  'how.d5p': 'ゲートウェイ自身は、モデルからの最初の 1 トークンを最大 120 秒待ちます。これは最初の 1 トークンが届くまでに黙っていてよい最長の時間です。その手前にあるタイムアウトは、いまはすべてこの同じ数値から計算し、それぞれ別に決めてはいません。CloudFront のオリジン読み取りタイムアウトはちょうど 120 秒 (クォータを引き上げずに設定できる既定の上限) に、内部ロードバランサーのアイドルタイムアウトはそれに 30 秒の余裕を足した値に、uvicorn 自身の keep-alive はロードバランサーの値に合わせてあり、3 つがばらばらに動くことはありません。CloudFront の時計はこの区間でゲートウェイ自身の 120 秒の待ちより早く動き出すので、最初の 1 トークンが 120 秒ぎりぎりに届く呼び出しは、この早く動き出す時計との際どい競走にまだ負けることがあります。これを完全に閉じるには、この設定について CloudFront 自身のサービスクォータをアカウントの既定より引き上げる必要があります。',
 });
 </script>
 <script>
