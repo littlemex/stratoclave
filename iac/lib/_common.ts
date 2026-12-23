@@ -308,17 +308,33 @@ export const GATEWAY_FIRST_EVENT_BUDGET_SECONDS = 120;
  * Adjustable=true). 120 is the largest value this stack can set WITHOUT
  * first requesting a quota increase, so it closes the overwhelming majority
  * of the #380 gap (previously 60s, half the gateway's own budget) but
- * leaves no margin: CloudFront's clock on this hop starts strictly before
- * the gateway's own `asyncio.wait_for(timeout=120)` does (CloudFront has to
- * forward the request through API Gateway and the NLB/ALB first), so for a
- * legitimate call whose first byte lands very close to 120s, CloudFront can
- * still cut it a hair earlier than the gateway's own guard would have
- * decided anything. Closing that residual race needs an ACTUAL CloudFront
- * service-quota increase above 120s (`L-AECE9FA7`, Adjustable=true) — not
- * requested by this change (a quota increase is an account-level support
- * request, out of scope for a CDK change, and not something a read-only
- * check can verify in advance); tracked as a followup, not silently assumed
- * away.
+ * leaves NO margin, and the two clocks are not symmetric: CloudFront's
+ * clock on this hop starts BEFORE the gateway's own
+ * `asyncio.wait_for(timeout=120)` does (CloudFront forwards the request
+ * through API Gateway and the NLB/ALB, and the request is then parsed,
+ * authenticated and routed, before the gateway's own timer starts) — so
+ * for ANY legitimate call whose first byte takes close to the full 120s
+ * (which, per #354, is exactly the case this budget exists to cover), this
+ * CDK change narrows the #380 gap from "every such call fails at 60s" down
+ * to "CloudFront's own, earlier-started 120s clock will typically still
+ * expire a little before the gateway's own guard would otherwise have
+ * decided anything" — not a rare, hairline race, and not fully closed.
+ * Closing it needs an ACTUAL CloudFront service-quota increase above 120s
+ * (`L-AECE9FA7`, Adjustable=true) — not requested by this change (an
+ * account-level support request, out of scope for a CDK change, and not
+ * something a read-only check can verify in advance); tracked as a
+ * followup, not silently assumed away.
+ *
+ * SEPARATELY, and also NOT closed by this change: `_FIRST_EVENT_TIMEOUT_S`
+ * bounds ONE Bedrock attempt. `infrarouter.py`'s own PR #375 documents that
+ * a chain which fails over from one hung target to another can cost the
+ * client up to TWO full `_FIRST_EVENT_TIMEOUT_S` windows of silence before
+ * anything is sent back — a case this fix does not size either timeout
+ * against, because #380's own repro and #354's real-world evidence are
+ * both a SINGLE slow-but-legitimate attempt, not a multi-target failover
+ * chain; sizing CloudFront or the ALB to cover that larger, already-
+ * accepted (per #375) worst case is a separate, larger followup, not this
+ * PR's claim.
  *
  * `ORIGIN_KEEPALIVE_TIMEOUT_SECONDS` is a different thing entirely — how
  * long CloudFront keeps an idle, already-finished connection open for
@@ -329,7 +345,15 @@ export const GATEWAY_FIRST_EVENT_BUDGET_SECONDS = 120;
  * `ALB_IDLE_TIMEOUT_SECONDS`: an ALB's idle timeout carries no AWS quota at
  * all (1-4000 seconds, set directly); set to
  * `GATEWAY_FIRST_EVENT_BUDGET_SECONDS` plus a flat 30s margin, so this hop
- * — unlike CloudFront's — never races the gateway's own guard.
+ * — unlike CloudFront's — does not race the gateway's own guard for a
+ * SINGLE attempt (the multi-target failover case above still applies here
+ * too). AWS's own guidance is that a target's keep-alive timeout stay
+ * GREATER than this value; `iac/bin/iac.ts`'s
+ * `backendUvicornKeepaliveTimeoutSeconds` derives uvicorn's
+ * `--timeout-keep-alive` from this same constant so the two cannot drift
+ * apart (`backend/entrypoint.sh`) — uvicorn previously ran at its own 5s
+ * default, already below the OLD 60s value here, and this change would
+ * have widened that pre-existing gap further without it.
  */
 export const ORIGIN_READ_TIMEOUT_SECONDS = GATEWAY_FIRST_EVENT_BUDGET_SECONDS;
 export const ORIGIN_KEEPALIVE_TIMEOUT_SECONDS = 60;

@@ -232,11 +232,22 @@ describe('STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw — synthesized templates', () => 
     // then asserts the actual CloudFormation properties this synth produced
     // still carry it.
     describe('every hop in front of the gateway stays at or above its first-event budget', () => {
-      test('the shared TS constants themselves keep the right relationship', () => {
+      test('GATEWAY_FIRST_EVENT_BUDGET_SECONDS is still 120 -- the literal itself, not just a relationship', () => {
+        // The OTHER three tests in this block only check ORIGIN_READ_TIMEOUT_SECONDS /
+        // ALB_IDLE_TIMEOUT_SECONDS against GATEWAY_FIRST_EVENT_BUDGET_SECONDS
+        // -- which stays true even if someone edits ALL THREE constants down
+        // together (e.g. budget 120 -> 60 moves origin and ALB down with it,
+        // and every relative check above still passes). Pinning the budget's
+        // own absolute value is what actually catches that: it is the one
+        // number this whole file assumes matches
+        // `backend/mvp/_bedrock_clients.py::READ_TIMEOUT_SECONDS`, pinned on
+        // the Python side by
+        // `test_infrarouter_faults.py::TestFrontDoorTimeoutsCoverTheGatewayBudget`.
+        expect(GATEWAY_FIRST_EVENT_BUDGET_SECONDS).toBe(120);
         // Equality, not just >=: ORIGIN_READ_TIMEOUT_SECONDS sits at this
         // account's CloudFront quota ceiling (`_common.ts`'s doc) with no
         // margin to spare, so this also pins that nobody quietly lowered it.
-        expect(ORIGIN_READ_TIMEOUT_SECONDS).toBeGreaterThanOrEqual(GATEWAY_FIRST_EVENT_BUDGET_SECONDS);
+        expect(ORIGIN_READ_TIMEOUT_SECONDS).toBe(GATEWAY_FIRST_EVENT_BUDGET_SECONDS);
         // The ALB carries no quota ceiling at all, so this one must have
         // real margin, not just equality.
         expect(ALB_IDLE_TIMEOUT_SECONDS).toBeGreaterThan(GATEWAY_FIRST_EVENT_BUDGET_SECONDS);
@@ -256,7 +267,6 @@ describe('STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw — synthesized templates', () => 
             ]),
           }),
         });
-        expect(ORIGIN_READ_TIMEOUT_SECONDS).toBeGreaterThanOrEqual(GATEWAY_FIRST_EVENT_BUDGET_SECONDS);
       });
 
       test('the internal ALB (behind the apigw NLB) carries an idle timeout strictly above the budget', () => {
@@ -271,6 +281,26 @@ describe('STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw — synthesized templates', () => 
         const idleTimeoutSeconds = Number(attrs['idle_timeout.timeout_seconds']);
         expect(idleTimeoutSeconds).toBe(ALB_IDLE_TIMEOUT_SECONDS);
         expect(idleTimeoutSeconds).toBeGreaterThan(GATEWAY_FIRST_EVENT_BUDGET_SECONDS);
+      });
+
+      // AWS documents TWO different numbers for a STREAM-mode REST API
+      // integration (https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode.html,
+      // "Considerations for response payload streaming"), and only one of
+      // them is a CloudFormation property this stack sets:
+      //   - the 15-MINUTE "stream for up to" cap IS `commonIntegrationOptions.timeout`
+      //     (`api-gateway-ingress-stack.ts`), rendered as `Integration.TimeoutInMillis`.
+      //   - the IDLE timeout between chunks is NOT a settable property at
+      //     all -- AWS fixes it by endpoint type: 5 minutes for REGIONAL/
+      //     private, 30 SECONDS for edge-optimized (below the budget). This
+      //     stack only avoids the 30s trap because its `RestApi` is already
+      //     `EndpointType.REGIONAL`; asserted explicitly below so a future
+      //     change to that one line cannot silently reintroduce #380 on
+      //     this hop with every other assertion here still green.
+      test('the REST API is REGIONAL (the idle timeout is 5 minutes, not edge-optimized\u2019s 30s)', () => {
+        const tpl = templateFor(outDir, 'apigw-ingress');
+        tpl.hasResourceProperties('AWS::ApiGateway::RestApi', {
+          EndpointConfiguration: { Types: ['REGIONAL'] },
+        });
       });
 
       test('the API Gateway REST API integration timeout (STREAM mode) is far above the budget', () => {
