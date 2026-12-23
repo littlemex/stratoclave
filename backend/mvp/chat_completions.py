@@ -587,9 +587,11 @@ def chat_completions(
     # two models a cascade could pick between on this branch. An operator
     # activating `max_output_tokens` on a `responses` entry (the loader in
     # `mvp.models` accepts this today with no extra restriction) would, from
-    # that moment, make this branch's cascade able to under-reject the SAME
-    # way #395 itself did before this fix — the operator action is what would
-    # flip this from inert to live, not a code change.
+    # that moment, make this branch's cascade able to under-reject: it could
+    # accept a request above the cascade-resolved model's own real ceiling,
+    # which #395 would otherwise have caught via a post-cascade check on the
+    # other wire protocol — the operator action is what would flip this from
+    # inert to live, not a code change.
     _requested_out = _requested_max_output(body)
     _named_ceiling, _named_message = max_output_tokens_rejection(
         entry, _requested_out, model_id, param=_requested_max_output_param(body),
@@ -889,8 +891,8 @@ def chat_completions(
             if _cascaded_from_model_id is not None:
                 _final_message += (
                     f" (This request was rerouted from '{_cascaded_from_model_id}' "
-                    f"to '{model_id}' before this check ran; retry pinned to "
-                    f"'{_cascaded_from_model_id}' to avoid the reroute.)"
+                    f"to '{model_id}' before this check ran, so this limit is "
+                    f"'{model_id}'s, not the model you named.)"
                 )
             # Nothing left this process — the provider was never called — so
             # the reservation is returned, not settled as a zero-cost call.
@@ -1183,10 +1185,13 @@ def _build_openai_chat_payload(
     # Pydantic bound downstream of this function. Before #395, THAT meant a
     # `responses`-model caller sending `max_completion_tokens` through this
     # route had no cap at all on this field: `ChatCompletionsRequest` never
-    # declared it, so `extra="allow"` let any value through untouched. #395's
-    # early check (above this function's call site, in `chat_completions`)
-    # is therefore this field's FIRST validation on this route, not a
-    # tightening of an existing one. For a `responses` model it now rejects
+    # declared it, so `extra="allow"` let any value through untouched --
+    # `_requested_max_output`'s own `isinstance(explicit, int) and explicit >
+    # 0` guard only decides whether to PREFER this spelling over `max_tokens`,
+    # it enforces no ceiling of its own. #395's early check (above this
+    # function's call site, in `chat_completions`) is therefore this field's
+    # FIRST UPPER BOUND on this route, not a tightening of an existing one.
+    # For a `responses` model it now rejects
     # above the flat `UNCONFIRMED_MAX_OUTPUT_TOKENS_CEILING` fallback (same
     # as every other unconfirmed model gets) even though the live probe this
     # fix's PR records found the real upstream accepts up to 50,000,000 for

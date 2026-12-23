@@ -633,8 +633,8 @@ def max_output_tokens_rejection(
     confirmed = entry.max_output_tokens if entry is not None else None
     if confirmed is not None:
         message = (
-            f"{param}: {requested} > {ceiling}, which exceeds {model_id}'s "
-            f"output limit. Try again with a lower {param} value."
+            f"{param}: {requested} exceeds the model limit of {ceiling} for "
+            f"{model_id}. Try again with a lower {param} value."
         )
     else:
         message = (

@@ -165,26 +165,44 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   `iac/cdk.json`'s `context` (a `-c` flag lasts one deploy), watch `scope_probe` on
   `sso_sts_exchange_verified`, then remove it.
 
+- **`/v1/chat/completions`'s `max_completion_tokens` is now checked against a
+  per-model ceiling too, where before it had no bound here at all.** `payload`
+  (built by `_build_openai_chat_payload`) goes straight to the OpenAI-compatible
+  endpoint via a raw `client.post(..., json=payload, ...)`, with no Pydantic
+  re-validation downstream — `ChatCompletionsRequest` never declared this field,
+  so `extra="allow"` let any value through untouched, bar an existing guard that
+  only decides whether to prefer this spelling over `max_tokens` and enforces no
+  ceiling of its own. The #395 check (below) is this field's first upper bound
+  on this route, not a tightening of one that already existed, and for a
+  `responses`-protocol model (none of which has a
+  confirmed ceiling yet) it now enforces the same flat 65536 every other
+  unconfirmed model gets. A caller sending `max_completion_tokens` above 65536
+  against such a model, that previously reached the OpenAI-compatible endpoint
+  unchecked, now gets a clean `400` instead — a deliberate new restriction,
+  consistent with every other unconfirmed model's own behaviour, not a
+  regression of a bound that used to exist.
+
 ### Fixed
 
 - `/v1/messages`, `/v1/chat/completions` and `/openai/v1/responses` no longer reject
-  a `max_tokens`/`max_output_tokens`/`max_completion_tokens` above 65536 with the
-  same flat `422` for every model. Claude Code 2.1.348's own default `max_tokens`
-  for `claude-sonnet-5` is 128000 — higher than the flat cap — so every Claude Code
-  call through this gateway 422'd on its first model call. `ModelEntry
-  .max_output_tokens` (`defaults/models.json`) now carries each model's own real
-  Bedrock ceiling for 19 entries, live-probed one `converse` call at a time
-  (`ValidationException`'s own message states the exact number, in `us-east-1`
-  only); six more (`fable-5`'s `global.*` id and its five `jp.*` regional siblings)
-  inherit the same number from the sibling entry each is otherwise identical to,
-  rather than being probed independently — see each entry's own `notes`. `None`
-  means "not yet independently confirmed", for three different reasons depending on
-  the entry (see `max_output_tokens_rejection`'s docstring), and falls back to the
-  old flat 65536: an unconfirmed model's `max_tokens`/`max_output_tokens` bound does
-  not regress, though `/v1/chat/completions`'s modern `max_completion_tokens`
-  spelling is now checked against that same fallback for the first time ever on an
-  unconfirmed model — previously it had no bound there at all (see
-  `_build_openai_chat_payload`'s comment). Each route's Pydantic field bound moves
+  a `max_tokens`/`max_output_tokens` above 65536 with the same flat `422` for every
+  model. Claude Code 2.1.348's own default `max_tokens` for `claude-sonnet-5` is
+  128000 — higher than the flat cap — so every Claude Code call through this
+  gateway 422'd on its first model call. `ModelEntry.max_output_tokens`
+  (`defaults/models.json`) now carries each model's own real Bedrock ceiling for 19
+  entries, live-probed one `converse` call at a time (`ValidationException`'s own
+  message states the exact number, in `us-east-1` only); six more (five `jp.*`
+  regional siblings, across five different US entries, plus the one `global.*` id
+  of Claude Fable 5) inherit the same number from the US sibling entry each is
+  otherwise identical to, rather than being probed independently — see each entry's
+  own `notes`. `None` means "not yet independently confirmed", for three different
+  reasons depending on the entry (see `max_output_tokens_rejection`'s docstring),
+  and falls back to the old flat 65536: an unconfirmed model's
+  `max_tokens`/`max_output_tokens` bound does not regress. `/v1/chat/completions`'s
+  modern `max_completion_tokens` spelling is now checked against that same fallback
+  for the first time ever on an unconfirmed model — previously it had no bound
+  there at all (see `_build_openai_chat_payload`'s comment and the `Changed` entry
+  above). Each route's Pydantic field bound moves
   from 65536 to 1,000,000 (a pathological-input guard, comfortably above the highest
   confirmed ceiling, 262144 — not a per-model fact), and the real check runs after
   the model is resolved, against `mvp.models.max_output_tokens_rejection`, before

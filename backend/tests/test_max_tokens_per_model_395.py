@@ -129,10 +129,11 @@ class TestMaxOutputTokensRejection:
     """Direct tests of `max_output_tokens_rejection` itself -- added after
     Opus 5.6's second review of this PR pointed out that no test exercised
     this function directly: every route test below only exercises it
-    THROUGH an HTTP call, and `max_output_tokens_ceiling` (tested above) now
-    has no production caller of its own, so a break in `max_output_tokens_
-    rejection`'s OWN fallback arithmetic -- as opposed to the route-level
-    wiring around it -- would not necessarily be caught anywhere."""
+    THROUGH an HTTP call, so a break in its message wording or its `param`
+    handling specifically -- as opposed to the ceiling number, which
+    `TestMaxOutputTokensCeiling` above and this function's own internal call
+    to `max_output_tokens_ceiling()` both cover -- would not necessarily be
+    caught anywhere else."""
 
     def test_entry_none_fails_closed_to_the_legacy_flat_ceiling(self):
         """`entry=None` must behave exactly like a registered-but-
@@ -168,10 +169,10 @@ class TestMaxOutputTokensRejection:
         be honest for every confirmed entry, Qwen included."""
         ceiling, message = max_output_tokens_rejection(_entry(max_output_tokens=32000), 40_000, "us.anthropic.claude-opus-5")
         assert ceiling == 32000
-        assert "32000" in message
         assert "us.anthropic.claude-opus-5" in message
         assert "is the maximum" not in message
-        assert "exceeds" in message
+        assert "output limit" not in message
+        assert "exceeds the model limit of 32000" in message
 
     def test_param_name_is_echoed_for_a_non_default_field(self):
         """`/openai/v1/responses` spells this field `max_output_tokens`, not
@@ -623,10 +624,11 @@ class TestMessagesRouteEnforcesThePerModelCeiling:
         on Opus 4.1 (32000) afterwards must still 400, and -- unlike the
         early-rejection case above -- must go through the real release path
         since a hold now exists. This is the gap Opus 5.6's review of this
-        PR found: both `test_early_rejection_never_reserves_so_nothing_is_
-        released` tests above only exercised the early, pre-reservation path
-        and would still pass with the post-cascade check (or its
-        `claim_not_submitted()` call) deleted entirely."""
+        PR found: `test_early_rejection_never_reserves_so_nothing_is_
+        released` above, and its identical counterpart on the Chat
+        Completions route elsewhere in this file, only exercised the early,
+        pre-reservation path and would still pass with the post-cascade
+        check (or its `claim_not_submitted()` call) deleted entirely."""
         client, mock_bedrock, _, _ = api_client
         monkeypatch.setattr(
             "mvp.anthropic._selected_bedrock_model", lambda *a, **kw: OPUS_4_1,
@@ -658,30 +660,55 @@ class TestMessagesRouteEnforcesThePerModelCeiling:
         above only proves `_release_pool` was CALLED, not that the tenant's
         balance actually came back -- a broken release that still calls the
         function once (e.g. with the wrong amount, or against the wrong
-        key) would pass it. This test does not mock `_release_pool` at all:
-        it lets the real release run against the same DynamoDB mock the
-        reservation debited, and reads the tenant's own `credit_used` field
-        before and after to prove it is restored, not just that some
-        function ran once."""
+        key) would pass it. Its THIRD review then pointed out that
+        `after == before` also holds if the reservation never touched
+        `credit_used` in the first place (e.g. the debit landing on a
+        different row/field) -- a positive control is needed to prove the
+        debit actually happened before proving the refund undoes it.
+
+        This test does not mock `_release_pool` OR `_reserve_credit_for_model`
+        with a replacement -- it `wraps=` the real reservation function so the
+        request is reserved and released exactly as it would be unpatched,
+        and reads the tenant's own `credit_used` field via the SAME
+        `UserTenantsRepository` three times: before the request, immediately
+        after the real reservation call returns (mid-request, proving the
+        debit happened at all), and after the response (proving the release
+        brought it back down)."""
         from dynamo.user_tenants import UserTenantsRepository
+        import mvp.anthropic as anthropic_module
 
         user_id = "user-11111111-1111-1111-1111-111111111111"
         tenant_id = "default-org"
         repo = UserTenantsRepository()
         before = repo.get(user_id, tenant_id, consistent_read=True)["credit_used"]
+        during: list[object] = []
+        real_reserve = anthropic_module._reserve_credit_for_model
+
+        def _reserve_then_snapshot(*args, **kwargs):
+            result = real_reserve(*args, **kwargs)
+            during.append(repo.get(user_id, tenant_id, consistent_read=True)["credit_used"])
+            return result
 
         client, mock_bedrock, _, _ = api_client
         monkeypatch.setattr(
             "mvp.anthropic._selected_bedrock_model", lambda *a, **kw: OPUS_4_1,
         )
-        resp = client.post("/v1/messages", json={
-            "model": SONNET_5,
-            "messages": [{"role": "user", "content": "hi"}],
-            "max_tokens": 128000,
-        })
+        with patch("mvp.anthropic._reserve_credit_for_model", side_effect=_reserve_then_snapshot):
+            resp = client.post("/v1/messages", json={
+                "model": SONNET_5,
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 128000,
+            })
 
         assert resp.status_code == 400
         mock_bedrock.return_value.converse.assert_not_called()
+        assert len(during) == 1, "the reservation must run exactly once"
+        assert during[0] > before, (
+            "the positive control: the reservation must actually debit "
+            f"credit_used (was {before}, was {during[0]} immediately after "
+            "reserving) -- otherwise the refund check below would pass "
+            "vacuously even if release did nothing"
+        )
         after = repo.get(user_id, tenant_id, consistent_read=True)["credit_used"]
         assert after == before, (
             "the reservation this rejected request opened must be fully "

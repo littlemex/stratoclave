@@ -1334,8 +1334,8 @@ def messages(
             if _pre_cascade_model_id != model_id:
                 _final_message += (
                     f" (This request was rerouted from '{_pre_cascade_model_id}' "
-                    f"to '{model_id}' before this check ran; retry pinned to "
-                    f"'{_pre_cascade_model_id}' to avoid the reroute.)"
+                    f"to '{model_id}' before this check ran, so this limit is "
+                    f"'{model_id}'s, not the model you named.)"
                 )
             # Nothing left this process — the provider was never called — so
             # the reservation is returned, not settled as a zero-cost call.
