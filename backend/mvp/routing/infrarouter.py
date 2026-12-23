@@ -252,8 +252,8 @@ async def _peek_first_event(
     reader_thread.start()
 
     try:
-        first = await queue.get()
-    except BaseException:
+        first = await asyncio.wait_for(queue.get(), timeout=_FIRST_EVENT_TIMEOUT_S)
+    except (asyncio.TimeoutError, Exception):
         stop.set()
         raise
     if first is sentinel:
@@ -315,31 +315,25 @@ async def route_stream(req: RouteRequest) -> RoutedStream:
                 # detected at exactly `_FIRST_EVENT_TIMEOUT_S`, never later —
                 # the guarantee `CHAIN_DEADLINE_SECONDS`'s own comment above
                 # depends on.
-                async def _invoke_and_peek() -> tuple[dict, AsyncIterator[dict]]:
-                    if req.fault_spec:
-                        from . import fault
-                        fault_attempt = fault.next_attempt(req.request_id)
-                        fault.maybe_raise_pre_stream(
-                            req.fault_spec, req.request_id, fault_attempt, region=target.region
-                        )
-                        if fault.maybe_hang(req.fault_spec):
-                            # Feed _peek_first_event a stream that never yields
-                            # a first event, so the real first-event guard (not
-                            # an ad-hoc sleep) is what fires. This exercises
-                            # the production timeout path: TimeoutError ->
-                            # classify -> failover, and chain-exhaustion ->
-                            # clean release.
-                            return await _peek_first_event(_HANG_MARKER)
-                        if fault.maybe_empty_stream(req.fault_spec, fault_attempt):
-                            return await _peek_first_event(iter([]))
+                if req.fault_spec:
+                    from . import fault
+                    fault_attempt = fault.next_attempt(req.request_id)
+                    fault.maybe_raise_pre_stream(
+                        req.fault_spec, req.request_id, fault_attempt, region=target.region
+                    )
+                    if fault.maybe_hang(req.fault_spec):
+                        # THROWAWAY REVERT: pre-round-3 structure (do not merge).
+                        first_event, rest = await _peek_first_event(_HANG_MARKER)
+                    elif fault.maybe_empty_stream(req.fault_spec, fault_attempt):
+                        first_event, rest = await _peek_first_event(iter([]))
+                    else:
                         resp = await _attempt_invoke(target, req.payload)
-                        return await _peek_first_event(resp.get("stream", iter([])))
+                        raw_stream = resp.get("stream", iter([]))
+                        first_event, rest = await _peek_first_event(raw_stream)
+                else:
                     resp = await _attempt_invoke(target, req.payload)
-                    return await _peek_first_event(resp.get("stream", iter([])))
-
-                first_event, rest = await asyncio.wait_for(
-                    _invoke_and_peek(), timeout=_FIRST_EVENT_TIMEOUT_S
-                )
+                    raw_stream = resp.get("stream", iter([]))
+                    first_event, rest = await _peek_first_event(raw_stream)
             except Exception as e:
                 latency = int((time.monotonic() - t0) * 1000)
                 disposition = classify(e, target)
