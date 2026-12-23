@@ -119,7 +119,7 @@ region = "us-east-1"
 user_pool_id = "us-east-1_EXAMPLE"
 
 [defaults]
-model = "us.anthropic.claude-opus-5"
+model = "us.anthropic.claude-opus-5-6"
 
 [callback]
 host = "127.0.0.1"
@@ -148,7 +148,7 @@ You may alternatively add a legacy flat-key block to the top of `config.toml`. B
 ```toml
 # Flat keys read by the subcommands above. Kept for compatibility.
 api_endpoint = "https://<your-deployment>.cloudfront.net"
-default_model = "us.anthropic.claude-opus-5"
+default_model = "us.anthropic.claude-opus-5-6"
 ```
 
 ### Tokens

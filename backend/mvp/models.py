@@ -36,17 +36,23 @@ from typing import TYPE_CHECKING, Iterable, Literal, NoReturn, Optional
 logger = get_logger(__name__)
 
 
+# The literal this module and well_known.py fall back to absent a
+# `DEFAULT_BEDROCK_MODEL` override. Named separately from `DEFAULT_MODEL`
+# below so well_known.py imports THIS constant instead of repeating the
+# literal -- the two Python call sites can no longer drift from each other by
+# a forgotten edit. Still kept in sync by hand with
+# iac/lib/region-config.ts::DEFAULT_BEDROCK_MODEL_FALLBACK and
+# cli/src/mvp/config.rs::DEFAULT_MODEL_FALLBACK / cli/src/client.rs::DEFAULT_MODEL
+# (TypeScript and Rust, so not importable from here); must be a `general`-access
+# registry entry -- see `test_model_allowlist.py`'s check on `DEFAULT_MODEL` below.
+DEFAULT_MODEL_FALLBACK = "us.anthropic.claude-opus-5-6"
+
 # MVP default for the Anthropic Messages route. OpenAI route uses its own
 # default sourced from `DEFAULT_CODEX_MODEL` env, resolved at the CLI/CDK layer.
-# The literal fallback here is kept in sync with
-# iac/lib/region-config.ts::DEFAULT_BEDROCK_MODEL_FALLBACK and
-# well_known.py::_DEFAULT_CLI_MODEL_FALLBACK -- same env var, same model, so a
+# Same env var, same model, as well_known.py::_DEFAULT_CLI_MODEL_FALLBACK, so a
 # deployment that never sets DEFAULT_BEDROCK_MODEL resolves requests against
 # the same model the CLI was told to advertise.
-DEFAULT_MODEL = os.getenv(
-    "DEFAULT_BEDROCK_MODEL",
-    "us.anthropic.claude-opus-5",
-)
+DEFAULT_MODEL = os.getenv("DEFAULT_BEDROCK_MODEL", DEFAULT_MODEL_FALLBACK)
 
 
 # #395: the flat `max_tokens`/`max_output_tokens` ceiling every model was
