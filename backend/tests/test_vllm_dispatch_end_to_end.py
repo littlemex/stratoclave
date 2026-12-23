@@ -410,7 +410,17 @@ class TestUpstreamFailureModesOnDirectDispatch:
         max_tokens over its `--max-model-len`) means the request was rejected,
         never ran, and cannot be fixed by retrying or failing over. Getting a
         502 for this would look retryable to a client that retries 5xx,
-        reserving credit again for a request that can never succeed."""
+        reserving credit again for a request that can never succeed. Billing
+        must match: `provider_outcome.classify_exception` reads `VllmClient
+        Error.status_code` through `classify_http_status` (the same table
+        `chat_completions.py`'s other OpenAI-compatible proxy already uses
+        for an identical shape), which maps a `400` to `REJECTED_PRE_
+        INFERENCE` -- liability `none`, refunded immediately -- instead of
+        the generic `SUBMITTED_UNSETTLED` catch-all a `VllmClientError`
+        fell into before that classification existed, which kept a full-
+        ceiling hold exactly like a genuine transport failure and
+        contradicted `docs/LOCAL_MODELS.md`'s own claim that this case "is
+        released the same way" a pre-dispatch 400 is."""
         client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -418,6 +428,7 @@ class TestUpstreamFailureModesOnDirectDispatch:
             return httpx.Response(400, json={"error": "prompt too long for --max-model-len"})
 
         _broken_backend(monkeypatch, handler)
+        before = _balance()
         resp = client.post(path, json={
             "model": VLLM_ALIAS, "stream": False, "max_tokens": 16,
             "messages": [{"role": "user", "content": "ping"}],
@@ -425,6 +436,7 @@ class TestUpstreamFailureModesOnDirectDispatch:
         assert resp.status_code == 400, resp.text
         assert json.dumps(resp.json()).count("invalid_request_error") == 1
         assert len(calls) == 1
+        assert _balance() == before, "a 4xx the endpoint itself returned must release the hold, not keep it"
         _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
 
     @pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
@@ -562,4 +574,199 @@ class TestUpstreamFailureModesOnDirectDispatch:
         # by `test_credit_ledger_stateful.py` -- not re-asserted here with a
         # guessed figure. This test's job is only the 502 + "no readable
         # usage" + "the endpoint really was called once" proof above.
+
+
+# ---------------------------------------------------------------------------
+# `_converse_to_openai`'s own tool-use / non-text-content rejection, exercised
+# through the real routes rather than as a unit call. The happy-path
+# `vllm_backend` fixture is reused on purpose (not `_broken_backend`): the
+# proof that this is a LOCAL rejection, not an upstream round trip that
+# merely answered fast, is that `calls` (the fake endpoint's own call log)
+# stays EMPTY even though the endpoint would have answered normally.
+# ---------------------------------------------------------------------------
+
+_ONE_PIXEL_PNG_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUB"
+    "AScY42YAAAAASUVORK5CYII="
+)
+
+
+#: Each route's OWN tools wire shape -- `/v1/messages` takes Anthropic's
+#: `{"name", "input_schema"}`; `/v1/chat/completions` takes OpenAI's
+#: `{"type": "function", "function": {"name", "parameters"}}`
+#: (`chat_completions._convert_chat_tools` skips anything else, so the
+#: wrong shape would build no `toolConfig` at all and this test would prove
+#: nothing). Keyed by path so the single parametrized test below exercises
+#: each route with a request that route actually accepts as tool-bearing.
+_TOOLS_BY_PATH = {
+    "/v1/messages": [{
+        "name": "get_weather", "description": "current weather",
+        "input_schema": {"type": "object", "properties": {}},
+    }],
+    "/v1/chat/completions": [{
+        "type": "function",
+        "function": {"name": "get_weather", "description": "current weather",
+                      "parameters": {"type": "object", "properties": {}}},
+    }],
+}
+
+
+class TestLocalTranslationRejectionsReleaseCreditImmediately:
+    @pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
+    def test_tool_use_is_rejected_before_any_upstream_call_and_credit_is_released(
+        self, api_client, path,
+    ):
+        """A `toolConfig`/`tools` declaration is rejected by `_converse_to_
+        openai` before `vllm_invoke`/`vllm_invoke_blocking` ever calls
+        `_client_for` -- `calls` staying at 0 is the proof. Billing must
+        match `docs/LOCAL_MODELS.md`'s "No charge" claim for this row: the
+        hold is released, not kept, exactly like the pre-dispatch #387/#395
+        checks above it in that same table."""
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+        before = _balance()
+        resp = client.post(path, json={
+            "model": VLLM_ALIAS, "stream": False, "max_tokens": 16,
+            "messages": [{"role": "user", "content": "what's the weather in Tokyo?"}],
+            "tools": _TOOLS_BY_PATH[path],
+        })
+        assert resp.status_code == 400, resp.text
+        assert "tool" in json.dumps(resp.json()).lower()
+        assert len(calls) == 0, "a tool-use request must never reach the self-hosted endpoint"
+        assert _balance() == before
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+
+    def test_image_content_block_is_rejected_before_any_upstream_call(self, api_client):
+        """Multimodal content is the OTHER non-text shape `_converse_to_
+        openai` rejects (P0 is text-only on this transport). An `image`
+        block, unlike `cachePoint`/`reasoningContent` below, carries real
+        caller content this adapter cannot represent, so it must be
+        rejected rather than silently rendered as empty text."""
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+        before = _balance()
+        resp = client.post("/v1/messages", json={
+            "model": VLLM_ALIAS, "stream": False, "max_tokens": 16,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "what is this?"},
+                {"type": "image", "source": {
+                    "type": "base64", "media_type": "image/png", "data": _ONE_PIXEL_PNG_B64,
+                }},
+            ]}],
+        })
+        assert resp.status_code == 400, resp.text
+        assert "non-text" in json.dumps(resp.json()).lower()
+        assert len(calls) == 0, "an image-bearing request must never reach the self-hosted endpoint"
+        assert _balance() == before
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+
+
+# ---------------------------------------------------------------------------
+# `cachePoint` (prompt-cache marker) and `reasoningContent` (echoed prior-
+# turn thinking) carry no content of their own -- `_converse_to_openai` must
+# drop them silently rather than reject the request, unlike `toolUse`/
+# `image` above. Both reach `_convert_content_blocks` on an ordinary,
+# otherwise-plain-text Anthropic Messages request: `cache_control` on any
+# content block becomes a `cachePoint` block ALONGSIDE the text block it
+# marks, and a `thinking` block from a prior assistant turn becomes a
+# `reasoningContent` block.
+# ---------------------------------------------------------------------------
+
+class TestCacheAndReasoningMarkersAreDroppedNotRejected:
+    def test_cache_control_on_a_text_block_is_not_rejected_as_non_text(self, api_client):
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+        resp = client.post("/v1/messages", json={
+            "model": VLLM_ALIAS, "stream": False, "max_tokens": 16,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "remember this system prompt",
+                 "cache_control": {"type": "ephemeral"}},
+            ]}],
+        })
+        assert resp.status_code == 200, resp.text
+        assert len(calls) == 1
+        sent_messages = calls[0]["body"]["messages"]
+        user_msg = next(m for m in sent_messages if m["role"] == "user")
+        assert user_msg["content"] == "remember this system prompt"
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+
+    def test_prior_turn_thinking_block_is_dropped_not_rejected(self, api_client):
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+        resp = client.post("/v1/messages", json={
+            "model": VLLM_ALIAS, "stream": False, "max_tokens": 16,
+            "messages": [
+                {"role": "user", "content": "what is 2+2?"},
+                {"role": "assistant", "content": [
+                    {"type": "thinking", "thinking": "2+2 is 4, a basic sum", "signature": "sig-abc"},
+                    {"type": "text", "text": "4"},
+                ]},
+                {"role": "user", "content": "and 3+3?"},
+            ],
+        })
+        assert resp.status_code == 200, resp.text
+        assert len(calls) == 1
+        sent_messages = calls[0]["body"]["messages"]
+        roles = [m["role"] for m in sent_messages]
+        assert roles.count("assistant") == 1
+        assistant_msg = next(m for m in sent_messages if m["role"] == "assistant")
+        # Only the visible answer survives -- the hidden reasoning trace is
+        # dropped, not forwarded as a separate (and unsupported) turn.
+        assert assistant_msg["content"] == "4"
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+
+
+# ---------------------------------------------------------------------------
+# The streaming half of the same two proofs above (upstream 4xx billing,
+# local-rejection billing) -- `provider_outcome.classify_exception` is
+# shared code, not duplicated per wire, but the two wires dispatch
+# differently: `/v1/messages` streaming still goes through InfraRouter
+# (`routing.classify`'s FATAL disposition is what stops a `VllmClientError`
+# from being retried/failed-over there, see `test_vllm_exceptions_classify_
+# correctly`); `/v1/chat/completions` streaming dispatches directly to
+# `vllm.vllm_invoke` (this PR's own change). Both land in `_budget_flow.
+# run_stream`'s "invoke-time failure" branch, since `vllm_invoke` raises
+# `VllmClientError` synchronously -- before returning any stream -- for the
+# SAME reason its own docstring gives: "All connect-phase failures raise
+# BEFORE returning any stream."
+# ---------------------------------------------------------------------------
+
+class TestUpstreamFailureModesOnStreamingDispatch:
+    @pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
+    def test_streaming_upstream_4xx_is_an_in_band_sse_error_and_releases_credit(
+        self, api_client, monkeypatch, path,
+    ):
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append({"path": request.url.path})
+            return httpx.Response(400, json={"error": "prompt too long for --max-model-len"})
+
+        _broken_backend(monkeypatch, handler)
+        before = _balance()
+        with client.stream("POST", path, json={
+            "model": VLLM_ALIAS, "stream": True, "max_tokens": 16,
+            "messages": [{"role": "user", "content": "ping"}],
+        }) as resp:
+            assert resp.status_code == 200, resp.read()
+            body = resp.read().decode()
+        assert "invalid_request_error" in body, body
+        assert len(calls) == 1
+        assert _balance() == before, "an in-band SSE 4xx error must release the hold, not keep it"
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
+
+    @pytest.mark.parametrize("path", ["/v1/messages", "/v1/chat/completions"])
+    def test_streaming_tool_use_is_rejected_before_any_upstream_call_and_releases_credit(
+        self, api_client, path,
+    ):
+        client, mock_bedrock, mock_chat_bedrock, mock_routing, calls = api_client
+        before = _balance()
+        with client.stream("POST", path, json={
+            "model": VLLM_ALIAS, "stream": True, "max_tokens": 16,
+            "messages": [{"role": "user", "content": "what's the weather in Tokyo?"}],
+            "tools": _TOOLS_BY_PATH[path],
+        }) as resp:
+            assert resp.status_code == 200, resp.read()
+            body = resp.read().decode()
+        assert "invalid_request_error" in body, body
+        assert "tool" in body.lower()
+        assert len(calls) == 0, "a tool-use request must never reach the self-hosted endpoint"
+        assert _balance() == before
+        _assert_bedrock_never_called(mock_bedrock, mock_chat_bedrock, mock_routing)
 

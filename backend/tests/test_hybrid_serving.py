@@ -378,6 +378,35 @@ def test_converse_to_openai_still_accepts_plain_text_only_messages():
     assert out["messages"] == [{"role": "user", "content": "hi"}]
 
 
+def test_converse_to_openai_drops_cache_point_blocks_instead_of_rejecting_them():
+    """A `cachePoint` block is a zero-byte prompt-cache marker -- Anthropic's
+    `cache_control` becomes exactly this, ALONGSIDE the text block it marks,
+    in `anthropic.py`'s Messages->Converse translation. It carries no
+    content of its own, so treating it as a `toolUse`/image-shaped non-text
+    block (and rejecting an otherwise ordinary text-only request for it)
+    would be a false positive, not the C13.1 protection the rejection
+    above exists for."""
+    payload = {"messages": [{"role": "user", "content": [
+        {"text": "remember this"}, {"cachePoint": {"type": "default"}},
+    ]}]}
+    out = vllm._converse_to_openai("vllm-llama-3", payload)
+    assert out["messages"] == [{"role": "user", "content": "remember this"}]
+
+
+def test_converse_to_openai_drops_reasoning_content_blocks_instead_of_rejecting_them():
+    """A `reasoningContent` block is a PRIOR turn's thinking echoed back for
+    conversation history, not new content the caller is asking this request
+    to use -- the visible answer from that same turn is its own separate
+    `text` block and must survive; only the hidden reasoning trace is
+    dropped, since this endpoint has no thinking mode to replay it into."""
+    payload = {"messages": [{"role": "assistant", "content": [
+        {"reasoningContent": {"reasoningText": {"text": "2+2 is 4"}}},
+        {"text": "4"},
+    ]}]}
+    out = vllm._converse_to_openai("vllm-llama-3", payload)
+    assert out["messages"] == [{"role": "assistant", "content": "4"}]
+
+
 # --------------------------------------------------------------------------
 # SSE translation -> Bedrock event dicts
 # --------------------------------------------------------------------------
@@ -483,6 +512,55 @@ def test_translate_sse_malformed_usage_numeric_fails_over_not_fatal():
 ])
 def test_vllm_exceptions_classify_correctly(exc, expected):
     assert classify(exc, Target(model_id="m", region="self-hosted")) == expected
+
+
+# --------------------------------------------------------------------------
+# `VllmClientError.status_code` and the billing classification that reads it
+# (`provider_outcome.classify_exception`). The routing classifier above
+# (FATAL vs FAILOVER) answers a DIFFERENT question -- whether to fail over --
+# from the money classifier here, which answers what a failed attempt obliges
+# the pool to hold.
+# --------------------------------------------------------------------------
+
+def test_vllm_client_error_defaults_status_code_to_400():
+    """Every site that raises this WITHOUT reading a real response
+    (`_converse_to_openai`'s tool/non-text checks, an unknown endpoint_key)
+    is itself a request-shaped refusal that never reached the wire -- 400 is
+    the right default for all of them, not a placeholder."""
+    assert vllm.VllmClientError("vllm: tool use is not supported").status_code == 400
+
+
+def test_vllm_client_error_carries_the_real_status_it_was_given():
+    assert vllm.VllmClientError("vllm 404", status_code=404).status_code == 404
+
+
+@pytest.mark.parametrize("status_code,expected_state", [
+    # In `provider_outcome._REJECTION_STATUSES_BY_SHAPE`: a known
+    # request-shaped refusal, refunded immediately.
+    (400, "rejected_pre_inference"),
+    (404, "rejected_pre_inference"),
+    (422, "rejected_pre_inference"),
+    # NOT in that set: an unrecognised 4xx is not assumed cheap, and keeps
+    # the module's own "unknown is expensive by default" posture rather than
+    # being refunded on a guess.
+    (402, "submitted_unsettled"),
+])
+def test_classify_exception_reads_vllm_client_error_status_not_the_generic_catch_all(
+    status_code, expected_state,
+):
+    """Before this, EVERY `VllmClientError` fell into `classify_exception`'s
+    generic catch-all (`SUBMITTED_UNSETTLED`, a kept full-ceiling hold) --
+    the SAME reading as a genuine connect failure or read timeout, even
+    though the endpoint's own 4xx means the request was rejected and never
+    ran. That contradicted `docs/LOCAL_MODELS.md`'s claim that this case
+    "is released the same way" a pre-dispatch 400 is. Reading the status
+    through `classify_http_status` -- the SAME function `chat_completions.
+    py`'s other OpenAI-compatible proxy already uses for an identical shape
+    -- makes the two agree."""
+    from mvp import provider_outcome
+
+    exc = vllm.VllmClientError(f"vllm {status_code}", status_code=status_code)
+    assert provider_outcome.classify_exception(exc) == expected_state
 
 
 # --------------------------------------------------------------------------

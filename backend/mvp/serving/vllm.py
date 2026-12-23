@@ -107,7 +107,28 @@ def hybrid_serving_enabled() -> bool:
 class VllmClientError(Exception):
     """A 4xx from the vLLM endpoint: a malformed/unservable REQUEST (bad params,
     an old build rejecting stream_options, ...). Routes to FATAL in classify()
-    because retrying or failing over an invalid request cannot help."""
+    because retrying or failing over an invalid request cannot help.
+
+    `status_code` is the HTTP status this maps to for the LEDGER only
+    (`provider_outcome.classify_exception` reads it via `classify_http_
+    status`, the SAME function `chat_completions.py`'s other OpenAI-
+    compatible proxy already uses for an identical shape). It does NOT
+    change what the caller sees -- every call site still reports this as a
+    flat 400 `invalid_request_error` regardless of the real status, on
+    purpose: a self-hosted endpoint's 401/403 (operator auth misconfigured
+    on the server side) is not the CALLER's request being invalid, but
+    billing it as a refused-before-inference attempt is still correct
+    regardless of whose fault the refusal was. Widening the caller-facing
+    status to match would be a separate change this one does not make.
+    Defaults to 400 because every site that raises this WITHOUT reading a
+    real response -- `_converse_to_openai`'s tool/non-text checks, an
+    unknown `endpoint_key` -- is itself a request-shaped refusal, never a
+    request this process actually sent. The one site that DID read a real
+    response (`status >= 400` below) passes the status it read instead."""
+
+    def __init__(self, message: str, *, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 # This used to be a small, fixed pair (2.0 / 8.0) picked only to be "well
@@ -297,17 +318,33 @@ def _converse_to_openai(model_id: str, payload: dict) -> dict:
         role = m.get("role", "user")
         content = m.get("content", "")
         if isinstance(content, list):
-            # Every block must be plain text -- a `toolUse`/`toolResult`/image
-            # block silently rendered as empty text would be a request the
-            # caller believes included that turn's real content, losing it
-            # without a trace (the exact shape of defect C13.1 names for a
-            # dropped parameter). Reject rather than drop: this can only be
-            # reached via a PRIOR turn still carrying tool content even when
-            # the CURRENT request's own `tools` is absent (an agentic loop
+            # Every block must be plain text, OR one of two shapes that carry
+            # no content of their own and are safe to drop silently:
+            #   - `cachePoint`: a zero-byte prompt-cache marker (Anthropic's
+            #     `cache_control` becomes exactly this in `anthropic.py`'s
+            #     Messages->Converse translation) -- there is no text to lose,
+            #     only a caching HINT this endpoint has no cache to honour.
+            #   - `reasoningContent`: a PRIOR turn's thinking echoed back by
+            #     the caller for conversation history, not new content the
+            #     caller is asking this request to use -- the visible answer
+            #     from that same turn is its own separate `text` block and is
+            #     kept; only the hidden reasoning trace is dropped, and this
+            #     endpoint cannot replay it as hidden state regardless.
+            # A `toolUse`/`toolResult`/image block, by contrast, silently
+            # rendered as empty text would be a request the caller believes
+            # included that turn's real content, losing it without a trace
+            # (the exact shape of defect C13.1 names for a dropped
+            # parameter). Reject rather than drop: this can only be reached
+            # via a PRIOR turn still carrying tool content even when the
+            # CURRENT request's own `tools` is absent (an agentic loop
             # continuing a conversation that used tools earlier), since the
             # `toolConfig` check above already catches a request that
             # declares `tools` on this turn.
-            _non_text = [b for b in content if not (isinstance(b, dict) and "text" in b)]
+            _safe_to_drop = ("cachePoint", "reasoningContent")
+            _non_text = [
+                b for b in content
+                if not (isinstance(b, dict) and ("text" in b or any(k in b for k in _safe_to_drop)))
+            ]
             if _non_text:
                 raise VllmClientError(
                     "vllm: non-text content ({}) is not supported on a "
@@ -497,7 +534,7 @@ def vllm_invoke(target, payload: dict) -> dict:
             resp.close()
         finally:
             cm.__exit__(None, None, None)
-        raise VllmClientError(f"vllm {status}")
+        raise VllmClientError(f"vllm {status}", status_code=status)
 
     def _stream() -> Iterator[dict]:
         try:
