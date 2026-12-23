@@ -863,8 +863,24 @@ class ApiKeysRepository:
         derivations_remaining: int,
         name: str = "",
         ephemeral: bool = False,
+        replacement_chain_id: Optional[str] = None,
     ) -> Optional[tuple[dict[str, Any], str]]:
         """#351: mint a CHILD key narrower than `parent_key_hash`'s own key.
+
+        `replacement_chain_id` (littlemex/devbox Issue #139): an opaque, server-set identifier a replace-shaped
+        `/derive` call (one naming `replaces_key_id`) threads through from the key it is
+        replacing (`mvp/me_api_keys.py::derive_my_api_key` computes it as `target.get(
+        "replacement_chain_id") or target["key_hash"]` -- the FIRST replacement of a brand-new
+        child seeds the chain with that child's own `key_hash`; every later replacement of
+        whatever is currently live just carries the same value forward). Independent of
+        `lineage_id` below (which is a fresh, unrelated UUID on every single `derive()` call,
+        used only for #345/#349 rotation bookkeeping that never applies to a derived key in the
+        first place). Never returned to any client (it can carry a `key_hash`) and not read by
+        this method itself -- this method's only job regarding it is to store whatever the
+        caller passed, the same "validation is the route's job" split every other parameter
+        here already follows. `None` (the default, used by every ordinary derive that is not a
+        replacement) is simply omitted from the stored item, like every other `None` field this
+        method already drops via `db_item`'s own filter below.
 
         This method's job is ONLY to write the child atomically, conditioned
         on the parent still existing and being unrevoked AT WRITE TIME --
@@ -961,6 +977,7 @@ class ApiKeysRepository:
             "parent_key_hash": str(parent["key_hash"]),
             "ancestor_hashes": ancestor_hashes,
             "derivations_remaining": derivations_remaining,
+            "replacement_chain_id": replacement_chain_id,
         }
         db_item = {k: v for k, v in item.items() if v is not None}
 

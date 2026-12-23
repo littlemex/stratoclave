@@ -955,3 +955,381 @@ class TestDeriveRoute:
             json={"derivations_remaining": 0, "expires_in_minutes": 5},
         )
         assert resp.status_code == 409
+
+
+class TestDeriveReplace:
+    """`POST /api/mvp/me/api-keys/derive` with `replaces_key_id` (littlemex/devbox Issue #139):
+    re-deriving a fresh child to stand in for an existing, already-narrow
+    ephemeral child, billed to a per-chain rate limit instead of the
+    owner-wide mint budget."""
+
+    def _mint_parent(self, api_keys_repo, users_repo, user_id="u-1",
+                      scopes=None, derivations_remaining=1):
+        return _mint(
+            api_keys_repo, users_repo, user_id=user_id, expires_at=SOON(),
+            scopes=scopes or ["messages:send", "usage:read-self", "apikeys:derive-self"],
+            derivations_remaining=derivations_remaining,
+        )
+
+    def test_replace_requires_the_target_to_be_ephemeral(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        parent, parent_plain = self._mint_parent(api_keys_repo, users_repo)
+        # A NON-ephemeral child -- has its own /refresh path, out of scope
+        # for this mechanism.
+        static_child, _ = api_keys_repo.derive(
+            parent_key_hash=parent["key_hash"], scopes=["messages:send"],
+            expires_at=SOON(), derivations_remaining=0, ephemeral=False,
+        )
+        client = _derive_client(monkeypatch, parent, parent_plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 0, "expires_in_minutes": 5,
+                "ephemeral": True, "replaces_key_id": static_child["key_id"],
+            },
+        )
+        assert resp.status_code == 404
+
+    def test_replace_requires_a_direct_child_of_the_caller_not_a_sibling(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        parent1, parent1_plain = self._mint_parent(api_keys_repo, users_repo, user_id="u-1")
+        parent2, _ = api_keys_repo.create(
+            user_id="u-1", name="sibling-parent",
+            scopes=["messages:send", "apikeys:derive-self"],
+            expires_at=SOON(), created_by="u-1", derivations_remaining=1,
+        )
+        # A child derived from a DIFFERENT parent key, same owner.
+        sibling_child, _ = api_keys_repo.derive(
+            parent_key_hash=parent2["key_hash"], scopes=["messages:send"],
+            expires_at=_iso(datetime.now(timezone.utc) + timedelta(minutes=30)),
+            derivations_remaining=0, ephemeral=True,
+        )
+        client = _derive_client(monkeypatch, parent1, parent1_plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 0, "expires_in_minutes": 5,
+                "ephemeral": True, "replaces_key_id": sibling_child["key_id"],
+            },
+        )
+        assert resp.status_code == 404
+
+    def test_replace_requires_the_target_under_the_same_owner(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        parent1, parent1_plain = self._mint_parent(api_keys_repo, users_repo, user_id="u-1")
+        parent2, _ = self._mint_parent(api_keys_repo, users_repo, user_id="u-2")
+        other_owner_child, _ = api_keys_repo.derive(
+            parent_key_hash=parent2["key_hash"], scopes=["messages:send"],
+            expires_at=_iso(datetime.now(timezone.utc) + timedelta(minutes=30)),
+            derivations_remaining=0, ephemeral=True,
+        )
+        client = _derive_client(monkeypatch, parent1, parent1_plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 0, "expires_in_minutes": 5,
+                "ephemeral": True, "replaces_key_id": other_owner_child["key_id"],
+            },
+        )
+        assert resp.status_code == 404
+
+    def test_replace_rejects_a_revoked_target(self, api_keys_repo, users_repo, monkeypatch):
+        parent, parent_plain = self._mint_parent(api_keys_repo, users_repo)
+        child, _ = api_keys_repo.derive(
+            parent_key_hash=parent["key_hash"], scopes=["messages:send"],
+            expires_at=_iso(datetime.now(timezone.utc) + timedelta(minutes=30)),
+            derivations_remaining=0, ephemeral=True,
+        )
+        api_keys_repo.revoke(child["key_hash"], actor_user_id="u-1")
+        client = _derive_client(monkeypatch, parent, parent_plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 0, "expires_in_minutes": 5,
+                "ephemeral": True, "replaces_key_id": child["key_id"],
+            },
+        )
+        assert resp.status_code == 404
+
+    def test_replace_rejects_an_already_expired_target(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        parent, parent_plain = self._mint_parent(api_keys_repo, users_repo)
+        past = _iso(datetime.now(timezone.utc) - timedelta(minutes=5))
+        child, _ = api_keys_repo.derive(
+            parent_key_hash=parent["key_hash"], scopes=["messages:send"],
+            expires_at=past, derivations_remaining=0, ephemeral=True,
+        )
+        client = _derive_client(monkeypatch, parent, parent_plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 0, "expires_in_minutes": 5,
+                "ephemeral": True, "replaces_key_id": child["key_id"],
+            },
+        )
+        assert resp.status_code == 404
+
+    def test_replace_cannot_widen_scope_beyond_the_target_even_if_parent_allows_it(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        parent, parent_plain = self._mint_parent(
+            api_keys_repo, users_repo,
+            scopes=["messages:send", "usage:read-self", "apikeys:derive-self"],
+        )
+        # A narrow child: messages:send only.
+        child, _ = api_keys_repo.derive(
+            parent_key_hash=parent["key_hash"], scopes=["messages:send"],
+            expires_at=_iso(datetime.now(timezone.utc) + timedelta(minutes=30)),
+            derivations_remaining=0, ephemeral=True,
+        )
+        client = _derive_client(monkeypatch, parent, parent_plain, {"apikeys:derive-self"})
+        # The parent COULD authorize usage:read-self too, but the target
+        # being replaced never held it -- must be refused.
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 0, "expires_in_minutes": 5, "ephemeral": True,
+                "scopes": ["messages:send", "usage:read-self"],
+                "replaces_key_id": child["key_id"],
+            },
+        )
+        assert resp.status_code == 403
+
+    def test_replace_succeeds_with_equal_or_narrower_scope_and_depth(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        parent, parent_plain = self._mint_parent(api_keys_repo, users_repo)
+        child, _ = api_keys_repo.derive(
+            parent_key_hash=parent["key_hash"], scopes=["messages:send"],
+            expires_at=_iso(datetime.now(timezone.utc) + timedelta(minutes=30)),
+            derivations_remaining=0, ephemeral=True,
+        )
+        client = _derive_client(monkeypatch, parent, parent_plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 0, "expires_in_minutes": 5,
+                "ephemeral": True, "scopes": ["messages:send"], "replaces_key_id": child["key_id"],
+            },
+        )
+        assert resp.status_code == 201
+        body = resp.json()
+        assert body["key_id"] != child["key_id"]
+
+    def test_replace_cannot_widen_derivations_remaining_beyond_the_target(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        # The parent alone permits depth 1 (strictly less than its own 2).
+        # A leaf target (depth 0) must still cap the replacement at 0 --
+        # the parent-side check above this one is not a substitute.
+        parent, parent_plain = self._mint_parent(
+            api_keys_repo, users_repo, derivations_remaining=2,
+        )
+        child, _ = api_keys_repo.derive(
+            parent_key_hash=parent["key_hash"], scopes=["messages:send"],
+            expires_at=_iso(datetime.now(timezone.utc) + timedelta(minutes=30)),
+            derivations_remaining=0, ephemeral=True,
+        )
+        client = _derive_client(monkeypatch, parent, parent_plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 1, "expires_in_minutes": 5, "ephemeral": True,
+                "scopes": ["messages:send"], "replaces_key_id": child["key_id"],
+            },
+        )
+        assert resp.status_code == 422
+
+    def test_replace_after_the_parent_itself_rotated_gets_404_not_a_silent_widen(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        # The job-controller's own parent key rotating never self-heals by
+        # retrying the SAME replace call: the child it names was derived
+        # from the OLD parent hash, so the NEW parent fails the
+        # direct-child check exactly like a sibling or a foreign owner
+        # would. The caller must fall back to an ordinary derive instead.
+        old_parent, _ = self._mint_parent(api_keys_repo, users_repo)
+        child, _ = api_keys_repo.derive(
+            parent_key_hash=old_parent["key_hash"], scopes=["messages:send"],
+            expires_at=_iso(datetime.now(timezone.utc) + timedelta(minutes=30)),
+            derivations_remaining=0, ephemeral=True,
+        )
+        new_parent, new_parent_plain = self._mint_parent(api_keys_repo, users_repo)
+        client = _derive_client(monkeypatch, new_parent, new_parent_plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 0, "expires_in_minutes": 5,
+                "ephemeral": True, "replaces_key_id": child["key_id"],
+            },
+        )
+        assert resp.status_code == 404
+        # The documented fallback: the same caller, naming no
+        # `replaces_key_id`, still mints normally under the new parent.
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={"derivations_remaining": 0, "expires_in_minutes": 5, "ephemeral": True},
+        )
+        assert resp.status_code == 201
+
+    def test_replace_does_not_revoke_the_superseded_key(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        parent, parent_plain = self._mint_parent(api_keys_repo, users_repo)
+        child, _ = api_keys_repo.derive(
+            parent_key_hash=parent["key_hash"], scopes=["messages:send"],
+            expires_at=_iso(datetime.now(timezone.utc) + timedelta(minutes=30)),
+            derivations_remaining=0, ephemeral=True,
+        )
+        client = _derive_client(monkeypatch, parent, parent_plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 0, "expires_in_minutes": 5,
+                "ephemeral": True, "scopes": ["messages:send"], "replaces_key_id": child["key_id"],
+            },
+        )
+        assert resp.status_code == 201
+        # Replacing devbox's own lagged-revoke design depends on this: the
+        # old key must still be live right after a replace.
+        reread = api_keys_repo.get_by_hash(child["key_hash"])
+        assert reread is not None
+        assert reread.get("revoked_at") is None
+
+    def test_chain_id_is_seeded_from_the_first_replaced_key_and_carried_forward(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        parent, parent_plain = self._mint_parent(api_keys_repo, users_repo)
+        child1, _ = api_keys_repo.derive(
+            parent_key_hash=parent["key_hash"], scopes=["messages:send"],
+            expires_at=_iso(datetime.now(timezone.utc) + timedelta(minutes=30)),
+            derivations_remaining=0, ephemeral=True,
+        )
+        client = _derive_client(monkeypatch, parent, parent_plain, {"apikeys:derive-self"})
+
+        resp2 = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 0, "expires_in_minutes": 5,
+                "ephemeral": True, "scopes": ["messages:send"], "replaces_key_id": child1["key_id"],
+            },
+        )
+        assert resp2.status_code == 201
+        child2_id = resp2.json()["key_id"]
+        child2 = api_keys_repo.find_by_user_and_key_id("u-1", child2_id)
+        assert child2["replacement_chain_id"] == child1["key_hash"]
+
+        resp3 = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 0, "expires_in_minutes": 5,
+                "ephemeral": True, "scopes": ["messages:send"], "replaces_key_id": child2_id,
+            },
+        )
+        assert resp3.status_code == 201
+        child3_id = resp3.json()["key_id"]
+        child3 = api_keys_repo.find_by_user_and_key_id("u-1", child3_id)
+        # Still the SAME chain -- not child2's own hash.
+        assert child3["replacement_chain_id"] == child1["key_hash"]
+
+    def test_replace_is_billed_to_the_chain_and_owner_backstop_not_the_mint_budget(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        import core.rate_limit_ddb as ddb
+
+        parent, parent_plain = self._mint_parent(api_keys_repo, users_repo)
+        child, _ = api_keys_repo.derive(
+            parent_key_hash=parent["key_hash"], scopes=["messages:send"],
+            expires_at=_iso(datetime.now(timezone.utc) + timedelta(minutes=30)),
+            derivations_remaining=0, ephemeral=True,
+        )
+        calls = []
+        monkeypatch.setattr(
+            ddb, "_check", lambda scope, key, limit, window: calls.append((scope, key))
+        )
+        client = _derive_client(monkeypatch, parent, parent_plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 0, "expires_in_minutes": 5,
+                "ephemeral": True, "scopes": ["messages:send"], "replaces_key_id": child["key_id"],
+            },
+        )
+        assert resp.status_code == 201
+        assert calls == [
+            ("api_key_replace_owner", "owner:u-1"),
+            ("api_key_replace", f"chain:{child['key_hash']}"),
+        ]
+
+    def test_replace_chain_rate_limit_exceeded_maps_to_429(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        import core.rate_limit_ddb as ddb
+
+        parent, parent_plain = self._mint_parent(api_keys_repo, users_repo)
+        child, _ = api_keys_repo.derive(
+            parent_key_hash=parent["key_hash"], scopes=["messages:send"],
+            expires_at=_iso(datetime.now(timezone.utc) + timedelta(minutes=30)),
+            derivations_remaining=0, ephemeral=True,
+        )
+
+        def _raise(scope, key, limit, window):
+            if scope == "api_key_replace":
+                raise ddb.RateLimitExceeded(window)
+
+        monkeypatch.setattr(ddb, "_check", _raise)
+        client = _derive_client(monkeypatch, parent, parent_plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 0, "expires_in_minutes": 5,
+                "ephemeral": True, "replaces_key_id": child["key_id"],
+            },
+        )
+        assert resp.status_code == 429
+
+    def test_replace_owner_backstop_exceeded_maps_to_429_before_any_lookup(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        import core.rate_limit_ddb as ddb
+
+        parent, parent_plain = self._mint_parent(api_keys_repo, users_repo)
+
+        def _raise(scope, key, limit, window):
+            if scope == "api_key_replace_owner":
+                raise ddb.RateLimitExceeded(window)
+
+        monkeypatch.setattr(ddb, "_check", _raise)
+        client = _derive_client(monkeypatch, parent, parent_plain, {"apikeys:derive-self"})
+        # A bogus replaces_key_id -- the owner backstop must fire before
+        # the (failing) lookup would otherwise 404.
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={
+                "derivations_remaining": 0, "expires_in_minutes": 5,
+                "ephemeral": True, "replaces_key_id": "sk-stratoclave-bogus-0000",
+            },
+        )
+        assert resp.status_code == 429
+
+    def test_plain_derive_without_replaces_key_id_still_uses_the_mint_budget(
+        self, api_keys_repo, users_repo, monkeypatch
+    ):
+        import core.rate_limit_ddb as ddb
+
+        parent, parent_plain = self._mint_parent(api_keys_repo, users_repo)
+        calls = []
+        monkeypatch.setattr(
+            ddb, "_check", lambda scope, key, limit, window: calls.append((scope, key))
+        )
+        client = _derive_client(monkeypatch, parent, parent_plain, {"apikeys:derive-self"})
+        resp = client.post(
+            "/api/mvp/me/api-keys/derive",
+            json={"derivations_remaining": 0, "expires_in_minutes": 5, "ephemeral": True},
+        )
+        assert resp.status_code == 201
+        assert calls == [("api_key_derive", "owner:u-1")]
