@@ -1,17 +1,25 @@
 """#387: `/v1/messages` with `"thinking": {"type": "enabled", ...}` failed on
 every model tried -- `message_start` arrived, then a mid-stream `error` event
-carrying Bedrock's generic `ValidationException`.
+carrying Bedrock's generic `ValidationException`. The issue's own report
+tried TWO models, one per family -- "the account's own default model
+[Sonnet 4.5, enabled-only] and a second model from a different family
+[Opus 4.7, adaptive-only]" -- and `enabled` failed on both, for the opposite
+reason in each case; this file's two per-family tests
+(`test_the_opposite_split_rejects_adaptive_on_an_enabled_only_model` and
+`test_the_bug_reports_own_minimal_repro_now_400s_cleanly`) each pin one of
+those two.
 
 Root cause, confirmed live against real Bedrock (`InvokeModel`/`ConverseStream`,
-us-east-1, 2026-12-23): Claude Opus/Sonnet 5.5 and 5.6 accept ONLY
-`thinking.type: "adaptive"` and reject `"enabled"`; Claude Sonnet 4.5 (and
-every model of that generation) is the opposite -- `"enabled"` only, with
-`"adaptive"` rejected as "not supported on this model". The gateway forwarded
-whichever `type` the caller sent to every model with no capability check at
-all, and `_stream_messages`'s SSE prologue (`message_start`) is always sent
-BEFORE the Bedrock call runs, so by the time the synchronous Bedrock rejection
-was caught, the response had already committed to a 200 streaming body --
-the ONLY way left to report the failure was a mid-stream `error` event.
+us-east-1, 2026-12-23): the Claude 5.x Opus/Sonnet generation accepts
+`thinking.type: "adaptive"` and rejects `"enabled"`; Claude Sonnet 4.5 (and
+every model of that generation) is the opposite -- `"enabled"` (and
+`"disabled"`), with `"adaptive"` rejected as "not supported on this model".
+The gateway forwarded whichever `type` the caller sent to every model with no
+capability check at all, and `_stream_messages`'s SSE prologue
+(`message_start`) is always sent BEFORE the Bedrock call runs, so by the time
+the synchronous Bedrock rejection was caught, the response had already
+committed to a 200 streaming body -- the ONLY way left to report the failure
+was a mid-stream `error` event.
 
 The fix is two parts, both pinned here:
 
@@ -53,9 +61,16 @@ from mvp.models import ModelEntry, load_registry
 
 # Real registry entries (see backend/mvp/defaults/models.json), chosen because
 # they land on opposite sides of #387's split and both have `thinking_types`
-# populated from the live probe in this fix's PR description:
-#   - adaptive-only (no "enabled"): Opus/Sonnet 5.5, Sonnet/Opus 5.6, Opus 4-7.
-#   - enabled-only (no "adaptive"): Sonnet 4.5, Opus 4.1/4.5, Haiku 4.5.
+# populated from the live probe in this fix's PR description. The names below
+# mark which side of the #387 split each model is on, NOT its full
+# `thinking_types` tuple -- `ADAPTIVE_ONLY_MODEL` also accepts `"disabled"`
+# and `ENABLED_ONLY_MODEL` also accepts `"disabled"`; both reject the ONE
+# type on the opposite side from their name, which is all these tests need:
+#   - rejects "enabled" (accepts "adaptive", also "disabled"): Opus 4.7, and
+#     (per the registry, not independently exercised by this file) Opus/
+#     Sonnet 5.5, Sonnet/Opus 5.6.
+#   - rejects "adaptive" (accepts "enabled", also "disabled"): Sonnet 4.5,
+#     and (per the registry) Opus 4.1/4.5, Haiku 4.5.
 ADAPTIVE_ONLY_MODEL = "us.anthropic.claude-opus-4-7"
 ENABLED_ONLY_MODEL = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
 
@@ -289,6 +304,9 @@ class TestMessagesRouteRejectsBeforeAnyStreamByte:
         assert resp.headers["content-type"].startswith("application/json")
         assert "message_start" not in resp.text
         assert "event: error" not in resp.text
+        detail = resp.json()["detail"]
+        assert detail["type"] == "invalid_request_error"
+        assert "enabled" in detail["message"]
         # Streaming goes through the routing seam (`mvp.routing.infrarouter
         # .bedrock_client`), not the non-streaming `_bedrock_client` -- assert
         # neither was ever reached.
@@ -350,6 +368,52 @@ class TestMessagesRouteRejectsBeforeAnyStreamByte:
         assert resp.status_code == 400
         mock_bedrock.return_value.converse.assert_not_called()
 
+    def test_nonstreaming_rejection_releases_the_reservation_instead_of_leaking_it(
+        self, api_client,
+    ):
+        """A 400 from the #387 check must not strand the credit hold that
+        `_reserve_credit_for_model` already took before this check runs: the
+        request never reached Bedrock, so there is nothing to bill, and
+        `Hold.claim_not_submitted()` -- the SAME mechanism every other
+        abandoned-before-dispatch failure in this file uses -- must return it.
+        Patches the release closure's target directly (`mvp.anthropic
+        ._release_pool`, the `release=` callable `Hold._return_reservation`
+        calls), the same seam a leak would actually go through, rather than
+        re-deriving a ledger balance."""
+        client, mock_bedrock, _, _ = api_client
+        with patch("mvp.anthropic._release_pool") as mock_release:
+            resp = client.post("/v1/messages", json={
+                "model": ADAPTIVE_ONLY_MODEL,
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 50,
+                "thinking": {"type": "enabled", "budget_tokens": 1024},
+            })
+
+        assert resp.status_code == 400
+        mock_bedrock.return_value.converse.assert_not_called()
+        mock_release.assert_called_once()
+
+    def test_streaming_rejection_releases_the_reservation_instead_of_leaking_it(
+        self, api_client,
+    ):
+        """Same proof as the non-streaming case above, for the streaming
+        route -- the reservation is taken before the `if body.stream:` branch
+        splits, so the leak risk (and the fix) is identical on both sides."""
+        client, mock_bedrock, _, mock_routing = api_client
+        with patch("mvp.anthropic._release_pool") as mock_release:
+            resp = client.post("/v1/messages", json={
+                "model": ADAPTIVE_ONLY_MODEL,
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 50,
+                "thinking": {"type": "enabled", "budget_tokens": 1024},
+                "stream": True,
+            })
+
+        assert resp.status_code == 400
+        mock_bedrock.return_value.converse_stream.assert_not_called()
+        mock_routing.return_value.converse_stream.assert_not_called()
+        mock_release.assert_called_once()
+
 
 class TestChatCompletionsRouteRejectsBeforeAnyStreamByte:
     """Same check, same reasoning, on the OpenAI-shaped route -- `thinking` is
@@ -381,6 +445,10 @@ class TestChatCompletionsRouteRejectsBeforeAnyStreamByte:
 
         assert resp.status_code == 400
         assert resp.headers["content-type"].startswith("application/json")
+        detail = resp.json()["detail"]
+        assert detail["error"]["type"] == "invalid_request_error"
+        assert "enabled" in detail["error"]["message"]
+        assert "data:" not in resp.text
         mock_chat_bedrock.return_value.converse_stream.assert_not_called()
 
     def test_accepted_type_reaches_bedrock(self, api_client):
@@ -393,3 +461,64 @@ class TestChatCompletionsRouteRejectsBeforeAnyStreamByte:
 
         assert resp.status_code == 200
         mock_chat_bedrock.return_value.converse.assert_called_once()
+        kwargs = mock_chat_bedrock.return_value.converse.call_args.kwargs
+        assert kwargs["additionalModelRequestFields"]["thinking"] == {"type": "adaptive"}
+
+    def test_streaming_accepted_type_reaches_bedrock_and_streams(self, api_client):
+        """Mirrors `test_e2e_api_streaming.py`'s `test_streaming_chunk_format`:
+        an accepted `thinking.type` must still reach Bedrock and produce a real
+        SSE body on this route, not just 200 -- otherwise the rejection tests'
+        `assert_not_called()` checks would be meaningless (they would pass even
+        if this route's capability check vacuously rejected everything)."""
+        client, _, mock_chat_bedrock, _ = api_client
+        resp = client.post("/v1/chat/completions", json={
+            "model": ADAPTIVE_ONLY_MODEL,
+            "messages": [{"role": "user", "content": "hi"}],
+            "thinking": {"type": "adaptive"},
+            "stream": True,
+        })
+
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers["content-type"]
+        lines = [ln for ln in resp.text.split("\n") if ln.startswith("data:")]
+        assert lines, "expected at least one SSE data line"
+        assert lines[-1] == "data: [DONE]"
+        mock_chat_bedrock.return_value.converse_stream.assert_called_once()
+        kwargs = mock_chat_bedrock.return_value.converse_stream.call_args.kwargs
+        assert kwargs["additionalModelRequestFields"]["thinking"] == {"type": "adaptive"}
+
+    def test_nonstreaming_rejection_releases_the_reservation_instead_of_leaking_it(
+        self, api_client,
+    ):
+        """Same proof as `mvp.anthropic.messages`'s equivalent test: the #387
+        check's 400 must release the reservation the route already took,
+        through the identical `Hold.claim_not_submitted()` mechanism, patched
+        at the seam a real leak would actually go through
+        (`mvp.chat_completions._release_pool`)."""
+        client, _, mock_chat_bedrock, _ = api_client
+        with patch("mvp.chat_completions._release_pool") as mock_release:
+            resp = client.post("/v1/chat/completions", json={
+                "model": ADAPTIVE_ONLY_MODEL,
+                "messages": [{"role": "user", "content": "hi"}],
+                "thinking": {"type": "enabled", "budget_tokens": 1024},
+            })
+
+        assert resp.status_code == 400
+        mock_chat_bedrock.return_value.converse.assert_not_called()
+        mock_release.assert_called_once()
+
+    def test_streaming_rejection_releases_the_reservation_instead_of_leaking_it(
+        self, api_client,
+    ):
+        client, _, mock_chat_bedrock, _ = api_client
+        with patch("mvp.chat_completions._release_pool") as mock_release:
+            resp = client.post("/v1/chat/completions", json={
+                "model": ADAPTIVE_ONLY_MODEL,
+                "messages": [{"role": "user", "content": "hi"}],
+                "thinking": {"type": "enabled", "budget_tokens": 1024},
+                "stream": True,
+            })
+
+        assert resp.status_code == 400
+        mock_chat_bedrock.return_value.converse_stream.assert_not_called()
+        mock_release.assert_called_once()

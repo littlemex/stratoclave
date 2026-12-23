@@ -228,14 +228,23 @@ class ModelEntry:
     # boundary and is left out with one (`mvp.inference_boundary`).
     inference_regions: Optional[tuple[str, ...]] = None
     # Which `thinking.type` values THIS model's own Converse/InvokeModel schema
-    # accepts — confirmed live against real Bedrock traffic (#387): Opus/Sonnet
-    # 5.5 and 5.6 accept only `adaptive` and reject `enabled` with a
-    # `ValidationException`; Sonnet 4.5 (and every model of that generation) is
-    # the opposite — `enabled` only, `adaptive` is rejected as "not supported on
-    # this model". Bedrock validates `additionalModelRequestFields.thinking`
+    # accepts — confirmed live against real Bedrock traffic (#387): the 5.x
+    # Opus/Sonnet generation accepts `adaptive` and rejects `enabled` with a
+    # `ValidationException` (Sonnet 5.5 also accepts `between_tools`, per
+    # the Thinking configuration docs — platform.claude.com/docs/en/build-
+    # with-claude/thinking/reference/configuration); the 4.5-generation
+    # models (Opus 4.5, Sonnet 4.5, Haiku 4.5) are the opposite — `enabled`
+    # and `disabled` only, `adaptive` is rejected as "not supported on this
+    # model". Bedrock validates `additionalModelRequestFields.thinking`
     # against the TARGET MODEL's own schema (see the module comment on
     # `ADDITIONAL_MODEL_REQUEST_FIELD_KEYS` in `_converse_types.py`), so this is
-    # a per-model fact, not a per-deployment or per-request one.
+    # a per-model fact, not a per-deployment or per-request one. Only models
+    # with a STATIC row in `defaults/models.json` carry this field today — a
+    # model served only through the dynamic discovery/activation path (e.g.
+    # Opus 5.5, Opus 5.6, Sonnet 5.6, as of this writing) has no static row
+    # and so gets `thinking_types=None` (unvalidated pass-through) even once
+    # live-probed, until it is added to this file; that gap is tracked
+    # separately and is not this field's job to close.
     # `None` means "not yet confirmed for this entry" — the route layer forwards
     # `thinking` unvalidated in that case, the same pass-through behaviour every
     # entry had before this field existed, rather than guessing a model's

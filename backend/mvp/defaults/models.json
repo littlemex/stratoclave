@@ -227,8 +227,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "sonnet-5-5",
-      "thinking_types": ["adaptive"],
-      "notes": "Same $2.20/$11.00 per MTok in-region as Sonnet 5 but cache reads at $0.11 against Sonnet 5's $0.22, so it carries its own key. Destinations us-east-1/us-east-2/us-west-2 from ListInferenceProfiles and the rate card from ListFoundationModelAgreementOffers in us-east-1 (both measured 2026-12-08). thinking_types confirmed live against InvokeModel 2026-12-23 (#387): only adaptive succeeds; both disabled and enabled 400 with \"is not supported for this model\"."
+      "thinking_types": ["adaptive", "between_tools"],
+      "notes": "Same $2.20/$11.00 per MTok in-region as Sonnet 5 but cache reads at $0.11 against Sonnet 5's $0.22, so it carries its own key. Destinations us-east-1/us-east-2/us-west-2 from ListInferenceProfiles and the rate card from ListFoundationModelAgreementOffers in us-east-1 (both measured 2026-12-08). thinking_types confirmed live against InvokeModel 2026-12-23 (#387): only adaptive succeeds; both disabled and enabled 400 with \"is not supported for this model\". `between_tools` added per the Thinking configuration docs (platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration, fetched 2026-12-23): \"Only Claude Sonnet 5.5 accepts between_tools ... every other model returns a 400 error for it\" -- this value was not in the original live InvokeModel probe above, so it is confirmed from the documented contract rather than re-measured; every other populated entry in this file already omits between_tools, which the same docs confirm is the correct (rejecting) answer for all of them."
     },
     {
       "provider": "anthropic",
@@ -584,7 +584,7 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "jp",
       "pricing_key": "sonnet-5-5",
-      "thinking_types": ["adaptive"],
+      "thinking_types": ["adaptive", "between_tools"],
       "notes": "The Japan variant of us.anthropic.claude-sonnet-5-5: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from ListInferenceProfiles in ap-northeast-1 and ap-northeast-3, and the Tokyo Regional CRIS price $2.20/$11.00 per MTok (cache read $0.11, cache write $2.75) equals the shared pricing_key 'sonnet-5-5' (both measured 2026-12-08). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one."
     },
     {
