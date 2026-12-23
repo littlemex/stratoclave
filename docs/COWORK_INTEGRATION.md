@@ -181,9 +181,9 @@ With an empty **Model list** field, Cowork calls `GET /v1/models` and expects a 
 
 Cowork uses Server-Sent Events (`Accept: text/event-stream`). Stratoclave sets `Cache-Control: no-cache`, `Connection: keep-alive`, and `X-Accel-Buffering: no` so that CloudFront does not buffer the stream. If your deployment has been fronted with another CDN, make sure SSE pass-through is enabled there too.
 
-### `422 max_tokens exceeds 65536`
+### `400 max_tokens: N > M, which is the maximum number of tokens <model> can produce in one response`
 
-The backend caps `max_tokens` at 65536 per request. Cowork lets you configure a lower client-side limit; set it to 65536 or less.
+`max_tokens` is capped per model, at that model's own real Bedrock ceiling (not one flat number for every model). If you hit this, set Cowork's client-side limit to `M` or less for that model, or switch to a model whose ceiling is higher.
 
 ---
 
