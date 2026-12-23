@@ -84,7 +84,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "opus-5-5",
-      "notes": "Already live: onboarded through the discovery/promotion/activation ops path (an ACTIVE row in the promotion-candidates table) rather than this file, so this entry only catches the bundled registry up to what a fresh deployment was already missing. Lists BELOW the \"opus\" tier — $4.40/$22.00 per MTok in-region — so it carries its own key rather than sharing \"opus\"; that key was already in defaults/pricing.json unused. access matches the production row: entitlement_required, not general."
+      "thinking_types": ["adaptive"],
+      "notes": "Already live: onboarded through the discovery/promotion/activation ops path (an ACTIVE row in the promotion-candidates table) rather than this file, so this entry only catches the bundled registry up to what a fresh deployment was already missing. Lists BELOW the \"opus\" tier — $4.40/$22.00 per MTok in-region — so it carries its own key rather than sharing \"opus\"; that key was already in defaults/pricing.json unused. access matches the production row: entitlement_required, not general. thinking_types confirmed live 2026-12-23 against real Bedrock (InvokeModel, us-east-1): only thinking.type=\"adaptive\" succeeds, unlike us.anthropic.claude-opus-5 which also accepts \"disabled\" — both \"enabled\" and \"disabled\" 400 with a ValidationException here."
     },
     {
       "provider": "anthropic",
@@ -101,7 +102,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "opus-5-5",
-      "notes": "Already live the same way as Opus 5.5, above. Shares pricing_key \"opus-5-5\" rather than a key of its own: $4.40/$22.00/$0.22 cache-read/$5.50 cache-write per MTok in-region, confirmed 2026-12-23 against bedrock:ListFoundationModelAgreementOffers for anthropic.claude-opus-5-6 in us-east-1, which is exactly the opus-5-5 row. access matches the production row: entitlement_required, so this entry does not change models.py::DEFAULT_MODEL -- the fallback default stays a general-access model so a caller with no entitlement grant still gets a working response."
+      "thinking_types": ["adaptive"],
+      "notes": "Already live the same way as Opus 5.5, above. Shares pricing_key \"opus-5-5\" rather than a key of its own: $4.40/$22.00/$0.22 cache-read/$5.50 cache-write per MTok in-region, confirmed 2026-12-23 against bedrock:ListFoundationModelAgreementOffers for anthropic.claude-opus-5-6 in us-east-1, which is exactly the opus-5-5 row. access matches the production row: entitlement_required, so this entry does not change models.py::DEFAULT_MODEL -- the fallback default stays a general-access model so a caller with no entitlement grant still gets a working response. thinking_types confirmed live 2026-12-23 against real Bedrock (InvokeModel, us-east-1): only thinking.type=\"adaptive\" succeeds, unlike us.anthropic.claude-opus-5 which also accepts \"disabled\" — both \"enabled\" and \"disabled\" 400 with a ValidationException here."
     },
     {
       "provider": "anthropic",
@@ -314,7 +316,8 @@
       "jurisdiction_bounded": true,
       "jurisdiction": "us",
       "pricing_key": "sonnet-5-5",
-      "notes": "Already live the same way as Opus 5.5 above. Shares pricing_key \"sonnet-5-5\" rather than a key of its own: $2.20/$11.00/$0.11 cache-read/$2.75 cache-write per MTok in-region, confirmed 2026-12-23 against bedrock:ListFoundationModelAgreementOffers for anthropic.claude-sonnet-5-6 in us-east-1, which is exactly the sonnet-5-5 row."
+      "thinking_types": ["adaptive"],
+      "notes": "Already live the same way as Opus 5.5 above. Shares pricing_key \"sonnet-5-5\" rather than a key of its own: $2.20/$11.00/$0.11 cache-read/$2.75 cache-write per MTok in-region, confirmed 2026-12-23 against bedrock:ListFoundationModelAgreementOffers for anthropic.claude-sonnet-5-6 in us-east-1, which is exactly the sonnet-5-5 row. thinking_types confirmed live 2026-12-23 against real Bedrock (InvokeModel, us-east-1): only thinking.type=\"adaptive\" succeeds, unlike us.anthropic.claude-opus-5 which also accepts \"disabled\" — both \"enabled\" and \"disabled\" 400 with a ValidationException here."
     },
     {
       "provider": "anthropic",
