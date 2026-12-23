@@ -40,7 +40,15 @@ from mvp.authz import _PERMS_CACHE
 from mvp.deps import get_current_user
 from mvp.reservation_bound import survey_and_hash_converse_kwargs
 
-MODEL = "us.anthropic.claude-opus-4-7"
+#  #387: this file's `THINKING` payload (`"type": "enabled"`, a token budget)
+# is the classic extended-thinking shape, and not every model accepts it --
+# confirmed live against real Bedrock, `us.anthropic.claude-opus-4-7` accepts
+# only `"adaptive"`/`"disabled"` and rejects `"enabled"` outright. This file
+# is about how a reasoning response RENDERS, not about which `thinking.type`
+# a given model accepts, so the fixture model is a generation that does
+# accept `"enabled"` (`mvp/defaults/models.json`'s `thinking_types` for this
+# id), rather than changing `THINKING`'s shape to dodge the capability check.
+MODEL = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
 THINKING = {"type": "enabled", "budget_tokens": 1024}
 REDACTED = b"\x00\x01opaque-encrypted-reasoning\xff"
 

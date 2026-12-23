@@ -221,16 +221,23 @@ def api_client(dynamodb_mock, seed_active_tenant, monkeypatch):
 
     with patch("mvp.anthropic._bedrock_client") as mock_bedrock:
         with patch("mvp.chat_completions.deployment_client") as mock_chat_bedrock:
-            mock_bedrock.return_value.converse.side_effect = _mock_converse
-            mock_bedrock.return_value.converse_stream.side_effect = _mock_converse_stream
-            mock_chat_bedrock.return_value.converse.side_effect = _mock_converse
-            mock_chat_bedrock.return_value.converse_stream.side_effect = _mock_converse_stream
-            yield TestClient(app), mock_bedrock, mock_chat_bedrock
+            # `/v1/messages` streaming goes through `mvp.routing.route_stream`,
+            # which calls Bedrock through `mvp.routing.infrarouter.bedrock_client`
+            # -- a DIFFERENT seam from the non-streaming path's `_bedrock_client`
+            # above (see `test_e2e_api_streaming.py`'s `api_client` fixture,
+            # which mocks the identical third seam for the identical reason).
+            with patch("mvp.routing.infrarouter.bedrock_client") as mock_routing:
+                mock_bedrock.return_value.converse.side_effect = _mock_converse
+                mock_bedrock.return_value.converse_stream.side_effect = _mock_converse_stream
+                mock_chat_bedrock.return_value.converse.side_effect = _mock_converse
+                mock_chat_bedrock.return_value.converse_stream.side_effect = _mock_converse_stream
+                mock_routing.return_value.converse_stream.side_effect = _mock_converse_stream
+                yield TestClient(app), mock_bedrock, mock_chat_bedrock, mock_routing
 
 
 class TestMessagesRouteRejectsBeforeAnyStreamByte:
     def test_nonstreaming_rejected_type_is_400_and_bedrock_is_never_called(self, api_client):
-        client, mock_bedrock, _ = api_client
+        client, mock_bedrock, _, _ = api_client
         resp = client.post("/v1/messages", json={
             "model": ADAPTIVE_ONLY_MODEL,
             "messages": [{"role": "user", "content": "hi"}],
@@ -246,7 +253,7 @@ class TestMessagesRouteRejectsBeforeAnyStreamByte:
         mock_bedrock.return_value.converse.assert_not_called()
 
     def test_nonstreaming_accepted_type_reaches_bedrock(self, api_client):
-        client, mock_bedrock, _ = api_client
+        client, mock_bedrock, _, _ = api_client
         resp = client.post("/v1/messages", json={
             "model": ADAPTIVE_ONLY_MODEL,
             "messages": [{"role": "user", "content": "hi"}],
@@ -269,7 +276,7 @@ class TestMessagesRouteRejectsBeforeAnyStreamByte:
         route decides to return a `StreamingResponse` at all, so the rejection
         is an ordinary HTTP error response -- no `text/event-stream` body, no
         `message_start`, and the streaming Bedrock call is never reached."""
-        client, mock_bedrock, _ = api_client
+        client, mock_bedrock, _, mock_routing = api_client
         resp = client.post("/v1/messages", json={
             "model": ADAPTIVE_ONLY_MODEL,
             "messages": [{"role": "user", "content": "hi"}],
@@ -282,10 +289,14 @@ class TestMessagesRouteRejectsBeforeAnyStreamByte:
         assert resp.headers["content-type"].startswith("application/json")
         assert "message_start" not in resp.text
         assert "event: error" not in resp.text
+        # Streaming goes through the routing seam (`mvp.routing.infrarouter
+        # .bedrock_client`), not the non-streaming `_bedrock_client` -- assert
+        # neither was ever reached.
         mock_bedrock.return_value.converse_stream.assert_not_called()
+        mock_routing.return_value.converse_stream.assert_not_called()
 
     def test_streaming_accepted_type_reaches_bedrock_and_streams(self, api_client):
-        client, mock_bedrock, _ = api_client
+        client, _, _, mock_routing = api_client
         resp = client.post("/v1/messages", json={
             "model": ADAPTIVE_ONLY_MODEL,
             "messages": [{"role": "user", "content": "hi"}],
@@ -296,14 +307,19 @@ class TestMessagesRouteRejectsBeforeAnyStreamByte:
 
         assert resp.status_code == 200
         assert "message_start" in resp.text
-        mock_bedrock.return_value.converse_stream.assert_called_once()
+        # `/v1/messages` streaming calls Bedrock through
+        # `mvp.routing.route_stream`, which uses
+        # `mvp.routing.infrarouter.bedrock_client` -- a different seam from
+        # the non-streaming path's `_bedrock_client` (see the `api_client`
+        # fixture's comment and `test_e2e_api_streaming.py`).
+        mock_routing.return_value.converse_stream.assert_called_once()
 
     def test_the_opposite_split_rejects_adaptive_on_an_enabled_only_model(self, api_client):
         """#387's own minimal repro used an older, `enabled`-only model
         (confirmed live: Claude Sonnet 4.5) -- the SAME mechanism must reject
         the opposite direction too, not just the adaptive-only one the other
         tests in this class use."""
-        client, mock_bedrock, _ = api_client
+        client, mock_bedrock, _, _ = api_client
         resp = client.post("/v1/messages", json={
             "model": ENABLED_ONLY_MODEL,
             "messages": [{"role": "user", "content": "hi"}],
@@ -322,7 +338,7 @@ class TestMessagesRouteRejectsBeforeAnyStreamByte:
         failed live: `{"type": "enabled", "budget_tokens": 1024}`, a two-word
         user message, `max_tokens` above `budget_tokens`, nothing else
         unusual -- against the adaptive-only model family #387 named."""
-        client, mock_bedrock, _ = api_client
+        client, mock_bedrock, _, _ = api_client
         resp = client.post("/v1/messages", json={
             "model": ADAPTIVE_ONLY_MODEL,
             "messages": [{"role": "user", "content": "hi there"}],
@@ -341,7 +357,7 @@ class TestChatCompletionsRouteRejectsBeforeAnyStreamByte:
     both routes), so it carries the identical #387 bug and the identical fix."""
 
     def test_nonstreaming_rejected_type_is_400_and_bedrock_is_never_called(self, api_client):
-        client, _, mock_chat_bedrock = api_client
+        client, _, mock_chat_bedrock, _ = api_client
         resp = client.post("/v1/chat/completions", json={
             "model": ADAPTIVE_ONLY_MODEL,
             "messages": [{"role": "user", "content": "hi"}],
@@ -355,7 +371,7 @@ class TestChatCompletionsRouteRejectsBeforeAnyStreamByte:
         mock_chat_bedrock.return_value.converse.assert_not_called()
 
     def test_streaming_rejected_type_is_a_plain_400_not_a_mid_stream_error(self, api_client):
-        client, _, mock_chat_bedrock = api_client
+        client, _, mock_chat_bedrock, _ = api_client
         resp = client.post("/v1/chat/completions", json={
             "model": ADAPTIVE_ONLY_MODEL,
             "messages": [{"role": "user", "content": "hi"}],
@@ -368,7 +384,7 @@ class TestChatCompletionsRouteRejectsBeforeAnyStreamByte:
         mock_chat_bedrock.return_value.converse_stream.assert_not_called()
 
     def test_accepted_type_reaches_bedrock(self, api_client):
-        client, _, mock_chat_bedrock = api_client
+        client, _, mock_chat_bedrock, _ = api_client
         resp = client.post("/v1/chat/completions", json={
             "model": ADAPTIVE_ONLY_MODEL,
             "messages": [{"role": "user", "content": "hi"}],
