@@ -63,6 +63,10 @@ run_case() {
   W="$(mktemp -d)"
   cp "$TARGET" "$W/post-deploy-validation.sh"
   chmod +x "$W/post-deploy-validation.sh"
+  # post-deploy-validation.sh sources lib/stack-names.sh for its stack-name
+  # derivation; copy it alongside so this isolated run resolves the same way.
+  mkdir -p "$W/lib"
+  cp "$SCRIPT_DIR/lib/stack-names.sh" "$W/lib/stack-names.sh"
 
   # Stub sibling script: the real validate-cognito-config.sh talks to
   # Cognito, which is out of scope for #365 (only stack-name resolution

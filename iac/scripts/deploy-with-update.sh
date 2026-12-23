@@ -28,6 +28,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IAC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 IAC_TS="$IAC_DIR/bin/iac.ts"
 OUTPUTS_FILE="$IAC_DIR/outputs.json"
+# shellcheck source=lib/stack-names.sh
+source "$SCRIPT_DIR/lib/stack-names.sh"
+FRONTEND_STACK_NAME="$(stratoclave_stack_name frontend)"
+COGNITO_STACK_NAME="$(stratoclave_stack_name cognito)"
 
 # Cognito is deployed in us-east-1
 COGNITO_REGION="${COGNITO_REGION:-us-east-1}"
@@ -81,15 +85,15 @@ fi
 echo "=== Stage 2: Update Cognito Callback URLs ==="
 
 # 2a. Get actual CloudFront domain
-echo "[INFO] Retrieving actual CloudFront domain from StratoclaveFrontendStack..."
+echo "[INFO] Retrieving actual CloudFront domain from $FRONTEND_STACK_NAME..."
 
 ACTUAL_CF_DOMAIN=$(aws cloudformation describe-stacks \
-  --stack-name StratoclaveFrontendStack \
+  --stack-name "$FRONTEND_STACK_NAME" \
   --query 'Stacks[0].Outputs[?OutputKey==`CloudFrontDomainName`].OutputValue' \
   --output text 2>/dev/null || echo "")
 
 if [ -z "$ACTUAL_CF_DOMAIN" ] || [ "$ACTUAL_CF_DOMAIN" = "None" ]; then
-  echo "[ERROR] Could not retrieve CloudFront domain from StratoclaveFrontendStack."
+  echo "[ERROR] Could not retrieve CloudFront domain from $FRONTEND_STACK_NAME."
   echo "        Ensure the Frontend stack has been deployed."
   exit 1
 fi
@@ -100,24 +104,24 @@ echo "[INFO] Actual CloudFront domain: $ACTUAL_CF_DOMAIN"
 echo "[INFO] Retrieving Cognito configuration..."
 
 USER_POOL_ID=$(aws cloudformation describe-stacks \
-  --stack-name StratoclaveCognitoStack \
+  --stack-name "$COGNITO_STACK_NAME" \
   --region "$COGNITO_REGION" \
   --query 'Stacks[0].Outputs[?OutputKey==`UserPoolId`].OutputValue' \
   --output text 2>/dev/null || echo "")
 
 CLIENT_ID=$(aws cloudformation describe-stacks \
-  --stack-name StratoclaveCognitoStack \
+  --stack-name "$COGNITO_STACK_NAME" \
   --region "$COGNITO_REGION" \
   --query 'Stacks[0].Outputs[?OutputKey==`UserPoolClientId`].OutputValue' \
   --output text 2>/dev/null || echo "")
 
 if [ -z "$USER_POOL_ID" ] || [ "$USER_POOL_ID" = "None" ]; then
-  echo "[ERROR] Could not retrieve User Pool ID from StratoclaveCognitoStack."
+  echo "[ERROR] Could not retrieve User Pool ID from $COGNITO_STACK_NAME."
   exit 1
 fi
 
 if [ -z "$CLIENT_ID" ] || [ "$CLIENT_ID" = "None" ]; then
-  echo "[ERROR] Could not retrieve Client ID from StratoclaveCognitoStack."
+  echo "[ERROR] Could not retrieve Client ID from $COGNITO_STACK_NAME."
   exit 1
 fi
 

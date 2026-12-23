@@ -55,6 +55,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IAC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 IAC_TS="$IAC_DIR/bin/iac.ts"
 OUTPUTS_JSON="$IAC_DIR/outputs.json"
+# shellcheck source=lib/stack-names.sh
+source "$SCRIPT_DIR/lib/stack-names.sh"
+COGNITO_STACK_NAME="$(stratoclave_stack_name cognito)"
+FRONTEND_STACK_NAME="$(stratoclave_stack_name frontend)"
 
 ERRORS=0
 WARNINGS=0
@@ -192,13 +196,13 @@ if [ "$SKIP_AWS" = true ]; then
   info "Skipping CloudFormation Cognito check (--skip-aws)"
 else
   ACTUAL_USER_POOL_ID=$(aws cloudformation describe-stacks \
-    --stack-name StratoclaveCognitoStack \
+    --stack-name "$COGNITO_STACK_NAME" \
     --region us-east-1 \
     --query 'Stacks[0].Outputs[?OutputKey==`UserPoolId`].OutputValue' \
     --output text 2>/dev/null || echo "")
 
   if [ -z "$ACTUAL_USER_POOL_ID" ] || [ "$ACTUAL_USER_POOL_ID" = "None" ]; then
-    warn "StratoclaveCognitoStack not found in CloudFormation."
+    warn "$COGNITO_STACK_NAME not found in CloudFormation."
     warn "This is expected for first-time deployments. Skipping CloudFormation comparison."
     ACTUAL_USER_POOL_ID=""
   else
@@ -329,12 +333,12 @@ if [ "$SKIP_AWS" = true ]; then
   info "Skipping CloudFormation CloudFront check (--skip-aws)"
 else
   ACTUAL_CLOUDFRONT_DOMAIN=$(aws cloudformation describe-stacks \
-    --stack-name StratoclaveFrontendStack \
+    --stack-name "$FRONTEND_STACK_NAME" \
     --query 'Stacks[0].Outputs[?OutputKey==`CloudFrontDomainName`].OutputValue' \
     --output text 2>/dev/null || echo "")
 
   if [ -z "$ACTUAL_CLOUDFRONT_DOMAIN" ] || [ "$ACTUAL_CLOUDFRONT_DOMAIN" = "None" ]; then
-    warn "StratoclaveFrontendStack not found. Skipping CloudFront CloudFormation comparison."
+    warn "$FRONTEND_STACK_NAME not found. Skipping CloudFront CloudFormation comparison."
     warn "For initial deployment, use 'scripts/deploy-with-update.sh' to handle the chicken-egg problem."
     ACTUAL_CLOUDFRONT_DOMAIN=""
   else
@@ -391,7 +395,7 @@ if [ -f "$OUTPUTS_JSON" ]; then
       ok "CloudFront domain: outputs.json matches CloudFormation"
     fi
   else
-    warn "CloudFrontDomainName not found in outputs.json (StratoclaveFrontendStack section missing)"
+    warn "CloudFrontDomainName not found in outputs.json ($FRONTEND_STACK_NAME section missing)"
     warn "This is expected on first deploy (chicken-egg problem)."
     warn "Run 'scripts/deploy-with-update.sh' for initial deployment."
   fi

@@ -2,9 +2,15 @@
 
 # Update Cognito Callback URLs with CloudFront domain
 # Cognito User Pool ID and Client ID are retrieved dynamically from
-# the StratoclaveCognitoStack CloudFormation outputs.
+# the Cognito stack's CloudFormation outputs.
 
 set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/stack-names.sh
+source "$SCRIPT_DIR/lib/stack-names.sh"
+FRONTEND_STACK_NAME="$(stratoclave_stack_name frontend)"
+COGNITO_STACK_NAME="$(stratoclave_stack_name cognito)"
 
 # Colors
 GREEN='\033[0;32m'
@@ -18,10 +24,10 @@ echo -e "${GREEN}Updating Cognito Callback URLs...${NC}"
 COGNITO_REGION="${COGNITO_REGION:-us-east-1}"
 
 # ---------------------------------------------------------------------------
-# 1. Get CloudFront domain from FrontendStack
+# 1. Get CloudFront domain from the Frontend stack
 # ---------------------------------------------------------------------------
 FRONTEND_URL=$(aws cloudformation describe-stacks \
-  --stack-name StratoclaveFrontendStack \
+  --stack-name "$FRONTEND_STACK_NAME" \
   --query 'Stacks[0].Outputs[?OutputKey==`FrontendUrl`].OutputValue' \
   --output text 2>/dev/null)
 
@@ -37,30 +43,30 @@ echo -e "${YELLOW}Frontend URL: ${FRONTEND_URL}${NC}"
 echo -e "${YELLOW}Callback URL: ${CALLBACK_URL}${NC}"
 
 # ---------------------------------------------------------------------------
-# 2. Get Cognito User Pool ID and Client ID from CognitoStack
+# 2. Get Cognito User Pool ID and Client ID from the Cognito stack
 # ---------------------------------------------------------------------------
-echo -e "${YELLOW}Retrieving Cognito configuration from StratoclaveCognitoStack...${NC}"
+echo -e "${YELLOW}Retrieving Cognito configuration from ${COGNITO_STACK_NAME}...${NC}"
 
 USER_POOL_ID=$(aws cloudformation describe-stacks \
-  --stack-name StratoclaveCognitoStack \
+  --stack-name "$COGNITO_STACK_NAME" \
   --region "${COGNITO_REGION}" \
   --query 'Stacks[0].Outputs[?OutputKey==`UserPoolId`].OutputValue' \
   --output text 2>/dev/null || true)
 
 CLIENT_ID=$(aws cloudformation describe-stacks \
-  --stack-name StratoclaveCognitoStack \
+  --stack-name "$COGNITO_STACK_NAME" \
   --region "${COGNITO_REGION}" \
   --query 'Stacks[0].Outputs[?OutputKey==`UserPoolClientId`].OutputValue' \
   --output text 2>/dev/null || true)
 
 if [ -z "$USER_POOL_ID" ] || [ "$USER_POOL_ID" = "None" ]; then
-  echo -e "${RED}Error: Could not get UserPoolId from StratoclaveCognitoStack (region: ${COGNITO_REGION})${NC}"
+  echo -e "${RED}Error: Could not get UserPoolId from ${COGNITO_STACK_NAME} (region: ${COGNITO_REGION})${NC}"
   echo "Ensure the Cognito stack is deployed and exports 'UserPoolId' as a CfnOutput."
   exit 1
 fi
 
 if [ -z "$CLIENT_ID" ] || [ "$CLIENT_ID" = "None" ]; then
-  echo -e "${RED}Error: Could not get UserPoolClientId from StratoclaveCognitoStack (region: ${COGNITO_REGION})${NC}"
+  echo -e "${RED}Error: Could not get UserPoolClientId from ${COGNITO_STACK_NAME} (region: ${COGNITO_REGION})${NC}"
   echo "Ensure the Cognito stack is deployed and exports 'UserPoolClientId' as a CfnOutput."
   exit 1
 fi

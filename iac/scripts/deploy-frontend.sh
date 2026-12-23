@@ -24,6 +24,11 @@ PROJECT_ROOT="$(cd "$IAC_DIR/.." && pwd)"
 FRONTEND_DIR="$PROJECT_ROOT/frontend"
 REGION="${CDK_DEFAULT_REGION:-us-east-1}"
 COGNITO_REGION="us-east-1"
+# shellcheck source=lib/stack-names.sh
+source "$SCRIPT_DIR/lib/stack-names.sh"
+COGNITO_STACK_NAME="$(stratoclave_stack_name cognito)"
+ALB_STACK_NAME="$(stratoclave_stack_name alb)"
+FRONTEND_STACK_NAME="$(stratoclave_stack_name frontend)"
 
 USE_CODEBUILD=false
 SKIP_BUILD=false
@@ -160,13 +165,13 @@ fi
 # --- Local Build Mode ---
 log_step "Retrieving configuration from CloudFormation"
 
-COGNITO_CLIENT_ID=$(get_stack_output "StratoclaveCognitoStack" "UserPoolClientId" "$COGNITO_REGION")
-COGNITO_USER_POOL_ID=$(get_stack_output "StratoclaveCognitoStack" "UserPoolId" "$COGNITO_REGION")
-COGNITO_DOMAIN=$(get_stack_output "StratoclaveCognitoStack" "CognitoDomain" "$COGNITO_REGION")
-ALB_DNS=$(get_stack_output "StratoclaveAlbStack" "AlbDnsName")
-CLOUDFRONT_DOMAIN=$(get_stack_output "StratoclaveFrontendStack" "CloudFrontDomainName")
-FRONTEND_BUCKET=$(get_stack_output "StratoclaveFrontendStack" "FrontendBucketName")
-DISTRIBUTION_ID=$(get_stack_output "StratoclaveFrontendStack" "CloudFrontDistributionId")
+COGNITO_CLIENT_ID=$(get_stack_output "$COGNITO_STACK_NAME" "UserPoolClientId" "$COGNITO_REGION")
+COGNITO_USER_POOL_ID=$(get_stack_output "$COGNITO_STACK_NAME" "UserPoolId" "$COGNITO_REGION")
+COGNITO_DOMAIN=$(get_stack_output "$COGNITO_STACK_NAME" "CognitoDomain" "$COGNITO_REGION")
+ALB_DNS=$(get_stack_output "$ALB_STACK_NAME" "AlbDnsName")
+CLOUDFRONT_DOMAIN=$(get_stack_output "$FRONTEND_STACK_NAME" "CloudFrontDomainName")
+FRONTEND_BUCKET=$(get_stack_output "$FRONTEND_STACK_NAME" "FrontendBucketName")
+DISTRIBUTION_ID=$(get_stack_output "$FRONTEND_STACK_NAME" "CloudFrontDistributionId")
 
 log_info "Cognito Client ID: $COGNITO_CLIENT_ID"
 log_info "Cognito User Pool: $COGNITO_USER_POOL_ID"
