@@ -75,8 +75,21 @@ class NormalizedRequest:
 # route ever built `additionalModelRequestFields` at all. `top_k` and
 # `anthropic_beta` are the two other native Anthropic-on-Converse controls
 # with no field in `inferenceConfig`/`toolConfig` to travel on instead.
+#
+# `cache_control` (added alongside the `_convert_system`/`_build_bedrock_kwargs`
+# per-block cachePoint fix in the same change) is the Messages API's top-level
+# "Automatic caching" field (Anthropic docs, "Automatic caching": a single
+# `cache_control` at the request's own top level, as opposed to one placed on
+# an individual `system`/`tools`/`messages` block) — a caller that relies on
+# it instead of per-block breakpoints got the same silent drop `thinking` did,
+# because nothing read `body.cache_control` at all before this. Bedrock
+# Converse's own equivalent is this exact same key inside
+# `additionalModelRequestFields` (AWS docs, "Automatic caching" example:
+# `additionalModelRequestFields={"cache_control": {"type": "ephemeral"}}`), so
+# forwarding the value verbatim is enough — there is no sub-schema to sanitize
+# the way `thinking`'s `_sanitize_thinking` narrows Anthropic's wider shape.
 ADDITIONAL_MODEL_REQUEST_FIELD_KEYS: tuple[str, ...] = (
-    "thinking", "top_k", "anthropic_beta",
+    "thinking", "top_k", "anthropic_beta", "cache_control",
 )
 
 #: `thinking` produces output the caller must be able to read back, so it is
@@ -111,6 +124,7 @@ FIELD_DISPOSITION: dict[str, str] = {
     "thinking": "forwarded",
     "top_k": "forwarded",
     "anthropic_beta": "forwarded",
+    "cache_control": "forwarded",
     # consumed into a named Converse key
     "model": "read_by_name",
     "messages": "read_by_name",
@@ -188,6 +202,45 @@ def _sanitize_thinking(value: Any) -> Any:
     return {k: v for k, v in value.items() if k in _THINKING_SUBFIELD_ALLOWLIST}
 
 
+#: Review finding on the `cache_control` forwarding above: a per-block
+#: cachePoint this gateway builds (`_convert_content_blocks`/`_convert_system`/
+#: the tools loop in `_build_bedrock_kwargs`) always emits `{"type": "default"}`
+#: with no `ttl` -- Bedrock's own default when `ttl` is absent is the 5-minute
+#: cache, confirmed live (AWS docs, "Supported models ... Regions ... Explicit
+#: caching limits": "If no `ttl` value is provided, the default 5-minute
+#: caching behavior applies."). Forwarding a caller's top-level `cache_control`
+#: VERBATIM would let a caller request `"ttl": "1h"` through this one channel
+#: only, while every per-block checkpoint in the SAME request stays pinned to
+#: 5m -- two real problems, not one: Anthropic's own pricing charges a 1-hour
+#: cache WRITE at 2x the base input rate versus a 5-minute write's 1.25x, and
+#: this gateway's cache-token billing was built and reviewed only against the
+#: 5-minute case (every cachePoint this gateway has ever emitted before this
+#: fix was a 5-minute one); and Bedrock requires any longer-TTL checkpoint to
+#: be ordered BEFORE every shorter-TTL one in the same request, which a
+#: caller's own system/tools 5-minute checkpoints followed by an automatic
+#: 1-hour one would violate. Stripping `ttl` here keeps EVERY cachePoint this
+#: gateway emits, however it reaches Converse, on the one TTL its billing was
+#: built for -- a caller that wants `ttl: "1h"` needs a deliberate follow-up
+#: that updates the per-block emitters AND the billing rate lookup together,
+#: not a tier this one allowlist entry quietly opens on its own.
+_CACHE_CONTROL_SUBFIELD_ALLOWLIST: frozenset[str] = frozenset({"type"})
+
+
+def _sanitize_cache_control(value: Any) -> Any:
+    """Drop `cache_control` sub-fields this gateway's billing does not yet
+    price (today: `ttl`). Same shape as `_sanitize_thinking` above.
+
+    Only acts on a `dict`; a non-dict `cache_control` is a caller shape error
+    this function has no opinion about and passes through unchanged.
+    """
+    if not isinstance(value, dict):
+        return value
+    dropped = sorted(k for k in value if k not in _CACHE_CONTROL_SUBFIELD_ALLOWLIST)
+    if dropped:
+        logger.warning("cache_control_subfield_dropped", dropped_keys=dropped)
+    return {k: v for k, v in value.items() if k in _CACHE_CONTROL_SUBFIELD_ALLOWLIST}
+
+
 def rejected_thinking_type(
     thinking_types: Optional[tuple[str, ...]], thinking: Any,
 ) -> Optional[str]:
@@ -244,6 +297,8 @@ def additional_model_request_fields(body: Any) -> Optional[dict[str, Any]]:
         if value is not None:
             if key == "thinking":
                 value = _sanitize_thinking(value)
+            elif key == "cache_control":
+                value = _sanitize_cache_control(value)
             out[key] = value
     return out or None
 
