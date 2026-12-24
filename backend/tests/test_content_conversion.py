@@ -15,6 +15,9 @@ Bugs tested:
      (BUG-CACHE-SYSTEM)
   8. cache_control on a tool definition does not append a cachePoint entry into
      `toolConfig.tools` (BUG-CACHE-TOOLS)
+  9. a top-level `cache_control` field (Anthropic's "Automatic caching") is
+     accepted by `extra="allow"` and never forwarded to Bedrock at all
+     (BUG-CACHE-AUTOMATIC)
 """
 from __future__ import annotations
 
@@ -317,27 +320,14 @@ def test_system_cache_control_appends_cache_point_block():
 
     result = _convert_system(system)
 
-    assert result is not None
-    cache_point_blocks = [b for b in result if "cachePoint" in b]
-    assert len(cache_point_blocks) >= 1, (
-        f"Expected at least one cachePoint block, got none. Result: {result}"
-    )
-    assert cache_point_blocks[0]["cachePoint"].get("type") == "default", (
-        f"Expected cachePoint type 'default', got: {cache_point_blocks[0]}"
-    )
-
-    text_blocks = [b for b in result if "text" in b]
-    assert any(b["text"] == "You are a helpful assistant." for b in text_blocks), (
-        f"Expected the original system text to survive, got: {result}"
-    )
-
-    # The cachePoint must immediately follow the text block it marks.
-    text_idx = next(i for i, b in enumerate(result) if "text" in b)
-    cp_idx = next(i for i, b in enumerate(result) if "cachePoint" in b)
-    assert cp_idx == text_idx + 1, (
-        f"cachePoint (idx {cp_idx}) must immediately follow the text block "
-        f"(idx {text_idx}), got: {result}"
-    )
+    # Exact equality, not `>= 1`: this also catches a regression that emits
+    # a DUPLICATE cachePoint (Bedrock allows at most 4 across tools+system+
+    # messages combined, so an accidental extra one eats a caller's own
+    # budget) or drops the original text while adding the cachePoint.
+    assert result == [
+        {"text": "You are a helpful assistant."},
+        {"cachePoint": {"type": "default"}},
+    ], result
 
 
 def test_system_without_cache_control_has_no_cache_point():
@@ -348,6 +338,39 @@ def test_system_without_cache_control_has_no_cache_point():
     result = _convert_system(system)
 
     assert result == [{"text": "You are a helpful assistant."}]
+
+
+def test_system_cache_control_on_a_non_last_block_of_several():
+    """Multiple system blocks, with cache_control on an EARLIER one (not the
+    last): the cachePoint must sit right after the block it marks, and the
+    later, unmarked block must survive untouched after it — Claude Code can
+    place a breakpoint after a stable prefix (e.g. CLAUDE.md) while leaving a
+    smaller, more volatile block after it uncached.
+    """
+    system = [
+        {"type": "text", "text": "stable prefix", "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": "volatile suffix"},
+    ]
+
+    result = _convert_system(system)
+
+    assert result == [
+        {"text": "stable prefix"},
+        {"cachePoint": {"type": "default"}},
+        {"text": "volatile suffix"},
+    ], result
+
+
+def test_system_cache_control_on_an_empty_text_block_is_dropped():
+    """An empty text block carrying cache_control must not emit an orphan
+    cachePoint with nothing in front of it to mark (Bedrock has no prefix to
+    cache there, and would reject a bare cachePoint as the first `system`
+    entry)."""
+    system = [{"type": "text", "text": "", "cache_control": {"type": "ephemeral"}}]
+
+    result = _convert_system(system)
+
+    assert result is None, result
 
 
 # ---------------------------------------------------------------------------
@@ -392,20 +415,66 @@ def test_tool_cache_control_appends_cache_point_in_tool_config():
     kwargs = _build_bedrock_kwargs(body, "us.anthropic.claude-opus-4-7-20250514-v1:0")
 
     tools_list = kwargs["toolConfig"]["tools"]
-    cache_point_entries = [t for t in tools_list if "cachePoint" in t]
-    assert len(cache_point_entries) >= 1, (
-        f"Expected at least one cachePoint entry in toolConfig.tools, got: {tools_list}"
-    )
-    assert cache_point_entries[0]["cachePoint"].get("type") == "default", (
-        f"Expected cachePoint type 'default', got: {cache_point_entries[0]}"
+    # Exact equality, not `>= 1`: also catches a duplicate cachePoint or a
+    # toolSpec that lost its own fields.
+    assert tools_list == [
+        {
+            "toolSpec": {
+                "name": "get_weather",
+                "description": "Get the current weather for a city",
+                "inputSchema": {
+                    "json": {
+                        "type": "object",
+                        "properties": {
+                            "city": {"type": "string", "description": "City name"}
+                        },
+                        "required": ["city"],
+                    }
+                },
+            }
+        },
+        {"cachePoint": {"type": "default"}},
+    ], tools_list
+
+
+def test_only_the_marked_tool_among_several_gets_a_cache_point():
+    """Two tools, cache_control only on the first: the cachePoint must sit
+    right after the FIRST tool's own toolSpec, and the second, unmarked
+    tool must follow with no cachePoint of its own — the standard Claude
+    Code shape is "cache_control on the LAST tool" to cover the whole tools
+    section, but this proves an entry's own cachePoint tracks that entry,
+    not "always at the end of the list"."""
+    body = AnthropicMessagesRequest.model_validate(
+        {
+            "model": "claude-opus-4-5",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 1024,
+            "tools": [
+                {
+                    "name": "get_weather",
+                    "description": "Get the current weather for a city",
+                    "input_schema": {"type": "object", "properties": {}},
+                    "cache_control": {"type": "ephemeral"},
+                },
+                {
+                    "name": "get_time",
+                    "description": "Get the current time for a city",
+                    "input_schema": {"type": "object", "properties": {}},
+                },
+            ],
+        }
     )
 
-    tool_spec_idx = next(i for i, t in enumerate(tools_list) if "toolSpec" in t)
-    cp_idx = next(i for i, t in enumerate(tools_list) if "cachePoint" in t)
-    assert cp_idx == tool_spec_idx + 1, (
-        f"cachePoint (idx {cp_idx}) must immediately follow its tool's own "
-        f"toolSpec entry (idx {tool_spec_idx}), got: {tools_list}"
-    )
+    kwargs = _build_bedrock_kwargs(body, "us.anthropic.claude-opus-4-7-20250514-v1:0")
+
+    tools_list = kwargs["toolConfig"]["tools"]
+    assert tools_list == [
+        {"toolSpec": {"name": "get_weather", "description": "Get the current weather for a city",
+                       "inputSchema": {"json": {"type": "object", "properties": {}}}}},
+        {"cachePoint": {"type": "default"}},
+        {"toolSpec": {"name": "get_time", "description": "Get the current time for a city",
+                       "inputSchema": {"json": {"type": "object", "properties": {}}}}},
+    ], tools_list
 
 
 def test_tool_without_cache_control_has_no_cache_point():
@@ -437,3 +506,55 @@ def test_tool_without_cache_control_has_no_cache_point():
     tools_list = kwargs["toolConfig"]["tools"]
     assert len(tools_list) == 1
     assert "toolSpec" in tools_list[0]
+
+
+# ---------------------------------------------------------------------------
+# BUG-CACHE-AUTOMATIC: a TOP-LEVEL `cache_control` field (Anthropic's
+# "Automatic caching" convenience, as opposed to a per-block cache
+# checkpoint) was accepted by `extra="allow"` and never forwarded anywhere.
+# ---------------------------------------------------------------------------
+
+def test_top_level_cache_control_is_forwarded_as_additional_model_request_field():
+    """A caller using Anthropic's "Automatic caching" shape — one
+    `cache_control` field at the request's own top level, Claude places the
+    checkpoint on the last cacheable block itself — must reach Bedrock as
+    `additionalModelRequestFields["cache_control"]`, the Converse API's own
+    equivalent for this exact feature. `AnthropicMessagesRequest` does not
+    declare this field, so before this fix it was accepted as an inert
+    `extra="allow"` attribute and silently dropped, the same class of bug
+    `thinking` already had before `additional_model_request_fields()` was
+    introduced.
+    """
+    body = AnthropicMessagesRequest.model_validate(
+        {
+            "model": "claude-opus-4-5",
+            "messages": [{"role": "user", "content": "First question"}],
+            "max_tokens": 1024,
+            "system": "Long, unchanging system prompt...",
+            "cache_control": {"type": "ephemeral"},
+        }
+    )
+
+    kwargs = _build_bedrock_kwargs(body, "us.anthropic.claude-opus-4-7-20250514-v1:0")
+
+    assert kwargs.get("additionalModelRequestFields") == {
+        "cache_control": {"type": "ephemeral"}
+    }, kwargs.get("additionalModelRequestFields")
+
+
+def test_no_top_level_cache_control_means_no_additional_model_request_fields():
+    """A request with none of the additionalModelRequestFields-forwarded
+    keys (`thinking`/`top_k`/`anthropic_beta`/`cache_control`) must not grow
+    the key at all — this is the byte-identical-kwargs guarantee
+    `additional_model_request_fields()`'s own docstring states."""
+    body = AnthropicMessagesRequest.model_validate(
+        {
+            "model": "claude-opus-4-5",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 1024,
+        }
+    )
+
+    kwargs = _build_bedrock_kwargs(body, "us.anthropic.claude-opus-4-7-20250514-v1:0")
+
+    assert "additionalModelRequestFields" not in kwargs

@@ -75,8 +75,21 @@ class NormalizedRequest:
 # route ever built `additionalModelRequestFields` at all. `top_k` and
 # `anthropic_beta` are the two other native Anthropic-on-Converse controls
 # with no field in `inferenceConfig`/`toolConfig` to travel on instead.
+#
+# `cache_control` (added alongside the `_convert_system`/`_build_bedrock_kwargs`
+# per-block cachePoint fix in the same change) is the Messages API's top-level
+# "Automatic caching" field (Anthropic docs, "Automatic caching": a single
+# `cache_control` at the request's own top level, as opposed to one placed on
+# an individual `system`/`tools`/`messages` block) — a caller that relies on
+# it instead of per-block breakpoints got the same silent drop `thinking` did,
+# because nothing read `body.cache_control` at all before this. Bedrock
+# Converse's own equivalent is this exact same key inside
+# `additionalModelRequestFields` (AWS docs, "Automatic caching" example:
+# `additionalModelRequestFields={"cache_control": {"type": "ephemeral"}}`), so
+# forwarding the value verbatim is enough — there is no sub-schema to sanitize
+# the way `thinking`'s `_sanitize_thinking` narrows Anthropic's wider shape.
 ADDITIONAL_MODEL_REQUEST_FIELD_KEYS: tuple[str, ...] = (
-    "thinking", "top_k", "anthropic_beta",
+    "thinking", "top_k", "anthropic_beta", "cache_control",
 )
 
 #: `thinking` produces output the caller must be able to read back, so it is
@@ -111,6 +124,7 @@ FIELD_DISPOSITION: dict[str, str] = {
     "thinking": "forwarded",
     "top_k": "forwarded",
     "anthropic_beta": "forwarded",
+    "cache_control": "forwarded",
     # consumed into a named Converse key
     "model": "read_by_name",
     "messages": "read_by_name",

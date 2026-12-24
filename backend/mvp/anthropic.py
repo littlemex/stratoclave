@@ -603,8 +603,16 @@ def _convert_system(system: Any) -> Optional[list[dict[str, Any]]]:
                 text = block.get("text", "")
                 if text:
                     out.append({"text": text})
-                if block.get("cache_control"):
-                    out.append({"cachePoint": {"type": "default"}})
+                    # Nested inside `if text`, not a sibling check: a
+                    # cachePoint with nothing before it (an empty text block
+                    # marked `cache_control`) has no prefix to cache and
+                    # Bedrock rejects it — the same reason `elif isinstance
+                    # (block, str): if block:` below only emits a non-empty
+                    # string. An empty block's `cache_control` is simply
+                    # dropped, matching "an empty prefix is never cached",
+                    # not "an error".
+                    if block.get("cache_control"):
+                        out.append({"cachePoint": {"type": "default"}})
             elif isinstance(block, str):
                 if block:
                     out.append({"text": block})
