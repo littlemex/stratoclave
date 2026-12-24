@@ -580,17 +580,30 @@ def _convert_system(system: Any) -> Optional[list[dict[str, Any]]]:
     becomes its own `{"text": ...}` entry, and a block carrying
     `cache_control` is followed by a `{"cachePoint": {"type": "default"}}`
     entry. The previous implementation merged every block into ONE string
-    before returning, which silently dropped `cache_control` — and the
-    system prompt is exactly where Claude Code (and the Messages API's own
-    "automatic caching" convention) places its primary, highest-value cache
-    breakpoint, since it is the largest block that stays byte-identical
-    across a whole session. That drop is why prompt caching never engaged at
-    all for devbox-run Claude Code sessions: confirmed on real Bedrock
-    traffic through this exact route — a message-content-level
-    `cache_control` already round-trips correctly (write on turn 1, read on
-    turn 2), but an otherwise-identical system-level `cache_control` never
-    wrote a cache entry (`cache_creation_input_tokens` stayed 0 on both
-    calls). `tool_config` below had the matching gap for `tools`.
+    before returning, which silently dropped `cache_control` — and a system
+    prompt placed one of the CLIENT's own per-block breakpoints here
+    (distinct from the Messages API's separate TOP-LEVEL "automatic caching"
+    field, see `_converse_types.ADDITIONAL_MODEL_REQUEST_FIELD_KEYS`'s own
+    comment for that one) is typically the largest block that stays
+    byte-identical across a whole session, so this is real cache value lost
+    for any caller that places a breakpoint here.
+
+    Confirmed on real Bedrock traffic through this exact gateway route (a
+    direct `converse` call built from this function's own output, not
+    mocked): a system-level `cache_control` wrote and then read back a
+    4622-token cache entry once this fix emitted the cachePoint — before the
+    fix, the identical request's `cache_creation_input_tokens` stayed 0 on
+    every call, because no cachePoint ever reached Bedrock. `tool_config`
+    below had the matching gap for `tools`, confirmed the same way (an
+    8318-token write, then a read).
+
+    What this does NOT establish on its own: a REAL incident session that
+    sent zero cache activity across every turn could have been hitting this
+    exact gap, a missing per-message breakpoint, the top-level automatic-
+    caching gap `_converse_types.py` closes alongside this fix, or some
+    combination — this function closes one confirmed, reproducible gap in
+    the translation layer, not a diagnosis of which gap any specific caller
+    hit.
     """
     if system is None:
         return None

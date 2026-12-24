@@ -559,3 +559,37 @@ def test_no_top_level_cache_control_means_no_additional_model_request_fields():
     kwargs = _build_bedrock_kwargs(body, "us.anthropic.claude-opus-4-7-20250514-v1:0")
 
     assert "additionalModelRequestFields" not in kwargs
+
+
+def test_top_level_cache_control_ttl_is_stripped():
+    """A caller-supplied `ttl` on the top-level `cache_control` must be
+    dropped before it reaches Bedrock, not forwarded verbatim.
+
+    Every per-block cachePoint this gateway emits (`_convert_content_blocks`/
+    `_convert_system`/the tools loop) is hardcoded to `{"type": "default"}`
+    with no `ttl`, which Bedrock treats as its 5-minute default. Forwarding
+    a caller's `ttl: "1h"` through this one top-level channel only would (1)
+    bill a 1-hour cache write at this gateway's 5-minute rate, since the
+    billing path was built and reviewed only against 5-minute writes, and
+    (2) risk a Bedrock rejection, since a longer-TTL checkpoint must be
+    ordered before every shorter-TTL one in the same request — a caller's
+    own 5-minute system/tools checkpoints would then precede this one
+    1-hour automatic checkpoint, the wrong order. Stripping `ttl` here keeps
+    every cachePoint this gateway ever emits on the one TTL its billing
+    actually prices.
+    """
+    body = AnthropicMessagesRequest.model_validate(
+        {
+            "model": "claude-opus-4-5",
+            "messages": [{"role": "user", "content": "First question"}],
+            "max_tokens": 1024,
+            "system": "Long, unchanging system prompt...",
+            "cache_control": {"type": "ephemeral", "ttl": "1h"},
+        }
+    )
+
+    kwargs = _build_bedrock_kwargs(body, "us.anthropic.claude-opus-4-7-20250514-v1:0")
+
+    assert kwargs.get("additionalModelRequestFields") == {
+        "cache_control": {"type": "ephemeral"}
+    }, kwargs.get("additionalModelRequestFields")
