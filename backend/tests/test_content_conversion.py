@@ -11,6 +11,10 @@ Bugs tested:
   4. _build_bedrock_kwargs never forwards tools/tool_choice as toolConfig (BUG-TOOL-CONFIG)
   5. thinking blocks are JSON-stringified instead of translated to reasoningContent (BUG-THINKING)
   6. cache_control on a content block does not append a cachePoint entry (BUG-CACHE)
+  7. cache_control on a `system` text block does not append a cachePoint entry
+     (BUG-CACHE-SYSTEM)
+  8. cache_control on a tool definition does not append a cachePoint entry into
+     `toolConfig.tools` (BUG-CACHE-TOOLS)
 """
 from __future__ import annotations
 
@@ -22,6 +26,7 @@ from mvp.anthropic import (
     AnthropicMessagesRequest,
     _build_bedrock_kwargs,
     _convert_content_blocks,
+    _convert_system,
 )
 
 
@@ -280,3 +285,155 @@ def test_cache_control_appends_cache_point_block():
     assert cache_point.get("type") == "default", (
         f"Expected cachePoint type 'default', got: {cache_point}"
     )
+
+
+# ---------------------------------------------------------------------------
+# BUG-CACHE-SYSTEM: cache_control on a `system` block does not append a
+# cachePoint entry
+# ---------------------------------------------------------------------------
+
+def test_system_cache_control_appends_cache_point_block():
+    """A `system` text block with cache_control must be followed by a
+    cachePoint entry, exactly like `_convert_content_blocks` already does for
+    `messages`.
+
+    This is the dominant real-world case: Claude Code's system prompt is the
+    largest, most stable block in a request, so it is where the primary
+    cache breakpoint normally sits. The previous `_convert_system` merged
+    every block into one string and never looked at `cache_control` at all,
+    so no cachePoint was ever appended and the system prompt was never
+    cached — confirmed against real Bedrock traffic through this route:
+    `cache_creation_input_tokens` stayed 0 on both an initial and a repeat
+    call with an otherwise-identical, well-above-the-minimum-token system
+    block.
+    """
+    system = [
+        {
+            "type": "text",
+            "text": "You are a helpful assistant.",
+            "cache_control": {"type": "ephemeral"},
+        },
+    ]
+
+    result = _convert_system(system)
+
+    assert result is not None
+    cache_point_blocks = [b for b in result if "cachePoint" in b]
+    assert len(cache_point_blocks) >= 1, (
+        f"Expected at least one cachePoint block, got none. Result: {result}"
+    )
+    assert cache_point_blocks[0]["cachePoint"].get("type") == "default", (
+        f"Expected cachePoint type 'default', got: {cache_point_blocks[0]}"
+    )
+
+    text_blocks = [b for b in result if "text" in b]
+    assert any(b["text"] == "You are a helpful assistant." for b in text_blocks), (
+        f"Expected the original system text to survive, got: {result}"
+    )
+
+    # The cachePoint must immediately follow the text block it marks.
+    text_idx = next(i for i, b in enumerate(result) if "text" in b)
+    cp_idx = next(i for i, b in enumerate(result) if "cachePoint" in b)
+    assert cp_idx == text_idx + 1, (
+        f"cachePoint (idx {cp_idx}) must immediately follow the text block "
+        f"(idx {text_idx}), got: {result}"
+    )
+
+
+def test_system_without_cache_control_has_no_cache_point():
+    """A plain system prompt (no cache_control anywhere) must not grow a
+    cachePoint entry it never asked for."""
+    system = [{"type": "text", "text": "You are a helpful assistant."}]
+
+    result = _convert_system(system)
+
+    assert result == [{"text": "You are a helpful assistant."}]
+
+
+# ---------------------------------------------------------------------------
+# BUG-CACHE-TOOLS: cache_control on a tool definition does not append a
+# cachePoint entry into toolConfig.tools
+# ---------------------------------------------------------------------------
+
+def test_tool_cache_control_appends_cache_point_in_tool_config():
+    """A tool definition with cache_control must get a sibling cachePoint
+    entry inside `toolConfig.tools`, the Converse API shape for a
+    tools-section cache checkpoint.
+
+    The previous `_build_bedrock_kwargs` built `toolConfig.tools` with a
+    plain list comprehension that read only `name`/`description`/
+    `input_schema` off each tool and never looked at `cache_control` at
+    all — confirmed against real Bedrock traffic through this route the
+    same way as BUG-CACHE-SYSTEM: a tool definition's `cache_control` never
+    wrote a cache entry.
+    """
+    body = AnthropicMessagesRequest.model_validate(
+        {
+            "model": "claude-opus-4-5",
+            "messages": [{"role": "user", "content": "What is the weather in Tokyo?"}],
+            "max_tokens": 1024,
+            "tools": [
+                {
+                    "name": "get_weather",
+                    "description": "Get the current weather for a city",
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "city": {"type": "string", "description": "City name"}
+                        },
+                        "required": ["city"],
+                    },
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+        }
+    )
+
+    kwargs = _build_bedrock_kwargs(body, "us.anthropic.claude-opus-4-7-20250514-v1:0")
+
+    tools_list = kwargs["toolConfig"]["tools"]
+    cache_point_entries = [t for t in tools_list if "cachePoint" in t]
+    assert len(cache_point_entries) >= 1, (
+        f"Expected at least one cachePoint entry in toolConfig.tools, got: {tools_list}"
+    )
+    assert cache_point_entries[0]["cachePoint"].get("type") == "default", (
+        f"Expected cachePoint type 'default', got: {cache_point_entries[0]}"
+    )
+
+    tool_spec_idx = next(i for i, t in enumerate(tools_list) if "toolSpec" in t)
+    cp_idx = next(i for i, t in enumerate(tools_list) if "cachePoint" in t)
+    assert cp_idx == tool_spec_idx + 1, (
+        f"cachePoint (idx {cp_idx}) must immediately follow its tool's own "
+        f"toolSpec entry (idx {tool_spec_idx}), got: {tools_list}"
+    )
+
+
+def test_tool_without_cache_control_has_no_cache_point():
+    """A tool with no cache_control must not grow a cachePoint entry it
+    never asked for."""
+    body = AnthropicMessagesRequest.model_validate(
+        {
+            "model": "claude-opus-4-5",
+            "messages": [{"role": "user", "content": "What is the weather in Tokyo?"}],
+            "max_tokens": 1024,
+            "tools": [
+                {
+                    "name": "get_weather",
+                    "description": "Get the current weather for a city",
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "city": {"type": "string", "description": "City name"}
+                        },
+                        "required": ["city"],
+                    },
+                }
+            ],
+        }
+    )
+
+    kwargs = _build_bedrock_kwargs(body, "us.anthropic.claude-opus-4-7-20250514-v1:0")
+
+    tools_list = kwargs["toolConfig"]["tools"]
+    assert len(tools_list) == 1
+    assert "toolSpec" in tools_list[0]

@@ -572,20 +572,43 @@ def _convert_content_blocks(content: Any) -> list[dict[str, Any]]:
     return [{"text": str(content)}]
 
 
-def _convert_system(system: Any) -> Optional[list[dict[str, str]]]:
+def _convert_system(system: Any) -> Optional[list[dict[str, Any]]]:
+    """Convert Anthropic-shaped `system` (a string, or a list of text blocks
+    that may carry `cache_control`) into Bedrock Converse's `system` field.
+
+    Mirrors `_convert_content_blocks`'s own translation: each text block
+    becomes its own `{"text": ...}` entry, and a block carrying
+    `cache_control` is followed by a `{"cachePoint": {"type": "default"}}`
+    entry. The previous implementation merged every block into ONE string
+    before returning, which silently dropped `cache_control` — and the
+    system prompt is exactly where Claude Code (and the Messages API's own
+    "automatic caching" convention) places its primary, highest-value cache
+    breakpoint, since it is the largest block that stays byte-identical
+    across a whole session. That drop is why prompt caching never engaged at
+    all for devbox-run Claude Code sessions: confirmed on real Bedrock
+    traffic through this exact route — a message-content-level
+    `cache_control` already round-trips correctly (write on turn 1, read on
+    turn 2), but an otherwise-identical system-level `cache_control` never
+    wrote a cache entry (`cache_creation_input_tokens` stayed 0 on both
+    calls). `tool_config` below had the matching gap for `tools`.
+    """
     if system is None:
         return None
     if isinstance(system, str):
         return [{"text": system}] if system else None
     if isinstance(system, list):
-        texts: list[str] = []
+        out: list[dict[str, Any]] = []
         for block in system:
             if isinstance(block, dict) and block.get("type") == "text":
-                texts.append(block.get("text", ""))
+                text = block.get("text", "")
+                if text:
+                    out.append({"text": text})
+                if block.get("cache_control"):
+                    out.append({"cachePoint": {"type": "default"}})
             elif isinstance(block, str):
-                texts.append(block)
-        merged = "\n".join(t for t in texts if t)
-        return [{"text": merged}] if merged else None
+                if block:
+                    out.append({"text": block})
+        return out or None
     return None
 
 
@@ -839,20 +862,30 @@ def _build_bedrock_kwargs(
     _reject_invalid_tool_names(tools or [], body.messages)
     if tools:
         _reject_server_side_tools(tools)
-        tool_config: dict[str, Any] = {
-            "tools": [
-                {
-                    "toolSpec": {
-                        "name": t.get("name", "") if isinstance(t, dict) else "",
-                        "description": t.get("description", "") if isinstance(t, dict) else "",
-                        "inputSchema": {
-                            "json": t.get("input_schema", {}) if isinstance(t, dict) else {}
-                        },
-                    }
+        # Built as an explicit loop, not a list comprehension, because a tool
+        # entry carrying `cache_control` (Claude Code's other standing cache
+        # breakpoint, alongside `system` above) needs a SIBLING
+        # `{"cachePoint": {"type": "default"}}` entry appended into this same
+        # `tools` list right after it (the Converse API shape for a tools-
+        # section checkpoint) — a comprehension can only emit one output
+        # entry per input tool, so this gap previously had no cachePoint at
+        # all for `tools`, matching `_convert_system`'s own BUG-CACHE-SYSTEM
+        # finding above (confirmed on real Bedrock traffic the same way:
+        # `cache_creation_input_tokens` stayed 0 on both calls).
+        tool_entries: list[dict[str, Any]] = []
+        for t in tools:
+            tool_entries.append({
+                "toolSpec": {
+                    "name": t.get("name", "") if isinstance(t, dict) else "",
+                    "description": t.get("description", "") if isinstance(t, dict) else "",
+                    "inputSchema": {
+                        "json": t.get("input_schema", {}) if isinstance(t, dict) else {}
+                    },
                 }
-                for t in tools
-            ]
-        }
+            })
+            if isinstance(t, dict) and t.get("cache_control"):
+                tool_entries.append({"cachePoint": {"type": "default"}})
+        tool_config: dict[str, Any] = {"tools": tool_entries}
         tool_choice = getattr(body, "tool_choice", None)
         if isinstance(tool_choice, dict):
             tc_type = tool_choice.get("type", "auto")
