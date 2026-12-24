@@ -38,6 +38,7 @@ _SAMPLE = {
     "thinking": {"type": "enabled", "budget_tokens": 1024},
     "top_k": 40,
     "anthropic_beta": ["computer-use-2024-10-22"],
+    "cache_control": {"type": "ephemeral"},
     "metadata": {"user_id": "u1"},
     "service_tier": "standard",
 }

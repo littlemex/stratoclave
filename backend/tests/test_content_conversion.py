@@ -344,7 +344,8 @@ def test_system_cache_control_on_a_non_last_block_of_several():
     """Multiple system blocks, with cache_control on an EARLIER one (not the
     last): the cachePoint must sit right after the block it marks, and the
     later, unmarked block must survive untouched after it — Claude Code can
-    place a breakpoint after a stable prefix (e.g. CLAUDE.md) while leaving a
+    place a breakpoint after a stable prefix (e.g. a large project-instructions
+    file it reads at the start of every session) while leaving a
     smaller, more volatile block after it uncached.
     """
     system = [
