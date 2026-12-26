@@ -1503,6 +1503,59 @@ def _should_retry_reclaim_without_counter_giveback(
     return any(r == "ConditionalCheckFailed" for r in optional_reasons)
 
 
+# Index of `reclaim_hold_txn_item` (the hold Delete) within `_reaper_items`,
+# stable whether the terminal-event item is appended after it or not, and
+# whether the exception came from the first `transact_write_items` call
+# (`_reaper_items + _optional_items`) or the no-counter-giveback retry
+# (`_reaper_items` alone) — `_optional_items` is always appended LAST in both,
+# never inserted ahead of the hold Delete. CancellationReasons is index-aligned
+# to whichever list was sent, so this index names the hold-delete item's own
+# reason in either case.
+_RECLAIM_HOLD_DELETE_ITEM_INDEX = 1
+
+#: Closed vocabulary: the only CancellationReasons code at the hold-delete
+#: item's own index that PROVES a concurrent path (a racing settle, release,
+#: or another sweep) already removed or finalized this exact hold — the
+#: comment this replaces asserted that without ever checking it. Any other
+#: code at that index, or a non-"None" code anywhere else in the transaction
+#: instead (the pool row or the terminal event cancelling), means the write
+#: simply did not commit for a reason that may recur on the next sweep of this
+#: same hold, which belongs on a human's desk rather than in a branch that
+#: logs nothing at all.
+_HOLD_ALREADY_GONE_CANCEL_CODES = frozenset({"ConditionalCheckFailed"})
+
+
+def _reclaim_cancel_is_benign(reasons: list) -> bool:
+    """True only when `reasons` (`_cancellation_codes(e)`) proves this exact
+    hold was already reclaimed or settled by a concurrent path, per
+    `_HOLD_ALREADY_GONE_CANCEL_CODES`. False (including a too-short list)
+    means "not verified" — the safe default, since it routes to the visible
+    `pool_hold_reclaim_failed` branch instead of staying silent."""
+    if len(reasons) <= _RECLAIM_HOLD_DELETE_ITEM_INDEX:
+        return False
+    return reasons[_RECLAIM_HOLD_DELETE_ITEM_INDEX] in _HOLD_ALREADY_GONE_CANCEL_CODES
+
+
+def _log_pool_hold_sweep_summary(
+    *, tenant_id: str, period: str, seen: int, reclaimed: int,
+    cancelled: int, other_failed: int, retained: int,
+) -> None:
+    """One line per `_sweep_one_period` call, every time — including when
+    `seen` is 0 — so a log group can finally tell "the sweep ran and found
+    nothing" apart from "the sweep never ran" (previously identical: neither
+    produced any `pool_hold*` line at all)."""
+    logger.info(
+        "pool_hold_sweep_summary",
+        tenant_id=tenant_id,
+        period=period,
+        seen=seen,
+        reclaimed=reclaimed,
+        cancelled=cancelled,
+        other_failed=other_failed,
+        retained=retained,
+    )
+
+
 def _sweep_one_period(budgets, tenant_id: str, period: str, cap: int) -> int:
     """Reclaim up to `cap` expired holds for one tenant/period. See
     `_sweep_expired_holds` for the contract; this is the per-period worker."""
@@ -1510,6 +1563,8 @@ def _sweep_one_period(budgets, tenant_id: str, period: str, cap: int) -> int:
         return 0
     reclaimed = 0
     retained = 0
+    cancelled = 0
+    other_failed = 0
     now_epoch = int(time.time())
     # Standing exposure, throttled to at most once per tenant/period per interval in this
     # process. Before the early return below, so a tenant whose retentions are sitting
@@ -1527,6 +1582,10 @@ def _sweep_one_period(budgets, tenant_id: str, period: str, cap: int) -> int:
         limit=cap + _SWEEP_MAX_HOLDS,
     )
     if not expired:
+        _log_pool_hold_sweep_summary(
+            tenant_id=tenant_id, period=period, seen=0, reclaimed=0,
+            cancelled=0, other_failed=0, retained=0,
+        )
         return 0
 
     client = _low_level_client()
@@ -1687,26 +1746,67 @@ def _sweep_one_period(budgets, tenant_id: str, period: str, cap: int) -> int:
                 provider_invoked_at=hold.get("provider_invoked_at") or "",
             )
         except ClientError as e:
-            # A cancelled transaction means the hold was already reclaimed or
-            # settled by a concurrent path — expected under contention, not an
-            # error. Anything else is transient; the next request sweeps again.
             code = e.response.get("Error", {}).get("Code", "")
-            if code != "TransactionCanceledException":
+            if code == "TransactionCanceledException":
+                reasons = _cancellation_codes(e)
+                if _reclaim_cancel_is_benign(reasons):
+                    # Verified, not assumed: the hold-delete item's own
+                    # reason shows a concurrent path (a racing settle,
+                    # release, or another sweep) already reclaimed or
+                    # settled this exact hold — expected under contention,
+                    # not a failure. Previously logged at no level at all.
+                    logger.info(
+                        "pool_hold_reclaim_cancelled",
+                        tenant_id=tenant_id,
+                        period=period,
+                        sk=sk,
+                        hold_id=hold_id,
+                        cancellation_reasons=reasons,
+                    )
+                    cancelled += 1
+                else:
+                    # The hold-delete item's own reason does not prove this
+                    # hold was already handled, or a different item (the
+                    # pool row, the terminal event) cancelled instead: the
+                    # write did not commit for a reason that may recur on
+                    # the next sweep of this same hold.
+                    logger.warning(
+                        "pool_hold_reclaim_failed",
+                        tenant_id=tenant_id,
+                        period=period,
+                        sk=sk,
+                        hold_id=hold_id,
+                        error_code=code,
+                        cancellation_reasons=reasons,
+                    )
+                    other_failed += 1
+            else:
+                # Transient (throttling, a validation error, ...); the next
+                # request sweeps again.
                 logger.warning(
                     "pool_hold_reclaim_failed",
                     tenant_id=tenant_id,
                     period=period,
                     sk=sk,
+                    hold_id=hold_id,
                     error_code=code,
                 )
+                other_failed += 1
         except Exception:  # noqa: BLE001 — never let the reaper fail the request
             logger.warning(
                 "pool_hold_reclaim_failed",
                 tenant_id=tenant_id,
                 period=period,
                 sk=sk,
+                hold_id=hold_id,
                 error_code="non_client_error",
             )
+            other_failed += 1
+    _log_pool_hold_sweep_summary(
+        tenant_id=tenant_id, period=period, seen=len(expired),
+        reclaimed=reclaimed, cancelled=cancelled, other_failed=other_failed,
+        retained=retained,
+    )
     return reclaimed
 
 
