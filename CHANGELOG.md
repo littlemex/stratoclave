@@ -48,6 +48,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   reservation now counts everything
   forwarded (tool traffic and definitions, images, multi-byte text), and Bedrock's "Input is too
   long for requested model" is worded "prompt is too long" so that clients compact.
+- **Reconfiguring logging no longer strands loggers already in use.** A logger that had
+  logged before a second `setup_logging()` kept the old processor list.
 
 ### Added
 

@@ -121,13 +121,26 @@ def setup_logging(environment: str = "development") -> None:
         mask_sensitive_data,
     ]
 
+    # A logger caches the processor LIST it was first used with
+    # (`cache_logger_on_first_use`). Installing a new list would leave every such
+    # logger on the old one, so a reconfiguration refills the same list (#355).
+    processors: list[Processor] = (
+        structlog.get_config()["processors"] if structlog.is_configured() else []
+    )
+    renderer: Processor = (
+        structlog.processors.JSONRenderer()
+        if environment == "production"
+        else structlog.dev.ConsoleRenderer(colors=True)
+    )
+    processors[:] = shared_processors + [
+        structlog.processors.format_exc_info,
+        renderer,
+    ]
+
     if environment == "production":
         # JSON output for production
         structlog.configure(
-            processors=shared_processors + [
-                structlog.processors.format_exc_info,
-                structlog.processors.JSONRenderer(),
-            ],
+            processors=processors,
             wrapper_class=structlog.stdlib.BoundLogger,
             context_class=dict,
             logger_factory=structlog.stdlib.LoggerFactory(),
@@ -148,10 +161,7 @@ def setup_logging(environment: str = "development") -> None:
     else:
         # Console output for development
         structlog.configure(
-            processors=shared_processors + [
-                structlog.processors.format_exc_info,
-                structlog.dev.ConsoleRenderer(colors=True),
-            ],
+            processors=processors,
             wrapper_class=structlog.stdlib.BoundLogger,
             context_class=dict,
             logger_factory=structlog.stdlib.LoggerFactory(),
