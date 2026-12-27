@@ -53,6 +53,7 @@ from ._pipeline import (
     reserve_credit_for_model as _raw_reserve_credit_for_model,
     settle_reservation_and_log as _settle_reservation_and_log,
 )
+from ._sse_keepalive import OPENAI_CHAT, keep_alive
 from .authz import require_permission
 from .deps import AuthenticatedUser, extract_model_pin, get_request_context
 from .observability.context import RequestContext, response_headers as _corr_headers
@@ -1039,11 +1040,14 @@ def chat_completions(
 
     if body.stream:
         return StreamingResponse(
-            _stream_chat(body, model_id, user, tenants_repo, reservation, kwargs,
-                         entry=_capability_entry,
-                         request_id=ctx.request_id if ctx else None,
-                         asserted_task_tag=_asserted_task_tag(ctx),
-                         timing=timing),
+            keep_alive(
+                _stream_chat(body, model_id, user, tenants_repo, reservation, kwargs,
+                             entry=_capability_entry,
+                             request_id=ctx.request_id if ctx else None,
+                             asserted_task_tag=_asserted_task_tag(ctx),
+                             timing=timing),
+                OPENAI_CHAT,
+            ),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -1613,7 +1617,7 @@ def _openai_chat_completion(
             )
 
     return StreamingResponse(
-        _proxy(), media_type="text/event-stream",
+        keep_alive(_proxy(), OPENAI_CHAT), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive",
                  "X-Accel-Buffering": "no", **corr},
     )

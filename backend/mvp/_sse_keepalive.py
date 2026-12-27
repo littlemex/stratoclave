@@ -1,0 +1,173 @@
+"""Keep a streamed response alive across upstream silence, and end it properly
+when it cannot be kept alive (#415).
+
+Every hop in front of this process closes a connection that goes quiet:
+CloudFront after its origin read timeout (120 s), the ALB after its idle timeout
+(150 s), API Gateway after its streaming idle timeout. A model that is still
+working can be quiet for longer than that — before its first token, while it
+reasons, or while it assembles a large tool input. So the gateway writes a
+keepalive frame whenever it has had nothing else to write for a while.
+
+API Gateway also ends any response at 15 minutes, keepalives or not, and that
+limit cannot be raised. Where it applies, `STREAM_MAX_SECONDS` makes the gateway
+end the stream first, with an error frame the client can read.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import json
+import os
+import re
+from dataclasses import dataclass
+from typing import AsyncGenerator, Optional
+
+from core.logging import get_logger
+
+logger = get_logger(__name__)
+
+DEFAULT_PING_INTERVAL_SECONDS = 15.0
+
+
+def _seconds_env(name: str, default: float) -> float:
+    """A non-negative number of seconds; `0` switches the behaviour off."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    value = float(raw)
+    if not 0 <= value < float("inf"):
+        raise ValueError(f"{name} must be a non-negative number of seconds, got {raw!r}")
+    return value
+
+
+PING_INTERVAL_SECONDS = _seconds_env(
+    "STREAM_PING_INTERVAL_SECONDS", DEFAULT_PING_INTERVAL_SECONDS
+)
+MAX_STREAM_SECONDS = _seconds_env("STREAM_MAX_SECONDS", 0.0)
+
+
+def _limit_message(seconds: float) -> str:
+    return (
+        f"the gateway ended this stream at its {seconds:g} second limit "
+        f"(STREAM_MAX_SECONDS); the response is incomplete"
+    )
+
+
+@dataclass(frozen=True)
+class Wire:
+    """What one wire format needs from the keepalive loop."""
+
+    ping: bytes
+    # A frame matching this means the response has said how it ends: nothing is
+    # added after it.
+    terminal: re.Pattern[bytes]
+
+    def limit_frame(self, seconds: float) -> bytes:
+        raise NotImplementedError
+
+
+class _AnthropicWire(Wire):
+    def limit_frame(self, seconds: float) -> bytes:
+        data = {
+            "type": "error",
+            "error": {"type": "api_error", "message": _limit_message(seconds)},
+        }
+        return f"event: error\ndata: {json.dumps(data)}\n\n".encode()
+
+
+class _OpenAIChatWire(Wire):
+    def limit_frame(self, seconds: float) -> bytes:
+        data = {"error": {"type": "api_error", "message": _limit_message(seconds)}}
+        return f"data: {json.dumps(data)}\n\n".encode()
+
+
+class _OpenAIResponsesWire(Wire):
+    def limit_frame(self, seconds: float) -> bytes:
+        data = {"type": "error", "code": "api_error", "message": _limit_message(seconds)}
+        return f"event: error\ndata: {json.dumps(data)}\n\n".encode()
+
+
+ANTHROPIC = _AnthropicWire(
+    ping=b'event: ping\ndata: {"type": "ping"}\n\n',
+    terminal=re.compile(rb"\Aevent: (message_delta|message_stop|error)\n"),
+)
+# An SSE comment: ignored by every parser, and neither OpenAI wire has a ping.
+_COMMENT = b": keepalive\n\n"
+OPENAI_CHAT = _OpenAIChatWire(
+    ping=_COMMENT, terminal=re.compile(rb'\Adata: (\[DONE\]|\{"error")')
+)
+# These frames are the upstream's bytes, which usually carry the event name only
+# as the payload's `type` (no `event:` line), so that is matched too. Quotes
+# inside a JSON string are escaped, so generated text cannot match.
+_RESPONSES_END = rb"(response\.(completed|incomplete|failed)|error)"
+OPENAI_RESPONSES = _OpenAIResponsesWire(
+    ping=_COMMENT,
+    terminal=re.compile(
+        rb"(?m)^event: " + _RESPONSES_END + rb'\r?$|"type"\s*:\s*"' + _RESPONSES_END + rb'"'
+    ),
+)
+
+
+async def keep_alive(
+    frames: AsyncGenerator[bytes, None],
+    wire: Wire,
+    *,
+    ping_interval: Optional[float] = None,
+    max_seconds: Optional[float] = None,
+) -> AsyncGenerator[bytes, None]:
+    """Yield `frames` (whole SSE events), adding keepalives during silence.
+
+    The source is pulled one frame at a time, only when the consumer asks, as
+    iterating it directly would. Each pull is a task so that waiting for it can
+    time out without cancelling it; all of them share one context, so context
+    variables the source sets survive from one pull to the next.
+
+    Closing or cancelling this generator cancels or closes the source, whose own
+    ending (the billing hold's) then runs.
+    """
+    interval = PING_INTERVAL_SECONDS if ping_interval is None else ping_interval
+    limit = MAX_STREAM_SECONDS if max_seconds is None else max_seconds
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + limit if limit else None
+    context = contextvars.copy_context()
+    pull: Optional[asyncio.Task] = None
+    ending = False
+    try:
+        while True:
+            if pull is None:
+                pull = loop.create_task(frames.__anext__(), context=context)
+            timeout = None
+            if not ending:
+                timeout = interval or None
+                if deadline is not None:
+                    remaining = max(deadline - loop.time(), 0.0)
+                    timeout = remaining if timeout is None else min(timeout, remaining)
+            done, _ = await asyncio.wait({pull}, timeout=timeout)
+            if not ending and deadline is not None and loop.time() >= deadline and not done:
+                logger.warning("stream_max_seconds_reached", limit_seconds=limit)
+                # Stop the source before the caller hears of the limit.
+                pull.cancel()
+                await asyncio.wait({pull})
+                pull = None
+                yield wire.limit_frame(limit)
+                return
+            if not done:
+                yield wire.ping
+                continue
+            finished, pull = pull, None
+            try:
+                frame = finished.result()
+            except StopAsyncIteration:
+                return
+            if wire.terminal.search(frame):
+                ending = True
+            yield frame
+    finally:
+        if pull is not None:
+            pull.cancel()
+            # `wait` rather than `await pull`: a second cancellation of this
+            # frame must not reach into the source's own cleanup.
+            await asyncio.wait({pull})
+            if not pull.cancelled():
+                pull.exception()  # retrieved, so it is not reported as lost
+        await frames.aclose()
