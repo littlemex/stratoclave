@@ -44,6 +44,11 @@ os.environ["AWS_SECRET_ACCESS_KEY"] = "testing"
 os.environ["AWS_SESSION_TOKEN"] = "testing"
 os.environ["AWS_DEFAULT_REGION"] = "us-east-1"
 os.environ["AWS_REGION"] = "us-east-1"
+# Dummy credentials still send the request. Refuse it here instead, so that a
+# machine with no route to AWS behaves as CI does rather than hanging.
+from tests.no_real_aws import install as _refuse_real_aws  # noqa: E402
+
+_refuse_real_aws()
 # Disable the lifespan seed so tests control state explicitly.
 os.environ.setdefault("STRATOCLAVE_DISABLE_SEED", "true")
 # Main.py treats env=production as strict (raises on missing required
