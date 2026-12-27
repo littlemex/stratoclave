@@ -209,3 +209,39 @@ def test_time_limit_applies_to_a_source_whose_frames_are_always_ready():
     count, last = asyncio.run(scenario())
     assert last.startswith(b"event: error\n")
     assert count < 2_000_000
+
+
+@pytest.mark.parametrize("stalled_on", ["frame", "ping"])
+def test_a_reader_that_stops_pulling_does_not_hold_the_source_past_the_limit(stalled_on):
+    """The deadline must not depend on the client draining the response: the
+    source's cleanup is what settles the credit hold."""
+    closed: list = []
+
+    async def scenario():
+        stream = ka.keep_alive(
+            _source(START, 30.0, STOP, closed=closed),
+            ka.ANTHROPIC,
+            ping_interval=0.02,
+            max_seconds=0.1,
+        )
+        assert await stream.__anext__() == START
+        if stalled_on == "ping":
+            assert await stream.__anext__() == ka.ANTHROPIC.ping
+        await asyncio.sleep(0.3)  # not pulling
+        assert closed == [True]
+        rest = [frame async for frame in stream]
+        assert len(rest) == 1 and rest[0].startswith(b"event: error\n")
+
+    asyncio.run(scenario())
+
+
+def test_a_reader_stalled_on_the_last_frame_gets_no_error():
+    async def scenario():
+        stream = ka.keep_alive(
+            _source(STOP, 0.01), ka.ANTHROPIC, ping_interval=1, max_seconds=0.05
+        )
+        assert await stream.__anext__() == STOP
+        await asyncio.sleep(0.15)
+        assert [frame async for frame in stream] == []
+
+    asyncio.run(scenario())

@@ -143,6 +143,9 @@ async def keep_alive(
 
     Closing or cancelling this generator cancels or closes the source, whose own
     ending (the billing hold's) then runs.
+
+    A reader that stops pulling leaves this generator parked at a `yield`, where
+    it cannot watch the clock, so a timer ends the source at the limit then.
     """
     interval = PING_INTERVAL_SECONDS if ping_interval is None else ping_interval
     limit = MAX_STREAM_SECONDS if max_seconds is None else max_seconds
@@ -151,6 +154,26 @@ async def keep_alive(
     context = contextvars.copy_context()
     pull: Optional[asyncio.Task] = None
     ending = False
+    parked = False  # suspended at a `yield`, waiting for the reader
+    cut: Optional[asyncio.Task] = None
+
+    async def stop_source() -> None:
+        nonlocal pull
+        if pull is not None:
+            pull.cancel()
+            await asyncio.wait({pull})
+            if not pull.cancelled():
+                pull.exception()  # retrieved, so it is not reported as lost
+            pull = None
+        await frames.aclose()
+
+    def on_deadline() -> None:
+        nonlocal cut
+        if parked and not ending:
+            logger.warning("stream_max_seconds_reached", limit_seconds=limit)
+            cut = loop.create_task(stop_source(), context=context)
+
+    timer = loop.call_at(deadline, on_deadline) if deadline is not None else None
     try:
         while True:
             if pull is None:
@@ -168,28 +191,32 @@ async def keep_alive(
             if expired and (not done or _is_mid_response(pull, wire)):
                 logger.warning("stream_max_seconds_reached", limit_seconds=limit)
                 # Stop the source before the caller hears of the limit.
-                pull.cancel()
-                await asyncio.wait({pull})
-                pull = None
+                await stop_source()
                 yield wire.limit_frame(limit)
                 return
             if not done:
-                yield wire.ping
-                continue
-            finished, pull = pull, None
-            try:
-                frame = finished.result()
-            except StopAsyncIteration:
-                return
-            if wire.terminal.search(frame):
-                ending = True
+                frame = wire.ping
+            else:
+                finished, pull = pull, None
+                try:
+                    frame = finished.result()
+                except StopAsyncIteration:
+                    return
+                if wire.terminal.search(frame):
+                    ending = True
+            parked = True
             yield frame
+            parked = False
+            if cut is not None:
+                # `wait`, so that a cancellation here does not reach the cleanup.
+                await asyncio.wait({cut})
+                yield wire.limit_frame(limit)
+                return
     finally:
-        if pull is not None:
-            pull.cancel()
-            # `wait` rather than `await pull`: a second cancellation of this
-            # frame must not reach into the source's own cleanup.
-            await asyncio.wait({pull})
-            if not pull.cancelled():
-                pull.exception()  # retrieved, so it is not reported as lost
-        await frames.aclose()
+        if timer is not None:
+            timer.cancel()
+        if cut is not None:
+            # Already stopping the source: let its cleanup finish.
+            await asyncio.wait({cut})
+        else:
+            await stop_source()
