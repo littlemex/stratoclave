@@ -58,8 +58,8 @@ def _hydrate_real_credentials():
     if creds is None:
         import pytest as _pt
         _pt.skip(f"no AWS credentials for profile {profile!r}", allow_module_level=True)
-    allow_live()
     frozen = creds.get_frozen_credentials()
+    allow_live(frozen.access_key)
     os.environ["AWS_ACCESS_KEY_ID"] = frozen.access_key
     os.environ["AWS_SECRET_ACCESS_KEY"] = frozen.secret_key
     if frozen.token:

@@ -27,6 +27,7 @@ from fastapi.testclient import TestClient
 from mvp.anthropic import router as anthropic_router
 from mvp.authz import _PERMS_CACHE
 from mvp.deps import get_current_user
+from tests.no_real_aws import allow_live
 
 _SCEN = Path(__file__).resolve().parents[2] / "scenarios" / "usage" / "small-team"
 
@@ -61,7 +62,15 @@ def real_bedrock_before_moto():
     import boto3 as _b3
     profile = os.getenv("AWS_LIVE_PROFILE", "claude-code")
     session = _b3.Session(profile_name=profile, region_name="us-east-1")
-    return session.client("bedrock-runtime", region_name="us-east-1")
+    frozen = session.get_credentials().get_frozen_credentials()
+    allow_live(frozen.access_key)
+    return session.client(
+        "bedrock-runtime",
+        region_name="us-east-1",
+        aws_access_key_id=frozen.access_key,
+        aws_secret_access_key=frozen.secret_key,
+        aws_session_token=frozen.token,
+    )
 
 
 def test_run_gateway_verification(real_bedrock_before_moto, dynamodb_mock,

@@ -34,7 +34,7 @@ def real_session(boto3, *, profile: Optional[str] = None):
         for key, value in saved.items():
             if value is not None:
                 os.environ[key] = value
-    allow_live()
+    allow_live(frozen.access_key)
     return boto3.Session(
         aws_access_key_id=frozen.access_key,
         aws_secret_access_key=frozen.secret_key,
