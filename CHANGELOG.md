@@ -34,6 +34,14 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A turn with more than 200,000 characters is no longer refused (#417).** The
+  per-message and `system` character cap on `/v1/messages` is removed: the Messages API
+  has none. Size is bounded by the request body cap and the model's context window, the
+  reservation now counts `tool_result` and `tool_use` text, and Bedrock's "Input is too
+  long for requested model" is worded "prompt is too long" so that clients compact.
+
 ### Added
 
 - **`defaults/models.json` catches up with eight models already live via the

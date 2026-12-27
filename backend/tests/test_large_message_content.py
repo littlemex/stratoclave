@@ -1,0 +1,105 @@
+"""#417: a turn whose tool results add up past 200,000 characters is an ordinary
+agent turn. The bound on it is the request body cap and the model's context
+window, not a per-message character count in this gateway.
+"""
+from __future__ import annotations
+
+from mvp.anthropic import (
+    AnthropicMessagesRequest,
+    _build_bedrock_kwargs,
+    _estimate_reservation_tokens,
+)
+
+
+def _request(content, **extra) -> AnthropicMessagesRequest:
+    return AnthropicMessagesRequest.model_validate(
+        {
+            "model": "claude",
+            "max_tokens": 100,
+            "messages": [{"role": "user", "content": content}],
+            **extra,
+        }
+    )
+
+
+def _tool_results(n: int, size: int) -> list[dict]:
+    return [
+        {"type": "tool_result", "tool_use_id": f"toolu_{i}", "content": "r" * size}
+        for i in range(n)
+    ]
+
+
+def test_parallel_tool_results_over_200k_reach_the_provider_payload_whole():
+    body = _request(_tool_results(4, 70_000))
+    kwargs = _build_bedrock_kwargs(body, model_id="m")
+    sent = [
+        c["text"]
+        for block in kwargs["messages"][0]["content"]
+        for c in block["toolResult"]["content"]
+    ]
+    assert sum(map(len, sent)) == 280_000
+
+
+def test_large_string_content_and_system_are_accepted():
+    body = _request("a" * 500_000, system="s" * 300_000)
+    assert len(body.messages[0].content) == 500_000
+
+
+def test_reservation_counts_tool_result_text():
+    """A `tool_result` keeps its text one level down. Left uncounted, the turns
+    this change admits would reserve next to nothing for their input."""
+    as_string = _request(_tool_results(2, 90_000))
+    as_blocks = _request(
+        [
+            {
+                "type": "tool_result",
+                "tool_use_id": "t",
+                "content": [{"type": "text", "text": "r" * 180_000}],
+            }
+        ]
+    )
+    for body in (as_string, as_blocks):
+        assert _estimate_reservation_tokens(body) >= 100 + 180_000 // 3
+
+
+def test_reservation_counts_tool_use_input_and_thinking():
+    body = AnthropicMessagesRequest.model_validate(
+        {
+            "model": "claude",
+            "max_tokens": 100,
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "t" * 30_000, "signature": "s"},
+                        {
+                            "type": "tool_use",
+                            "id": "t",
+                            "name": "Write",
+                            "input": {"path": "f", "content": "c" * 60_000},
+                        },
+                    ],
+                }
+            ],
+        }
+    )
+    assert _estimate_reservation_tokens(body) >= 100 + 90_000 // 3
+
+
+def test_reservation_does_not_count_image_bytes_as_text():
+    body = _request(
+        [
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": "A" * 900_000},
+            }
+        ]
+    )
+    assert _estimate_reservation_tokens(body) < 10_000
+
+
+def test_deeply_nested_tool_results_do_not_overflow_the_counter():
+    nested: dict = {"type": "text", "text": "x" * 30_000}
+    for _ in range(5_000):
+        nested = {"type": "tool_result", "tool_use_id": "t", "content": [nested]}
+    assert _estimate_reservation_tokens(_request([nested])) >= 10_000

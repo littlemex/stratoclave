@@ -300,35 +300,14 @@ def list_models(
 # outright; the caps below add a second layer that refuses malformed
 # inputs that fit within the byte budget but still stress the
 # credit-reservation math or copy-on-parse memory usage.
-_MAX_CONTENT_CHARS = 200_000          # Claude 200K context (≈ chars)
+# #417: there is deliberately no per-message or `system` character cap. The
+# Messages API has none, and one turn carrying several large tool results passes
+# 200,000 characters routinely. Memory is bounded by the request body cap in
+# `main.py`, input size by the model's context window, and cost by the credit
+# reservation below.
 _MAX_MESSAGES = 500                   # absurd-upper-bound guard
 _MAX_STOP_SEQUENCES = 4               # Bedrock Converse limit
 _MAX_STOP_SEQUENCE_CHARS = 64
-
-
-def _enforce_content_size(value: Any) -> Any:
-    """Validator: cap the serialized size of an Anthropic content block.
-
-    ``content`` and ``system`` accept either a plain string or an
-    Anthropic content-block list, so the simplest universal guard is
-    to JSON-serialize the value and limit the resulting length. That
-    also prevents an attacker from burying 500 MB of text inside a
-    single deeply-nested content block.
-    """
-    if value is None:
-        return value
-    import json as _json
-
-    try:
-        serialized = _json.dumps(value, ensure_ascii=False)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("content is not JSON-serializable") from exc
-    if len(serialized) > _MAX_CONTENT_CHARS:
-        raise ValueError(
-            f"content exceeds {_MAX_CONTENT_CHARS} char cap "
-            f"(got {len(serialized)} chars)"
-        )
-    return value
 
 
 class AnthropicMessage(BaseModel):
@@ -341,15 +320,7 @@ class AnthropicMessage(BaseModel):
 
     role: str = Field(min_length=1, max_length=16)
     # content may be a plain string or an Anthropic content-block list.
-    # The length cap below catches the trivial DoS vector of attaching
-    # a single-message body stuffed with hundreds of MB of text that
-    # passes the outer middleware because it was chunked.
     content: Any
-
-    @field_validator("content")
-    @classmethod
-    def _content_size(cls, v: Any) -> Any:
-        return _enforce_content_size(v)
 
 
 class AnthropicMessagesRequest(BaseModel):
@@ -428,11 +399,6 @@ class AnthropicMessagesRequest(BaseModel):
                     f"stop_sequences entry exceeds {_MAX_STOP_SEQUENCE_CHARS} chars"
                 )
         return v
-
-    @field_validator("system")
-    @classmethod
-    def _system_size(cls, v: Any) -> Any:
-        return _enforce_content_size(v)
 
 
 def _bedrock_client():
@@ -947,6 +913,34 @@ def _build_bedrock_kwargs(
 _MIN_RESERVATION_TOKENS = 1024
 
 
+def _content_text_chars(content: Any) -> int:
+    """Characters of text the model will read in one `content` / `system` value.
+
+    A `tool_result` nests its text one level down and a `tool_use` carries it in
+    `input`; counting only top-level `text` blocks reserved almost nothing for an
+    agent turn made of tool traffic. Image and document bytes are not text and
+    are not counted.
+    """
+    total = 0
+    # Walked with a list rather than by recursion: the nesting is the caller's.
+    pending = [content]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            total += len(item)
+        elif isinstance(item, list):
+            pending.extend(b for b in item if isinstance(b, dict))
+        elif isinstance(item, dict):
+            for key in ("text", "thinking"):
+                if isinstance(item.get(key), str):
+                    total += len(item[key])
+            if item.get("type") == "tool_result":
+                pending.append(item.get("content"))
+            elif item.get("type") == "tool_use":
+                total += len(json.dumps(item.get("input"), ensure_ascii=False, default=str))
+    return total
+
+
 def _estimate_reservation_tokens(body: AnthropicMessagesRequest) -> int:
     """Estimate how many tokens to pre-reserve before calling Bedrock.
 
@@ -957,23 +951,8 @@ def _estimate_reservation_tokens(body: AnthropicMessagesRequest) -> int:
     """
     char_count = 0
     for msg in body.messages:
-        content = msg.content
-        if isinstance(content, str):
-            char_count += len(content)
-        elif isinstance(content, list):
-            for block in content:
-                if isinstance(block, dict):
-                    text = block.get("text", "")
-                    if isinstance(text, str):
-                        char_count += len(text)
-    if isinstance(body.system, str):
-        char_count += len(body.system)
-    elif isinstance(body.system, list):
-        for block in body.system:
-            if isinstance(block, dict):
-                text = block.get("text", "")
-                if isinstance(text, str):
-                    char_count += len(text)
+        char_count += _content_text_chars(msg.content)
+    char_count += _content_text_chars(body.system)
 
     # Rough heuristic: 3 chars per token (conservative for mixed JP/EN text).
     input_estimate = max(char_count // 3, 0)

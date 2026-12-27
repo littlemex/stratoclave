@@ -4,7 +4,8 @@ Before C-H a crafted ``/v1/messages`` body with no ``extra='forbid'``,
 no ``content`` length bound, unlimited ``stop_sequences`` etc. could
 push the backend into GB of RSS in Pydantic parse + credit
 reservation overflow. The checks below ensure those rails stay in
-place without standing up the full FastAPI app.
+place without standing up the full FastAPI app. The per-message character cap
+was removed in #417; the request body cap is what bounds content size.
 """
 from __future__ import annotations
 
@@ -173,32 +174,6 @@ class TestAnthropicMessagesRequestCaps:
             }
         )
 
-    def test_oversize_content_string_rejected(self):
-        from mvp.anthropic import AnthropicMessagesRequest, _MAX_CONTENT_CHARS
-        from pydantic import ValidationError
-
-        giant = "A" * (_MAX_CONTENT_CHARS + 10)
-        with pytest.raises(ValidationError):
-            AnthropicMessagesRequest.model_validate(
-                {
-                    "model": "claude",
-                    "messages": [{"role": "user", "content": giant}],
-                }
-            )
-
-    def test_oversize_content_block_list_rejected(self):
-        from mvp.anthropic import AnthropicMessagesRequest, _MAX_CONTENT_CHARS
-        from pydantic import ValidationError
-
-        big_block = {"type": "text", "text": "B" * (_MAX_CONTENT_CHARS + 10)}
-        with pytest.raises(ValidationError):
-            AnthropicMessagesRequest.model_validate(
-                {
-                    "model": "claude",
-                    "messages": [{"role": "user", "content": [big_block]}],
-                }
-            )
-
     def test_too_many_messages_rejected(self):
         from mvp.anthropic import AnthropicMessagesRequest, _MAX_MESSAGES
         from pydantic import ValidationError
@@ -240,19 +215,6 @@ class TestAnthropicMessagesRequestCaps:
                     "model": "claude",
                     "messages": [{"role": "user", "content": "x"}],
                     "stop_sequences": ["x" * (_MAX_STOP_SEQUENCE_CHARS + 1)],
-                }
-            )
-
-    def test_oversize_system_prompt_rejected(self):
-        from mvp.anthropic import AnthropicMessagesRequest, _MAX_CONTENT_CHARS
-        from pydantic import ValidationError
-
-        with pytest.raises(ValidationError):
-            AnthropicMessagesRequest.model_validate(
-                {
-                    "model": "claude",
-                    "messages": [{"role": "user", "content": "x"}],
-                    "system": "S" * (_MAX_CONTENT_CHARS + 1),
                 }
             )
 
