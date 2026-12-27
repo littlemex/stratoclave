@@ -918,8 +918,9 @@ def _content_text_chars(content: Any) -> int:
 
     A `tool_result` nests its text one level down and a `tool_use` carries it in
     `input`; counting only top-level `text` blocks reserved almost nothing for an
-    agent turn made of tool traffic. Image and document bytes are not text and
-    are not counted.
+    agent turn made of tool traffic. A block of a kind not listed here is sent to
+    the model as its JSON (`_convert_content_blocks`), so that is what counts.
+    Image bytes and `redacted_thinking` are not text and are not counted.
     """
     total = 0
     # Walked with a list rather than by recursion: the nesting is the caller's.
@@ -929,15 +930,19 @@ def _content_text_chars(content: Any) -> int:
         if isinstance(item, str):
             total += len(item)
         elif isinstance(item, list):
-            pending.extend(b for b in item if isinstance(b, dict))
+            pending.extend(item)
         elif isinstance(item, dict):
-            for key in ("text", "thinking"):
-                if isinstance(item.get(key), str):
-                    total += len(item[key])
-            if item.get("type") == "tool_result":
+            kind = item.get("type")
+            if kind == "tool_result":
                 pending.append(item.get("content"))
-            elif item.get("type") == "tool_use":
+            elif kind == "tool_use":
                 total += len(json.dumps(item.get("input"), ensure_ascii=False, default=str))
+            elif kind in (None, "text", "thinking"):
+                for key in ("text", "thinking"):
+                    if isinstance(item.get(key), str):
+                        total += len(item[key])
+            elif kind not in ("image", "redacted_thinking"):
+                total += len(json.dumps(item, ensure_ascii=False, default=str))
     return total
 
 

@@ -4,6 +4,8 @@ window, not a per-message character count in this gateway.
 """
 from __future__ import annotations
 
+import pytest
+
 from mvp.anthropic import (
     AnthropicMessagesRequest,
     _build_bedrock_kwargs,
@@ -117,3 +119,18 @@ def test_context_window_refusal_reads_as_prompt_too_long():
     )
     assert status == 400
     assert message.startswith("prompt is too long")
+
+
+@pytest.mark.parametrize(
+    "content, system",
+    [
+        ([{"type": "document", "source": {"type": "text", "data": "d" * 90_000}}], None),
+        ([{"type": "search_result", "content": [{"type": "text", "text": "s" * 90_000}]}], None),
+        ([{"type": "tool_result", "tool_use_id": "t", "content": ["r" * 90_000]}], None),
+        ("x", ["y" * 90_000]),
+    ],
+    ids=["document", "search_result", "string-in-tool_result", "string-in-system"],
+)
+def test_reservation_counts_everything_sent_as_text(content, system):
+    body = _request(content, **({"system": system} if system else {}))
+    assert _estimate_reservation_tokens(body) >= 100 + 90_000 // 3
