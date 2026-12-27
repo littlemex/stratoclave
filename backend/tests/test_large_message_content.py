@@ -103,3 +103,17 @@ def test_deeply_nested_tool_results_do_not_overflow_the_counter():
     for _ in range(5_000):
         nested = {"type": "tool_result", "tool_use_id": "t", "content": [nested]}
     assert _estimate_reservation_tokens(_request([nested])) >= 10_000
+
+
+def test_context_window_refusal_reads_as_prompt_too_long():
+    """With no character cap in front, the provider's own refusal is what an
+    oversized turn gets. Clients key their compact-and-retry on this wording."""
+    from mvp._converse_types import bedrock_client_error_status_and_message
+
+    status, message = bedrock_client_error_status_and_message(
+        error_code="ValidationException",
+        sanitized_message="An error occurred (ValidationException): Input is too long for requested model.",
+        forwarded_fields=(),
+    )
+    assert status == 400
+    assert message.startswith("prompt is too long")
