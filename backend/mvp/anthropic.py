@@ -44,12 +44,12 @@ import os
 import re
 import time
 import uuid
-from typing import Any, AsyncGenerator, Iterator, Optional
+from typing import Annotated, Any, AsyncGenerator, Iterator, Optional
 
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, FailFast, Field, field_validator
 
 from core.logging import get_logger
 from dynamo import UserTenantsRepository
@@ -395,7 +395,11 @@ class AnthropicMessagesRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     model: str = Field(min_length=1, max_length=256)
-    messages: list[AnthropicMessage] = Field(max_length=_MAX_MESSAGES)
+    # `FailFast`: a list of 100,000 bad items would otherwise build an error
+    # object for every one of them.
+    messages: Annotated[list[AnthropicMessage], FailFast()] = Field(
+        max_length=_MAX_MESSAGES
+    )
     # #395: this field-level bound is NOT a per-model fact — it cannot be, since
     # which model applies is not known until `resolve_bedrock_model` runs further
     # down, after Pydantic has already parsed the body. It exists only to guard

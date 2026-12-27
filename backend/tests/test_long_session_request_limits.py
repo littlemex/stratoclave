@@ -13,6 +13,9 @@ from starlette.testclient import TestClient
 _USER = SimpleNamespace(user_id="u", org_id="t", auth_kind="cognito", key_scopes=None, roles=["user"], email="u@example.com")
 
 
+_KEY = {"x-api-key": "sk-test"}
+
+
 def _history(n: int, text: str = "x") -> list[dict]:
     return [{"role": "user" if i % 2 == 0 else "assistant", "content": text} for i in range(n)]
 
@@ -52,6 +55,7 @@ def _post(client, messages):
     return client.post(
         "/v1/messages",
         json={"model": "no-such-model", "max_tokens": 16, "messages": messages},
+        headers=_KEY,
     )
 
 
@@ -90,7 +94,9 @@ def test_multi_mebibyte_history_is_not_rejected_by_body_cap(client):
 def test_inference_body_cap_names_the_limit(client, path):
     import main
 
-    r = client.post(path, content=b"x" * (main.MAX_INFERENCE_BODY_BYTES + 1))
+    r = client.post(
+        path, content=b"x" * (main.MAX_INFERENCE_BODY_BYTES + 1), headers=_KEY
+    )
     assert r.status_code == 413
     error = r.json()["error"]
     assert error["type"] == "request_too_large"
@@ -103,7 +109,7 @@ def test_chunked_breach_on_inference_path_names_the_limit(client):
 
     chunk = b"x" * (1024 * 1024)
     n = main.MAX_INFERENCE_BODY_BYTES // len(chunk) + 1
-    r = client.post("/v1/messages", content=(chunk for _ in range(n)))
+    r = client.post("/v1/messages", content=(chunk for _ in range(n)), headers=_KEY)
     assert r.status_code == 413
     assert str(main.MAX_INFERENCE_BODY_BYTES) in r.json()["error"]["message"]
 
@@ -114,3 +120,58 @@ def test_other_routes_keep_the_smaller_cap(client):
     assert main.MAX_BODY_BYTES == 2 * 1024 * 1024
     r = client.post("/api/mvp/auth/login", content=b"x" * (main.MAX_BODY_BYTES + 1))
     assert r.status_code == 413
+
+
+def test_a_request_with_no_credential_keeps_the_small_cap(client):
+    import main
+
+    r = client.post("/v1/messages", content=b"x" * (main.MAX_BODY_BYTES + 1))
+    assert r.status_code == 413
+    assert str(main.MAX_BODY_BYTES) in r.json()["error"]["message"]
+
+
+def test_an_over_cap_chunked_body_never_reaches_the_handler(client, monkeypatch):
+    """The first chunks alone are a complete request; the padding breaches."""
+    import main
+    import mvp.anthropic
+
+    reached = []
+    monkeypatch.setattr(
+        mvp.anthropic, "resolve_bedrock_model", lambda name: reached.append(name)
+    )
+    request = b'{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"x"}]}'
+    pad = b" " * (1024 * 1024)
+    n = main.MAX_INFERENCE_BODY_BYTES // len(pad) + 1
+
+    def chunks():
+        yield request
+        for _ in range(n):
+            yield pad
+
+    r = client.post("/v1/messages", content=chunks(), headers=_KEY)
+    assert r.status_code == 413
+    assert reached == []
+
+
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/openai/v1/responses"])
+def test_openai_validation_errors_do_not_echo_the_input(client, path):
+    from mvp.deps import get_current_user
+
+    router_module = "mvp.chat_completions" if "chat" in path else "mvp.openai_responses"
+    router = __import__(router_module, fromlist=["router"]).router
+    route = next(r for r in router.routes if r.path == path)
+    for dep in route.dependant.dependencies:
+        if dep.name == "user":
+            client.app.dependency_overrides[dep.call] = lambda: _USER
+    client.app.dependency_overrides[get_current_user] = lambda: _USER
+
+    r = client.post(path, json={"messages": "z" * 100_000, "input": []}, headers=_KEY)
+    assert r.status_code == 400, r.text[:300]
+    assert r.json()["error"]["type"] == "invalid_request_error"
+    assert len(r.content) < 2_000
+
+
+def test_many_invalid_messages_report_one_error(client):
+    r = _post(client, [{}] * 100_000)
+    assert r.status_code == 400
+    assert "messages.1." not in r.json()["error"]["message"]

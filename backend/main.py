@@ -332,18 +332,22 @@ _INFERENCE_PATHS = frozenset(
 )
 
 
-def _too_large_body(path: str) -> bytes:
+def _too_large_body(path: str, limit: int) -> bytes:
     """The 413 body. On inference routes it is the Anthropic / OpenAI `error`
     envelope and names the limit and the variable that sets it."""
     if path not in _INFERENCE_PATHS:
         return b'{"detail":"request body too large"}'
     message = (
         f"request body too large: the limit for this endpoint is "
-        f"{MAX_INFERENCE_BODY_BYTES} bytes (REQUEST_MAX_INFERENCE_BODY_BYTES)"
+        f"{limit} bytes (REQUEST_MAX_INFERENCE_BODY_BYTES)"
     )
     return json.dumps(
         {"type": "error", "error": {"type": "request_too_large", "message": message}}
     ).encode()
+
+
+class _BodyTooLarge(Exception):
+    """Raised into the app's body read, so that a truncated body is never parsed."""
 
 
 class MaxBodySizeASGIMiddleware:
@@ -369,11 +373,17 @@ class MaxBodySizeASGIMiddleware:
             return
 
         path = scope.get("path", "").rstrip("/")
-        limit = MAX_INFERENCE_BODY_BYTES if path in _INFERENCE_PATHS else MAX_BODY_BYTES
+        headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
+        # The body is read and parsed before authentication runs, and 10 MiB of
+        # JSON can take a few hundred MB of memory. A request carrying no
+        # credential at all will be refused anyway: it gets the small cap.
+        large = path in _INFERENCE_PATHS and (
+            "authorization" in headers or "x-api-key" in headers
+        )
+        limit = MAX_INFERENCE_BODY_BYTES if large else MAX_BODY_BYTES
 
         # Fast-path: reject an oversized Content-Length before we even
         # start reading the body.
-        headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
         declared = headers.get("content-length")
         if declared is not None:
             try:
@@ -381,7 +391,7 @@ class MaxBodySizeASGIMiddleware:
             except ValueError:
                 declared_int = -1
             if declared_int > limit:
-                await self._reject(send, path)
+                await self._reject(send, path, limit)
                 return
 
         # Slow-path: streaming tally. We wrap ``receive`` so the inner
@@ -398,47 +408,37 @@ class MaxBodySizeASGIMiddleware:
                 received_total += len(body)
                 if received_total > limit:
                     capped = True
-                    # Stop delivering body chunks; the app will see
-                    # end-of-body and we short-circuit with 413.
-                    return {
-                        "type": "http.request",
-                        "body": b"",
-                        "more_body": False,
-                    }
+                    # Never hand over an end-of-body here: what arrived so far
+                    # may parse, and the handler would run (and bill) a request
+                    # the caller is told was refused.
+                    raise _BodyTooLarge()
             return message
 
-        # We need to send 413 as soon as we detect the breach, but the
-        # inner app has already started processing. Simplest robust
-        # approach: drain the wrapped receive until we either finish
-        # the body or trip the cap, then either forward to the app
-        # (normal path) or emit 413 ourselves (capped path).
+        # FastAPI turns an exception from its body read into a response of its
+        # own, so the breach is handled on the way out as well as by `except`.
+        started = False
+
         async def send_413_if_capped(message):
-            if capped and message["type"] == "http.response.start":
-                # Overwrite the inner app's outgoing status.
-                message = {
-                    "type": "http.response.start",
-                    "status": 413,
-                    "headers": [
-                        (b"content-type", b"application/json"),
-                    ],
-                }
+            nonlocal started
+            if not capped:
+                if message["type"] == "http.response.start":
+                    started = True
                 await send(message)
                 return
-            if capped and message["type"] == "http.response.body":
-                await send(
-                    {
-                        "type": "http.response.body",
-                        "body": _too_large_body(path),
-                        "more_body": False,
-                    }
-                )
-                return
-            await send(message)
+            if not started:
+                started = True
+                await self._reject(send, path, limit)
 
-        await self.app(scope, capped_receive, send_413_if_capped)
+        try:
+            await self.app(scope, capped_receive, send_413_if_capped)
+        except Exception:
+            if not capped:
+                raise
+            if not started:
+                await self._reject(send, path, limit)
 
     @staticmethod
-    async def _reject(send, path: str):
+    async def _reject(send, path: str, limit: int):
         await send(
             {
                 "type": "http.response.start",
@@ -449,7 +449,7 @@ class MaxBodySizeASGIMiddleware:
         await send(
             {
                 "type": "http.response.body",
-                "body": _too_large_body(path),
+                "body": _too_large_body(path, limit),
                 "more_body": False,
             }
         )
