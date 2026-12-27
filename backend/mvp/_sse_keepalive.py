@@ -11,6 +11,9 @@ keepalive frame whenever it has had nothing else to write for a while.
 API Gateway also ends any response at 15 minutes, keepalives or not, and that
 limit cannot be raised. Where it applies, `STREAM_MAX_SECONDS` makes the gateway
 end the stream first, with an error frame the client can read.
+
+No stream is unlimited: the credit hold behind it is reclaimed at its TTL, so the
+gateway ends a stream before then whatever `STREAM_MAX_SECONDS` says.
 """
 from __future__ import annotations
 
@@ -23,6 +26,8 @@ from dataclasses import dataclass
 from typing import AsyncGenerator, Optional
 
 from core.logging import get_logger
+
+from ._pipeline import _HOLD_TTL_SECONDS
 
 logger = get_logger(__name__)
 
@@ -43,13 +48,23 @@ def _seconds_env(name: str, default: float) -> float:
 PING_INTERVAL_SECONDS = _seconds_env(
     "STREAM_PING_INTERVAL_SECONDS", DEFAULT_PING_INTERVAL_SECONDS
 )
-MAX_STREAM_SECONDS = _seconds_env("STREAM_MAX_SECONDS", 0.0)
+# Room to settle between the end of a stream and the expiry of its hold.
+_HOLD_SETTLE_MARGIN_SECONDS = 300.0
+
+
+def _effective_limit(configured: float) -> float:
+    """The configured limit (`0`: none), never past what the credit hold allows."""
+    ceiling = _HOLD_TTL_SECONDS - _HOLD_SETTLE_MARGIN_SECONDS
+    return min(configured, ceiling) if configured else ceiling
+
+
+MAX_STREAM_SECONDS = _effective_limit(_seconds_env("STREAM_MAX_SECONDS", 0.0))
 
 
 def _limit_message(seconds: float) -> str:
     return (
         f"the gateway ended this stream at its {seconds:g} second limit "
-        f"(STREAM_MAX_SECONDS); the response is incomplete"
+        f"(STREAM_MAX_SECONDS, or the credit hold's lifetime); the response is incomplete"
     )
 
 
@@ -108,6 +123,10 @@ OPENAI_RESPONSES = _OpenAIResponsesWire(
 )
 
 
+def _is_mid_response(pull: asyncio.Task, wire: Wire) -> bool:
+    return pull.exception() is None and not wire.terminal.search(pull.result())
+
+
 async def keep_alive(
     frames: AsyncGenerator[bytes, None],
     wire: Wire,
@@ -143,7 +162,10 @@ async def keep_alive(
                     remaining = max(deadline - loop.time(), 0.0)
                     timeout = remaining if timeout is None else min(timeout, remaining)
             done, _ = await asyncio.wait({pull}, timeout=timeout)
-            if not ending and deadline is not None and loop.time() >= deadline and not done:
+            expired = not ending and deadline is not None and loop.time() >= deadline
+            # A source whose next frame is always ready never leaves `done`
+            # empty, so a completed pull is cut too unless it ends the response.
+            if expired and (not done or _is_mid_response(pull, wire)):
                 logger.warning("stream_max_seconds_reached", limit_seconds=limit)
                 # Stop the source before the caller hears of the limit.
                 pull.cancel()

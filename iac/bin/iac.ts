@@ -885,8 +885,8 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     GATEWAY_UVICORN_KEEPALIVE_TIMEOUT_SECONDS: String(backendUvicornKeepaliveTimeoutSeconds),
 
     // #415: SSE keepalive interval (backend default 15 s) and the longest a
-    // stream may run before the gateway ends it with an error frame (0 = no
-    // limit). The limit defaults on only behind API Gateway, which cuts every
+    // stream may run before the gateway ends it with an error frame (0 = only the
+    // credit hold's own bound). A shorter limit defaults on only behind API Gateway, which cuts every
     // response at 15 minutes.
     ...(process.env.STREAM_PING_INTERVAL_SECONDS
       ? { STREAM_PING_INTERVAL_SECONDS: process.env.STREAM_PING_INTERVAL_SECONDS }

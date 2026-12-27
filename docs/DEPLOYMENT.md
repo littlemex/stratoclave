@@ -137,7 +137,7 @@ Every hop closes a connection that goes quiet, and a model that is still working
 
 A stream ended at this limit is settled like one the client abandoned: what Bedrock had reported is charged, and with no usage report yet the reservation is treated as unobserved (usage records call it `client_disconnect`).
 
-Outside the `apigw` topology `STREAM_MAX_SECONDS` defaults to `0` (no limit). A response that legitimately needs more than 15 minutes behind API Gateway has to be split by the client, for example with a smaller `max_tokens`.
+Outside the `apigw` topology `STREAM_MAX_SECONDS` defaults to `0`, which leaves only the credit hold's own bound: a stream is ended 300 s before the hold would be reclaimed (3300 s with the default `STRATOCLAVE_POOL_HOLD_TTL_SECONDS`). A response that legitimately needs more than 15 minutes behind API Gateway has to be split by the client, for example with a smaller `max_tokens`.
 
 ### Request body limit
 

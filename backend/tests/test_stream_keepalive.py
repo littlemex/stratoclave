@@ -178,3 +178,34 @@ def test_responses_terminal_frames_without_an_event_line(frame):
 def test_generated_text_does_not_read_as_a_terminal_frame():
     frame = b'data: {"type":"response.output_text.delta","delta":"{\\"type\\":\\"error\\"}"}\n\n'
     assert not ka.OPENAI_RESPONSES.terminal.search(frame)
+
+
+@pytest.mark.parametrize("configured", [0.0, 100_000.0])
+def test_no_stream_may_outlive_the_credit_hold(configured):
+    """The reaper reclaims a hold at its TTL, charged or not, so a stream has to
+    end before that however `STREAM_MAX_SECONDS` is set."""
+    from mvp import _pipeline
+
+    limit = ka._effective_limit(configured)
+    assert 0 < limit <= _pipeline._HOLD_TTL_SECONDS - 300
+
+
+def test_a_shorter_configured_limit_is_kept():
+    assert ka._effective_limit(870.0) == 870.0
+
+
+def test_time_limit_applies_to_a_source_whose_frames_are_always_ready():
+    async def flood():
+        for _ in range(2_000_000):
+            yield DELTA
+
+    async def scenario():
+        count = 0
+        async for frame in ka.keep_alive(flood(), ka.ANTHROPIC, ping_interval=10, max_seconds=0.05):
+            count += 1
+            last = frame
+        return count, last
+
+    count, last = asyncio.run(scenario())
+    assert last.startswith(b"event: error\n")
+    assert count < 2_000_000
