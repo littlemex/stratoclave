@@ -54,7 +54,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   keepalive during upstream silence (`STREAM_PING_INTERVAL_SECONDS`, default 15), the ALB
   drains a replaced or scaled-in task for 900 s instead of 30 s, and behind API Gateway,
   which cuts every response at 15 minutes, the stream ends first with an `error` event
-  (`STREAM_MAX_SECONDS`). See "Long streamed responses" in `DEPLOYMENT.md`. The CDK
+  (`STREAM_MAX_SECONDS`). A `/v1/messages` stream may now be quiet for 300 s, not 120 s,
+  once it has started: the Bedrock read timeout applied between stream events too. See "Long streamed responses" in `DEPLOYMENT.md`. The CDK
   changes need a deploy.
 
 ### Added
