@@ -942,7 +942,7 @@ def _content_text_chars(content: Any) -> int:
                     if isinstance(item.get(key), str):
                         total += len(item[key])
             elif kind not in ("image", "redacted_thinking"):
-                total += len(json.dumps(item, ensure_ascii=False, default=str))
+                total += len(json.dumps(item, default=str))  # as sent
     return total
 
 

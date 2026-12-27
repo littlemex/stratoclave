@@ -134,3 +134,11 @@ def test_context_window_refusal_reads_as_prompt_too_long():
 def test_reservation_counts_everything_sent_as_text(content, system):
     body = _request(content, **({"system": system} if system else {}))
     assert _estimate_reservation_tokens(body) >= 100 + 90_000 // 3
+
+
+def test_reservation_counts_an_unlisted_block_as_it_is_sent():
+    """It is sent as `json.dumps(block)`, which escapes non-ASCII characters."""
+    block = {"type": "document", "source": {"type": "text", "data": "あ" * 30_000}}
+    body = _request([block])
+    sent = _build_bedrock_kwargs(body, model_id="m")["messages"][0]["content"][0]["text"]
+    assert _estimate_reservation_tokens(body) >= 100 + len(sent) // 3
