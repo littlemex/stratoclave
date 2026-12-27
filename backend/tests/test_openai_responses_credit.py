@@ -126,41 +126,11 @@ def test_file_block_rejected_422():
         )
 
 
-def test_oversized_input_rejected():
+def test_pathological_item_count_rejected():
     with pytest.raises(ValidationError):
         OpenAIResponsesRequest(
             model="openai.gpt-5.6-sol",
-            input="x" * 200_001,
-            max_output_tokens=8,
-        )
-
-
-def test_per_element_input_text_cap_rejected():
-    """A single block whose text exceeds 200k chars must be rejected
-    even when the list itself is small (defends against the case where
-    a future ASGI body-cap relaxation would otherwise let it through)."""
-    with pytest.raises(ValidationError):
-        OpenAIResponsesRequest(
-            model="openai.gpt-5.6-sol",
-            input=[
-                {
-                    "role": "user",
-                    "content": [{"type": "input_text", "text": "x" * 200_001}],
-                }
-            ],
-            max_output_tokens=8,
-        )
-
-
-def test_aggregate_input_text_cap_rejected():
-    """Many small blocks that exceed the aggregate cap must be rejected."""
-    blocks = [
-        {"type": "input_text", "text": "x" * 100_000} for _ in range(3)
-    ]
-    with pytest.raises(ValidationError):
-        OpenAIResponsesRequest(
-            model="openai.gpt-5.6-sol",
-            input=[{"role": "user", "content": blocks}],
+            input=[{"role": "user", "content": "x"}] * 100_001,
             max_output_tokens=8,
         )
 

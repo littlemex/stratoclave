@@ -108,6 +108,11 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   (`STREAM_MAX_SECONDS`). A Bedrock Converse stream may now be quiet for 300 s, not 120 s,
   once it has started: the Bedrock read timeout applied between stream events too. See "Long streamed responses" in `DEPLOYMENT.md`. The CDK
   changes need a deploy.
+- **The OpenAI-shaped routes no longer refuse long agent sessions.** The 200,000-character
+  caps on `/v1/chat/completions` and `/openai/v1/responses` are removed and their 500
+  message/item limits are now 100,000. The Responses reservation now counts tool-call
+  arguments, tool outputs, replayed assistant text and `instructions`, and an upstream
+  400, 413 or 422 on the Responses route is no longer reported as a 502.
 
 ### Added
 

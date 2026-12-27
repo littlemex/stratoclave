@@ -146,8 +146,9 @@ class StreamOptions(BaseModel):
     include_usage: Optional[bool] = None
 
 
-_MAX_CHAT_MESSAGES = 500
-_MAX_CHAT_CONTENT_CHARS = 200_000
+# #416/#417: no character cap (the body cap in `main.py` bounds memory, the
+# model's context window bounds input), and a count guard no real session reaches.
+_MAX_CHAT_MESSAGES = 100_000
 _MAX_STOP = 64
 _MAX_TOOLS = 10_000
 # One source for the output cap default: the request-model field default, the
@@ -697,8 +698,6 @@ def chat_completions(
                 char_count += len(args) if isinstance(args, str) else 0
     if body.tools:
         char_count += sum(len(json.dumps(t)) for t in body.tools)
-    if char_count > _MAX_CHAT_CONTENT_CHARS:
-        raise HTTPException(status_code=400, detail={"error": {"message": f"content exceeds {_MAX_CHAT_CONTENT_CHARS} char cap", "type": "invalid_request_error", "code": "content_too_large"}})
     input_est = max(char_count // 3, 0)
     # `max_tokens` defaults to 4096, so it is ALWAYS set; a caller using the modern
     # OpenAI spelling sends `max_completion_tokens`, which arrives as an extra
