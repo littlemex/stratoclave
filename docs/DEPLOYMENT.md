@@ -131,7 +131,7 @@ An ASGI-layer middleware (`MaxBodySizeASGIMiddleware` in `backend/main.py`) reje
 | `/v1/messages`, `/v1/chat/completions`, `/openai/v1/responses` | 10 MiB | `REQUEST_MAX_INFERENCE_BODY_BYTES` |
 | everything else | 2 MiB | `REQUEST_MAX_BODY_BYTES` |
 
-A request with no `Authorization` or `x-api-key` header gets the 2 MiB cap on every route. The body is parsed before the credential is checked, and JSON can occupy some thirty times its size in memory (measured: about 300 MB for an adversarial 10 MiB body), so size the task's memory with the cap in mind before raising it.
+A request with no `Authorization` or `x-api-key` header gets the 2 MiB cap on every route. When a larger body passes 2 MiB the backend looks up its credential, then reads on. The reason: JSON can occupy some thirty times its size in memory (measured: about 300 MB for an adversarial 10 MiB body), so size the task's memory with the cap in mind before raising it.
 
 A deployment that sets `REQUEST_MAX_BODY_BYTES` and not `REQUEST_MAX_INFERENCE_BODY_BYTES` keeps the one value for every route. On the inference routes the `413` is a `request_too_large` error that names the limit.
 

@@ -45,6 +45,9 @@ def client(monkeypatch):
     user_dep = next(d for d in route.dependant.dependencies if d.name == "user")
     app.dependency_overrides[user_dep.call] = lambda: _USER
     app.dependency_overrides[get_current_user] = lambda: _USER
+    import mvp.deps
+
+    monkeypatch.setattr(mvp.deps, "_resolve_current_user", lambda *_: _USER)
     try:
         yield TestClient(app)
     finally:
@@ -175,3 +178,29 @@ def test_many_invalid_messages_report_one_error(client):
     r = _post(client, [{}] * 100_000)
     assert r.status_code == 400
     assert "messages.1." not in r.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_a_bad_credential_cannot_use_the_large_cap(client, monkeypatch, chunked):
+    import mvp.anthropic
+    import mvp.deps
+    from fastapi import HTTPException
+
+    def _reject(*_):
+        raise HTTPException(status_code=401, detail="invalid api key")
+
+    reached = []
+    monkeypatch.setattr(mvp.deps, "_resolve_current_user", _reject)
+    monkeypatch.setattr(
+        mvp.anthropic, "resolve_bedrock_model", lambda name: reached.append(name)
+    )
+    body = (
+        b'{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"'
+        + b"x" * (3 * 1024 * 1024)
+        + b'"}]}'
+    )
+    content = iter([body[:1024], body[1024:]]) if chunked else body
+    r = client.post("/v1/messages", content=content, headers=_KEY)
+    assert r.status_code == 401
+    assert r.json()["error"]["type"] == "authentication_error"
+    assert reached == []

@@ -8,6 +8,7 @@ The complex legacy ACP / Session / STS auth stack is disabled for MVP;
 only the minimal configuration under backend/mvp/ is started.
 Existing routers will be re-enabled incrementally as Phase 2+ features are added.
 """
+import asyncio
 import json
 import os
 
@@ -26,7 +27,7 @@ setup_logging(environment=environment)
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -346,8 +347,29 @@ def _too_large_body(path: str, limit: int) -> bytes:
     ).encode()
 
 
-class _BodyTooLarge(Exception):
-    """Raised into the app's body read, so that a truncated body is never parsed."""
+class _BodyRefused(Exception):
+    """Raised into the app's body read, so that a partial body is never parsed."""
+
+
+async def _credential_refusal(headers: dict) -> tuple[int, bytes] | None:
+    """`(status, body)` when the request's credential is not accepted, else None.
+
+    The route's own dependency authenticates only after FastAPI has read and
+    parsed the whole body, so a made-up key would get the large cap and the
+    memory that goes with it. This runs once a body outgrows the small cap.
+    """
+    from mvp import deps
+
+    try:
+        await asyncio.to_thread(
+            deps._resolve_current_user,
+            headers.get("authorization"),
+            headers.get("x-api-key"),
+        )
+    except HTTPException as exc:
+        error = {"type": "authentication_error", "message": str(exc.detail)}
+        return exc.status_code, json.dumps({"type": "error", "error": error}).encode()
+    return None
 
 
 class MaxBodySizeASGIMiddleware:
@@ -398,58 +420,70 @@ class MaxBodySizeASGIMiddleware:
         # app sees real messages, and we fail closed the first time
         # the running total would exceed the cap.
         received_total = 0
-        capped = False
+        refusal: tuple[int, bytes] | None = None
+        verified = False
 
         async def capped_receive():
-            nonlocal received_total, capped
+            nonlocal received_total, refusal, verified
             message = await receive()
             if message["type"] == "http.request":
                 body = message.get("body", b"") or b""
                 received_total += len(body)
                 if received_total > limit:
-                    capped = True
                     # Never hand over an end-of-body here: what arrived so far
                     # may parse, and the handler would run (and bill) a request
                     # the caller is told was refused.
-                    raise _BodyTooLarge()
+                    refusal = (413, _too_large_body(path, limit))
+                    raise _BodyRefused()
+                if large and not verified and received_total > MAX_BODY_BYTES:
+                    refusal = await _credential_refusal(headers)
+                    if refusal is not None:
+                        raise _BodyRefused()
+                    verified = True
             return message
 
         # FastAPI turns an exception from its body read into a response of its
         # own, so the breach is handled on the way out as well as by `except`.
         started = False
 
-        async def send_413_if_capped(message):
+        async def send_unless_refused(message):
             nonlocal started
-            if not capped:
+            if refusal is None:
                 if message["type"] == "http.response.start":
                     started = True
                 await send(message)
                 return
             if not started:
                 started = True
-                await self._reject(send, path, limit)
+                await self._respond(send, *refusal)
 
         try:
-            await self.app(scope, capped_receive, send_413_if_capped)
+            await self.app(scope, capped_receive, send_unless_refused)
         except Exception:
-            if not capped:
+            if refusal is None:
                 raise
             if not started:
-                await self._reject(send, path, limit)
+                await self._respond(send, *refusal)
 
     @staticmethod
     async def _reject(send, path: str, limit: int):
+        await MaxBodySizeASGIMiddleware._respond(
+            send, 413, _too_large_body(path, limit)
+        )
+
+    @staticmethod
+    async def _respond(send, status: int, body: bytes):
         await send(
             {
                 "type": "http.response.start",
-                "status": 413,
+                "status": status,
                 "headers": [(b"content-type", b"application/json")],
             }
         )
         await send(
             {
                 "type": "http.response.body",
-                "body": _too_large_body(path, limit),
+                "body": body,
                 "more_body": False,
             }
         )
