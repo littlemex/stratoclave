@@ -8,6 +8,8 @@ import {
   GATEWAY_FIRST_EVENT_BUDGET_SECONDS,
   ORIGIN_READ_TIMEOUT_SECONDS,
   ALB_IDLE_TIMEOUT_SECONDS,
+  API_GATEWAY_MAX_STREAM_SECONDS,
+  BACKEND_DEREGISTRATION_DELAY_SECONDS,
 } from '../lib/_common';
 
 /**
@@ -231,6 +233,36 @@ describe('STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw — synthesized templates', () => 
     // someone editing `_common.ts` without re-deriving the relationship),
     // then asserts the actual CloudFormation properties this synth produced
     // still carry it.
+    describe('long streams are not cut by the infrastructure (#415)', () => {
+      test('a task being replaced or scaled in drains for as long as a stream may run', () => {
+        expect(BACKEND_DEREGISTRATION_DELAY_SECONDS).toBeGreaterThanOrEqual(
+          API_GATEWAY_MAX_STREAM_SECONDS,
+        );
+        templateFor(outDir, 'alb').hasResourceProperties(
+          'AWS::ElasticLoadBalancingV2::TargetGroup',
+          {
+            TargetGroupAttributes: Match.arrayWith([
+              {
+                Key: 'deregistration_delay.timeout_seconds',
+                Value: String(BACKEND_DEREGISTRATION_DELAY_SECONDS),
+              },
+            ]),
+          },
+        );
+      });
+
+      test('the backend ends a stream before API Gateway cuts it, and gets 120 s to stop', () => {
+        templateFor(outDir, 'ecs').hasResourceProperties('AWS::ECS::TaskDefinition', {
+          ContainerDefinitions: Match.arrayWith([
+            Match.objectLike({
+              StopTimeout: 120,
+              Environment: Match.arrayWith([{ Name: 'STREAM_MAX_SECONDS', Value: '870' }]),
+            }),
+          ]),
+        });
+      });
+    });
+
     describe('every hop in front of the gateway stays at or above its first-event budget', () => {
       test('GATEWAY_FIRST_EVENT_BUDGET_SECONDS is still 120 -- the literal itself, not just a relationship', () => {
         // The OTHER three tests in this block only check ORIGIN_READ_TIMEOUT_SECONDS /

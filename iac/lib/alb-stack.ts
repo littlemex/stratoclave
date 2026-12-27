@@ -8,6 +8,7 @@ import {
   applyCommonTags,
   putStringParameter,
   ALB_IDLE_TIMEOUT_SECONDS,
+  BACKEND_DEREGISTRATION_DELAY_SECONDS,
 } from './_common';
 import type { CloudfrontOriginMode } from './entry-config';
 
@@ -689,7 +690,7 @@ export class AlbStack extends cdk.Stack {
         unhealthyThresholdCount: 3,
         protocol: elbv2.Protocol.HTTP,
       },
-      deregistrationDelay: cdk.Duration.seconds(30),
+      deregistrationDelay: cdk.Duration.seconds(BACKEND_DEREGISTRATION_DELAY_SECONDS),
     });
 
     // P1-2c: `open: false` prevents CDK from auto-adding a

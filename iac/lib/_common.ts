@@ -360,6 +360,29 @@ export const ORIGIN_KEEPALIVE_TIMEOUT_SECONDS = 60;
 export const ALB_IDLE_TIMEOUT_SECONDS = GATEWAY_FIRST_EVENT_BUDGET_SECONDS + 30;
 
 /**
+ * #415: how long a streamed response may run, and what that asks of the task
+ * serving it. The timeouts above are all gap-between-bytes clocks, which the
+ * backend's keepalive frames (`backend/mvp/_sse_keepalive.py`) reset. These are
+ * not.
+ *
+ * `API_GATEWAY_MAX_STREAM_SECONDS`: the REST API's integration timeout with
+ * response streaming, 15 minutes, a hard AWS limit. `APIGW_STREAM_MAX_SECONDS`
+ * is what the backend is given as `STREAM_MAX_SECONDS` behind it, 30 s
+ * earlier, so the client receives an error frame and not a dropped connection.
+ *
+ * `BACKEND_DEREGISTRATION_DELAY_SECONDS`: how long the ALB lets requests in
+ * flight finish on a task being replaced or scaled in. At 30 s every deploy and
+ * scale-in cut the long streams on that task. ECS sends SIGTERM only after
+ * this drain, and draining ends early once nothing is in flight.
+ *
+ * `BACKEND_STOP_TIMEOUT_SECONDS`: SIGTERM to SIGKILL; 120 is Fargate's maximum.
+ */
+export const API_GATEWAY_MAX_STREAM_SECONDS = 900;
+export const APIGW_STREAM_MAX_SECONDS = API_GATEWAY_MAX_STREAM_SECONDS - 30;
+export const BACKEND_DEREGISTRATION_DELAY_SECONDS = API_GATEWAY_MAX_STREAM_SECONDS;
+export const BACKEND_STOP_TIMEOUT_SECONDS = 120;
+
+/**
  * The listener port on the `STRATOCLAVE_ENTRY=both` shared internal ALB that
  * CloudFront's VPC origin always lands on. `lib/alb-stack.ts`'s internal ALB
  * build always forwards :80 on plain HTTP and never redirects it (see that
