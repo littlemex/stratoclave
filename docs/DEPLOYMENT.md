@@ -133,8 +133,7 @@ Every hop closes a connection that goes quiet, and a model that is still working
 | ALB idle | 150 s between bytes | reset by the keepalive |
 | API Gateway integration (`apigw` topology) | **15 min total, a hard AWS limit** | the backend ends the stream at `STREAM_MAX_SECONDS` (870) with an `error` event |
 | ALB deregistration on deploy or scale-in | 900 s | requests in flight finish first; ECS then allows 120 s to stop |
-| Bedrock read, `/v1/messages` | 300 s without an upstream event (a first token has 120 s) | the stream ends with an `error` event |
-| Bedrock read, `/v1/chat/completions` on Converse | 120 s without an upstream event | the stream ends with an `error` event |
+| Bedrock read, Converse streams | 300 s without an upstream event (a first token has 120 s) | the stream ends with an `error` event |
 
 A stream ended at this limit is settled like one the client abandoned: what Bedrock had reported is charged, and with no usage report yet the reservation is treated as unobserved (usage records call it `client_disconnect`).
 

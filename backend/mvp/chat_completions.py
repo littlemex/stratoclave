@@ -1833,7 +1833,7 @@ async def _stream_chat(
             target = _Target(model_id=model_id, region="self-hosted", served_by="vllm",
                               endpoint_key=entry.endpoint_key)
             return _vllm.vllm_invoke(target, marker_payload)
-        client = deployment_client()
+        client = deployment_client(stream=True)
         marker = {"requestMetadata": request_metadata} if request_metadata else {}
         return client.converse_stream(**{**kwargs, **marker, "modelId": model_id})
 

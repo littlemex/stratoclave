@@ -208,7 +208,7 @@ def reset_client_cache() -> None:
         _STREAM_CLIENTS.clear()
 
 
-def deployment_client():
+def deployment_client(*, stream: bool = False):
     """A `bedrock-runtime` client for the deployment's Converse region.
 
     This is the PRIMARY of the region policy the Converse chain is built from
@@ -221,7 +221,8 @@ def deployment_client():
     """
     from .inference_boundary import primary_region
 
-    return bedrock_runtime_client(primary_region())
+    factory = bedrock_stream_client if stream else bedrock_runtime_client
+    return factory(primary_region())
 
 
 def client_for_model(entry):

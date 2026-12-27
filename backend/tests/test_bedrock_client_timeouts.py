@@ -100,3 +100,11 @@ def test_factory_pools_per_region():
     a = bedrock_runtime_client("us-east-1")
     b = bedrock_runtime_client("us-east-1")
     assert a is b
+
+
+def test_the_deployment_stream_client_has_the_stream_read_timeout():
+    """`/v1/chat/completions` streams Converse outside the router (#415)."""
+    from mvp._bedrock_clients import deployment_client
+
+    assert deployment_client(stream=True).meta.config.read_timeout == 300
+    assert deployment_client().meta.config.read_timeout == 120
