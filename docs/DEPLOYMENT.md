@@ -124,7 +124,18 @@ The ECS task security group (`iac/lib/network-stack.ts`) allows outbound traffic
 
 ### Request body limit
 
-The backend enforces a hard cap of **2 MB** (`REQUEST_MAX_BODY_BYTES`, default `2 * 1024 * 1024`) via an ASGI-layer middleware (`MaxBodySizeASGIMiddleware` in `backend/main.py`). Requests exceeding the cap are rejected with HTTP `413` before the body is buffered. The cap applies to `POST`, `PUT`, and `PATCH` requests and works correctly for both `Content-Length` and chunked transfers.
+An ASGI-layer middleware (`MaxBodySizeASGIMiddleware` in `backend/main.py`) rejects an oversized `POST`, `PUT` or `PATCH` body with HTTP `413` before it is buffered, for both `Content-Length` and chunked transfers.
+
+| Routes | Default | Variable |
+|---|---|---|
+| `/v1/messages`, `/v1/chat/completions`, `/openai/v1/responses` | 10 MiB | `REQUEST_MAX_INFERENCE_BODY_BYTES` |
+| everything else | 2 MiB | `REQUEST_MAX_BODY_BYTES` |
+
+A deployment that sets `REQUEST_MAX_BODY_BYTES` and not `REQUEST_MAX_INFERENCE_BODY_BYTES` keeps the one value for every route. On the inference routes the `413` is a `request_too_large` error that names the limit.
+
+The API Gateway REST API in the `apigw` topology has its own 10 MB request payload limit, which AWS does not let you raise, so a larger value only helps deployments that do not put API Gateway in the path.
+
+`/v1/messages` accepts up to 100,000 messages, the Anthropic Messages API's own limit. A request that fails validation there is answered with `400 invalid_request_error`.
 
 ---
 

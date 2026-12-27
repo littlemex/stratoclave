@@ -8,6 +8,7 @@ The complex legacy ACP / Session / STS auth stack is disabled for MVP;
 only the minimal configuration under backend/mvp/ is started.
 Existing routers will be re-enabled incrementally as Phase 2+ features are added.
 """
+import json
 import os
 
 # Load .env for local development (production uses environment variables directly).
@@ -26,10 +27,12 @@ setup_logging(environment=environment)
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 
 from core.logging import get_logger
 from middleware.correlation import CorrelationIDMiddleware
+from mvp.request_errors import validation_error_handler
 
 # MVP / Phase 2 routers
 from mvp.anthropic import router as mvp_anthropic_router
@@ -314,6 +317,34 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 # is allocated for bytes past the limit.
 MAX_BODY_BYTES = int(os.getenv("REQUEST_MAX_BODY_BYTES", 2 * 1024 * 1024))
 
+# The inference routes carry a whole conversation on every turn, so a long agent
+# session outgrows the 2 MiB that is generous for the admin API (#416). 10 MiB is
+# the request-payload limit of the API Gateway REST API in front of the default
+# production topology, which cannot be raised. Deployments that already set
+# REQUEST_MAX_BODY_BYTES keep it as the one cap unless they set this too.
+MAX_INFERENCE_BODY_BYTES = int(
+    os.getenv("REQUEST_MAX_INFERENCE_BODY_BYTES")
+    or os.getenv("REQUEST_MAX_BODY_BYTES")
+    or 10 * 1024 * 1024
+)
+_INFERENCE_PATHS = frozenset(
+    {"/v1/messages", "/v1/chat/completions", "/openai/v1/responses"}
+)
+
+
+def _too_large_body(path: str) -> bytes:
+    """The 413 body. On inference routes it is the Anthropic / OpenAI `error`
+    envelope and names the limit and the variable that sets it."""
+    if path not in _INFERENCE_PATHS:
+        return b'{"detail":"request body too large"}'
+    message = (
+        f"request body too large: the limit for this endpoint is "
+        f"{MAX_INFERENCE_BODY_BYTES} bytes (REQUEST_MAX_INFERENCE_BODY_BYTES)"
+    )
+    return json.dumps(
+        {"type": "error", "error": {"type": "request_too_large", "message": message}}
+    ).encode()
+
 
 class MaxBodySizeASGIMiddleware:
     """ASGI-layer body-size guard.
@@ -337,6 +368,9 @@ class MaxBodySizeASGIMiddleware:
             await self.app(scope, receive, send)
             return
 
+        path = scope.get("path", "").rstrip("/")
+        limit = MAX_INFERENCE_BODY_BYTES if path in _INFERENCE_PATHS else MAX_BODY_BYTES
+
         # Fast-path: reject an oversized Content-Length before we even
         # start reading the body.
         headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
@@ -346,8 +380,8 @@ class MaxBodySizeASGIMiddleware:
                 declared_int = int(declared)
             except ValueError:
                 declared_int = -1
-            if declared_int > MAX_BODY_BYTES:
-                await self._reject(send)
+            if declared_int > limit:
+                await self._reject(send, path)
                 return
 
         # Slow-path: streaming tally. We wrap ``receive`` so the inner
@@ -362,7 +396,7 @@ class MaxBodySizeASGIMiddleware:
             if message["type"] == "http.request":
                 body = message.get("body", b"") or b""
                 received_total += len(body)
-                if received_total > MAX_BODY_BYTES:
+                if received_total > limit:
                     capped = True
                     # Stop delivering body chunks; the app will see
                     # end-of-body and we short-circuit with 413.
@@ -394,7 +428,7 @@ class MaxBodySizeASGIMiddleware:
                 await send(
                     {
                         "type": "http.response.body",
-                        "body": b'{"detail":"request body too large"}',
+                        "body": _too_large_body(path),
                         "more_body": False,
                     }
                 )
@@ -404,7 +438,7 @@ class MaxBodySizeASGIMiddleware:
         await self.app(scope, capped_receive, send_413_if_capped)
 
     @staticmethod
-    async def _reject(send):
+    async def _reject(send, path: str):
         await send(
             {
                 "type": "http.response.start",
@@ -415,11 +449,13 @@ class MaxBodySizeASGIMiddleware:
         await send(
             {
                 "type": "http.response.body",
-                "body": b'{"detail":"request body too large"}',
+                "body": _too_large_body(path),
                 "more_body": False,
             }
         )
 
+
+app.add_exception_handler(RequestValidationError, validation_error_handler)
 
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(MaxBodySizeASGIMiddleware)

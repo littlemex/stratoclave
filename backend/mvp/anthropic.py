@@ -296,12 +296,16 @@ def list_models(
 
 
 # C-H (2026-04 critical sweep): Pydantic hard caps. The body-size
-# middleware (``main.MaxBodySizeMiddleware``) rejects 2 MiB+ requests
+# middleware (``main.MaxBodySizeASGIMiddleware``) rejects oversized requests
 # outright; the caps below add a second layer that refuses malformed
 # inputs that fit within the byte budget but still stress the
 # credit-reservation math or copy-on-parse memory usage.
 _MAX_CONTENT_CHARS = 200_000          # Claude 200K context (≈ chars)
-_MAX_MESSAGES = 500                   # absurd-upper-bound guard
+# #416: the Anthropic Messages API's own documented limit. A long agent session
+# passes 500 messages within hours, and once it does even the compaction call that
+# would shorten it is refused. Memory is bounded by the request body cap in
+# `main.py`, not by this count.
+_MAX_MESSAGES = 100_000
 _MAX_STOP_SEQUENCES = 4               # Bedrock Converse limit
 _MAX_STOP_SEQUENCE_CHARS = 64
 
