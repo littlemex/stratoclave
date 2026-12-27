@@ -42,6 +42,8 @@ import boto3  # noqa: E402
 from botocore.exceptions import ClientError  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
 
+from tests.no_real_aws import allow_live  # noqa: E402
+
 # conftest.py forces DUMMY creds (AWS_ACCESS_KEY_ID=testing) + deletes
 # AWS_PROFILE at import so the rest of the suite can never touch real AWS. This
 # LIVE test must undo that: hydrate real credentials from the requested profile
@@ -56,6 +58,7 @@ def _hydrate_real_credentials():
     if creds is None:
         import pytest as _pt
         _pt.skip(f"no AWS credentials for profile {profile!r}", allow_module_level=True)
+    allow_live()
     frozen = creds.get_frozen_credentials()
     os.environ["AWS_ACCESS_KEY_ID"] = frozen.access_key
     os.environ["AWS_SECRET_ACCESS_KEY"] = frozen.secret_key
