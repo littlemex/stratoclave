@@ -70,8 +70,13 @@ info "Forcing a new ECS deployment to pick up the image…"
 aws ecs update-service --force-new-deployment \
   --cluster "${STRATOCLAVE_PREFIX}-cluster" --service "${STRATOCLAVE_PREFIX}-backend" \
   --region "$AWS_REGION" >/dev/null 2>&1 || warn "ecs update-service skipped (adjust names if customized)."
-aws ecs wait services-stable --cluster "${STRATOCLAVE_PREFIX}-cluster" \
-  --services "${STRATOCLAVE_PREFIX}-backend" --region "$AWS_REGION" 2>/dev/null || true
+# Old tasks drain for up to 900 s while long responses finish, longer than one
+# `services-stable` waiter (about 10 minutes), so wait twice.
+wait_stable() {
+  aws ecs wait services-stable --cluster "${STRATOCLAVE_PREFIX}-cluster" \
+    --services "${STRATOCLAVE_PREFIX}-backend" --region "$AWS_REGION" 2>/dev/null
+}
+wait_stable || wait_stable || warn "the ECS service did not report stable; check it before relying on the new tasks."
 
 info "Bootstrapping the first admin ($ADMIN_EMAIL)…"
 ./scripts/bootstrap-admin.sh --email "$ADMIN_EMAIL"
