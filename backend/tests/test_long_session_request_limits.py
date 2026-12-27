@@ -204,3 +204,17 @@ def test_a_bad_credential_cannot_use_the_large_cap(client, monkeypatch, chunked)
     assert r.status_code == 401
     assert r.json()["error"]["type"] == "authentication_error"
     assert reached == []
+
+
+def test_a_failed_credential_lookup_is_retryable_not_a_bad_request(client, monkeypatch):
+    """An outage during the lookup must not read as a malformed body (400)."""
+    import mvp.deps
+
+    def _down(*_):
+        raise RuntimeError("table unreachable")
+
+    monkeypatch.setattr(mvp.deps, "_resolve_current_user", _down)
+    r = client.post("/v1/messages", content=b"x" * (3 * 1024 * 1024), headers=_KEY)
+    assert r.status_code == 503
+    assert r.json()["error"]["type"] == "api_error"
+    assert "table unreachable" not in r.text

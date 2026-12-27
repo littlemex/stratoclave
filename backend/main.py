@@ -369,6 +369,11 @@ async def _credential_refusal(headers: dict) -> tuple[int, bytes] | None:
     except HTTPException as exc:
         error = {"type": "authentication_error", "message": str(exc.detail)}
         return exc.status_code, json.dumps({"type": "error", "error": error}).encode()
+    except Exception:
+        # Left to propagate, FastAPI would report it as an unparseable body (400).
+        get_logger(__name__).exception("large_body_credential_check_failed")
+        error = {"type": "api_error", "message": "the credential could not be checked"}
+        return 503, json.dumps({"type": "error", "error": error}).encode()
     return None
 
 
