@@ -913,36 +913,26 @@ def _build_bedrock_kwargs(
 _MIN_RESERVATION_TOKENS = 1024
 
 
-def _content_text_chars(content: Any) -> int:
-    """Characters of text the model will read in one `content` / `system` value.
+def _content_text_chars(blocks: list[dict[str, Any]]) -> int:
+    """Characters of text the model will read in converted Converse blocks.
 
-    A `tool_result` nests its text one level down and a `tool_use` carries it in
-    `input`; counting only top-level `text` blocks reserved almost nothing for an
-    agent turn made of tool traffic. A block of a kind not listed here is sent to
-    the model as its JSON (`_convert_content_blocks`), so that is what counts.
-    Image bytes and `redacted_thinking` are not text and are not counted.
+    Reads the converter's output, not the client's request, so that a block is
+    counted as it is forwarded: an unlisted one as its JSON, a dropped one not
+    at all. Image bytes and redacted reasoning are not text.
     """
     total = 0
-    # Walked with a list rather than by recursion: the nesting is the caller's.
-    pending = [content]
-    while pending:
-        item = pending.pop()
-        if isinstance(item, str):
-            total += len(item)
-        elif isinstance(item, list):
-            pending.extend(item)
-        elif isinstance(item, dict):
-            kind = item.get("type")
-            if kind == "tool_result":
-                pending.append(item.get("content"))
-            elif kind == "tool_use":
-                total += len(json.dumps(item.get("input"), ensure_ascii=False, default=str))
-            elif kind in (None, "text", "thinking"):
-                for key in ("text", "thinking"):
-                    if isinstance(item.get(key), str):
-                        total += len(item[key])
-            elif kind not in ("image", "redacted_thinking"):
-                total += len(json.dumps(item, default=str))  # as sent
+    for block in blocks:
+        text = block.get("text")
+        if isinstance(text, str):
+            total += len(text)
+        elif "toolResult" in block:
+            total += _content_text_chars(block["toolResult"]["content"])
+        elif "toolUse" in block:
+            total += len(json.dumps(block["toolUse"]["input"], ensure_ascii=False, default=str))
+        elif "reasoningContent" in block:
+            reasoning = block["reasoningContent"].get("reasoningText", {}).get("text")
+            if isinstance(reasoning, str):
+                total += len(reasoning)
     return total
 
 
@@ -956,8 +946,8 @@ def _estimate_reservation_tokens(body: AnthropicMessagesRequest) -> int:
     """
     char_count = 0
     for msg in body.messages:
-        char_count += _content_text_chars(msg.content)
-    char_count += _content_text_chars(body.system)
+        char_count += _content_text_chars(_convert_content_blocks(msg.content))
+    char_count += _content_text_chars(_convert_system(body.system) or [])
 
     # Rough heuristic: 3 chars per token (conservative for mixed JP/EN text).
     input_estimate = max(char_count // 3, 0)

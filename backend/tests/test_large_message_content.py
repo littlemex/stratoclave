@@ -101,10 +101,11 @@ def test_reservation_does_not_count_image_bytes_as_text():
 
 
 def test_deeply_nested_tool_results_do_not_overflow_the_counter():
+    """The converter forwards one level of `tool_result`; deeper ones are dropped."""
     nested: dict = {"type": "text", "text": "x" * 30_000}
     for _ in range(5_000):
         nested = {"type": "tool_result", "tool_use_id": "t", "content": [nested]}
-    assert _estimate_reservation_tokens(_request([nested])) >= 10_000
+    assert _estimate_reservation_tokens(_request([nested])) == 1024
 
 
 def test_context_window_refusal_reads_as_prompt_too_long():
@@ -142,3 +143,32 @@ def test_reservation_counts_an_unlisted_block_as_it_is_sent():
     body = _request([block])
     sent = _build_bedrock_kwargs(body, model_id="m")["messages"][0]["content"][0]["text"]
     assert _estimate_reservation_tokens(body) >= 100 + len(sent) // 3
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"data": "x" * 90_000},
+        {"type": None, "data": "x" * 90_000},
+        {"text": "hi", "data": "x" * 90_000},
+    ],
+    ids=["no-type", "null-type", "no-type-with-text"],
+)
+def test_reservation_counts_a_block_without_a_type_as_it_is_sent(block):
+    assert _estimate_reservation_tokens(_request([block])) >= 100 + 90_000 // 3
+
+
+@pytest.mark.parametrize(
+    "content, extra",
+    [
+        ("hi", {"system": [{"type": "document", "data": "d" * 90_000}]}),
+        (
+            [{"type": "tool_result", "tool_use_id": "t",
+              "content": [{"type": "document", "data": "d" * 90_000}]}],
+            {},
+        ),
+    ],
+    ids=["system", "tool_result"],
+)
+def test_reservation_ignores_blocks_that_are_not_forwarded(content, extra):
+    assert _estimate_reservation_tokens(_request(content, **extra)) == 1024
