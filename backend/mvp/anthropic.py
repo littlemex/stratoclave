@@ -300,7 +300,11 @@ def list_models(
 # outright; the caps below add a second layer that refuses malformed
 # inputs that fit within the byte budget but still stress the
 # credit-reservation math or copy-on-parse memory usage.
-_MAX_CONTENT_CHARS = 200_000          # Claude 200K context (≈ chars)
+# #417: there is deliberately no per-message or `system` character cap. The
+# Messages API has none, and one turn carrying several large tool results passes
+# 200,000 characters routinely. Memory is bounded by the request body cap in
+# `main.py`, input size by the model's context window, and cost by the credit
+# reservation below.
 # #416: the Anthropic Messages API's own documented limit. A long agent session
 # passes 500 messages within hours, and once it does even the compaction call that
 # would shorten it is refused. Memory is bounded by the request body cap in
@@ -308,31 +312,6 @@ _MAX_CONTENT_CHARS = 200_000          # Claude 200K context (≈ chars)
 _MAX_MESSAGES = 100_000
 _MAX_STOP_SEQUENCES = 4               # Bedrock Converse limit
 _MAX_STOP_SEQUENCE_CHARS = 64
-
-
-def _enforce_content_size(value: Any) -> Any:
-    """Validator: cap the serialized size of an Anthropic content block.
-
-    ``content`` and ``system`` accept either a plain string or an
-    Anthropic content-block list, so the simplest universal guard is
-    to JSON-serialize the value and limit the resulting length. That
-    also prevents an attacker from burying 500 MB of text inside a
-    single deeply-nested content block.
-    """
-    if value is None:
-        return value
-    import json as _json
-
-    try:
-        serialized = _json.dumps(value, ensure_ascii=False)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("content is not JSON-serializable") from exc
-    if len(serialized) > _MAX_CONTENT_CHARS:
-        raise ValueError(
-            f"content exceeds {_MAX_CONTENT_CHARS} char cap "
-            f"(got {len(serialized)} chars)"
-        )
-    return value
 
 
 class AnthropicMessage(BaseModel):
@@ -345,15 +324,7 @@ class AnthropicMessage(BaseModel):
 
     role: str = Field(min_length=1, max_length=16)
     # content may be a plain string or an Anthropic content-block list.
-    # The length cap below catches the trivial DoS vector of attaching
-    # a single-message body stuffed with hundreds of MB of text that
-    # passes the outer middleware because it was chunked.
     content: Any
-
-    @field_validator("content")
-    @classmethod
-    def _content_size(cls, v: Any) -> Any:
-        return _enforce_content_size(v)
 
 
 class AnthropicMessagesRequest(BaseModel):
@@ -437,11 +408,6 @@ class AnthropicMessagesRequest(BaseModel):
                 )
         return v
 
-    @field_validator("system")
-    @classmethod
-    def _system_size(cls, v: Any) -> Any:
-        return _enforce_content_size(v)
-
 
 def _bedrock_client():
     """Resolve the Bedrock client for the Anthropic Messages route.
@@ -472,7 +438,7 @@ def _decode_image_source(source: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"invalid base64 image data: {e}") from e
         return {"image": {"format": fmt, "source": {"bytes": raw}}}
     raise ValueError(
-        f"unsupported image source type '{src_type}'; only base64 data: URIs are accepted"
+        f"unsupported image source type '{str(src_type)[:64]}'; only base64 data: URIs are accepted"
     )
 
 
@@ -515,6 +481,17 @@ def _render_reasoning_block(legs: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _text_of(block: dict, key: str = "text") -> str:
+    """A block's text. Anything but a string is refused here: the SDK below would
+    refuse it too, quoting the value."""
+    value = block.get(key)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"a content block's `{key}` must be a string")
+    return value
+
+
 def _convert_content_blocks(content: Any) -> list[dict[str, Any]]:
     """Convert Anthropic-shaped content (str or list[dict]) into Bedrock Converse content."""
     if isinstance(content, str):
@@ -526,7 +503,7 @@ def _convert_content_blocks(content: Any) -> list[dict[str, Any]]:
                 continue
             btype = block.get("type")
             if btype == "text":
-                out.append({"text": block.get("text", "")})
+                out.append({"text": _text_of(block)})
             elif btype == "image":
                 source = block.get("source", {})
                 out.append(_decode_image_source(source))
@@ -549,7 +526,7 @@ def _convert_content_blocks(content: Any) -> list[dict[str, Any]]:
                             tr_content.append({"text": sub})
                         elif isinstance(sub, dict):
                             if sub.get("type") == "text":
-                                tr_content.append({"text": sub.get("text", "")})
+                                tr_content.append({"text": _text_of(sub)})
                             elif sub.get("type") == "image":
                                 tr_content.append(_decode_image_source(sub.get("source", {})))
                 tr_entry: dict[str, Any] = {
@@ -560,7 +537,7 @@ def _convert_content_blocks(content: Any) -> list[dict[str, Any]]:
                     tr_entry["status"] = "error"
                 out.append({"toolResult": tr_entry})
             elif btype == "thinking":
-                entry: dict[str, Any] = {"text": block.get("thinking", "")}
+                entry: dict[str, Any] = {"text": _text_of(block, "thinking")}
                 sig = block.get("signature")
                 if sig:
                     entry["signature"] = sig
@@ -621,7 +598,7 @@ def _convert_system(system: Any) -> Optional[list[dict[str, Any]]]:
         out: list[dict[str, Any]] = []
         for block in system:
             if isinstance(block, dict) and block.get("type") == "text":
-                text = block.get("text", "")
+                text = _text_of(block)
                 if text:
                     out.append({"text": text})
                     # Nested inside `if text`, not a sibling check: a
@@ -681,11 +658,11 @@ def _reject_server_side_tools(tools: Any) -> None:
         status_code=400,
         detail={
             "type": "unsupported_tool",
-            "tools": sorted(set(unsupported)),
+            "tools": [_quoted(t) for t in sorted(set(unsupported))[:_MAX_NAMED]],
             "message": (
                 "This route proxies Bedrock's Converse API, which executes only "
                 "client-side tools. Anthropic's server-side tools "
-                f"({', '.join(sorted(set(unsupported)))}) cannot run here — disable "
+                f"({', '.join([_quoted(t) for t in sorted(set(unsupported))[:_MAX_NAMED]])}) cannot run here — disable "
                 "them in your client (for Claude Code: deny the WebSearch tool) and "
                 "retry."
             ),
@@ -710,6 +687,15 @@ def _reject_server_side_tools(tools: Any) -> None:
 # actually carry.
 _BEDROCK_TOOL_NAME_MAX_LEN = 64
 _BEDROCK_TOOL_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
+# A refusal names the offending values, not all of them in full.
+_MAX_NAMED = 10
+_MAX_NAMED_CHARS = 128
+
+
+def _quoted(value: str) -> str:
+    return value if len(value) <= _MAX_NAMED_CHARS else value[:_MAX_NAMED_CHARS] + "..."
 
 
 def _tool_use_names_in_messages(messages: Any) -> list[str]:
@@ -804,12 +790,12 @@ def _reject_invalid_tool_names(tools: Any, messages: Any = None) -> None:
     if too_long:
         parts.append(
             f"over {_BEDROCK_TOOL_NAME_MAX_LEN} characters: "
-            f"{', '.join(f'{n!r} ({len(n)} chars)' for n in too_long)}"
+            f"{', '.join(f'{_quoted(n)!r} ({len(n)} chars)' for n in too_long[:_MAX_NAMED])}"
         )
     if invalid_chars:
         parts.append(
             f"containing a character outside [a-zA-Z0-9_-]: "
-            f"{', '.join(repr(n) for n in invalid_chars)}"
+            f"{', '.join(repr(_quoted(n)) for n in invalid_chars[:_MAX_NAMED])}"
         )
     flagged = too_long + invalid_chars
     history_only_flagged = [n for n in flagged if n in history_only_names]
@@ -822,14 +808,14 @@ def _reject_invalid_tool_names(tools: Any, messages: Any = None) -> None:
         parts.append(
             "found only in earlier conversation history (a prior `tool_use` "
             f"block), not in this request's current `tools` list: "
-            f"{', '.join(repr(n) for n in history_only_flagged)} — renaming the "
+            f"{', '.join(repr(_quoted(n)) for n in history_only_flagged[:_MAX_NAMED])} — renaming the "
             "tool now will not fix this; start a new session instead"
         )
     raise HTTPException(
         status_code=400,
         detail={
             "type": "tool_name_too_long" if too_long and not invalid_chars else "invalid_tool_name",
-            "tools": too_long + invalid_chars,
+            "tools": [_quoted(n) for n in (too_long + invalid_chars)[:_MAX_NAMED]],
             "max_length": _BEDROCK_TOOL_NAME_MAX_LEN,
             "message": (
                 "This route proxies Bedrock's Converse API, which refuses a "
@@ -955,6 +941,56 @@ def _build_bedrock_kwargs(
 _MIN_RESERVATION_TOKENS = 1024
 
 
+# What an image reserves, in the same unit as text: about 1,600 tokens.
+_IMAGE_BYTES = 4800
+
+
+def _utf8_len(text: str) -> int:
+    """A CJK character is about a token and three bytes, so bytes / 3 holds for
+    it as characters / 3 does not."""
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
+def _content_text_chars(blocks: list[dict[str, Any]]) -> int:
+    """UTF-8 bytes of input the model will read in converted Converse blocks.
+
+    Reads the converter's output, not the client's request, so that a block is
+    counted as it is forwarded: an unlisted one as its JSON, a dropped one not
+    at all. An image counts a fixed figure; redacted reasoning counts nothing.
+    """
+    total = 0
+    for block in blocks:
+        text = block.get("text")
+        if isinstance(text, str):
+            total += _utf8_len(text)
+        elif "image" in block:
+            total += _IMAGE_BYTES
+        elif "toolResult" in block:
+            total += _content_text_chars(block["toolResult"]["content"])
+        elif "toolUse" in block:
+            total += _utf8_len(json.dumps(block["toolUse"]["input"], ensure_ascii=False, default=str))
+        elif "reasoningContent" in block:
+            reasoning = block["reasoningContent"].get("reasoningText", {}).get("text")
+            if isinstance(reasoning, str):
+                total += _utf8_len(reasoning)
+    return total
+
+
+def _tool_definition_chars(tools: Any) -> int:
+    """Characters of the tool definitions that are forwarded as `toolConfig`:
+    name, description and input schema. Other keys on a tool are not sent."""
+    if not isinstance(tools, list):
+        return 0
+    return sum(
+        _utf8_len(json.dumps(
+            [t.get("name"), t.get("description"), t.get("input_schema")],
+            ensure_ascii=False,
+        ))
+        for t in tools
+        if isinstance(t, dict)
+    )
+
+
 def _estimate_reservation_tokens(body: AnthropicMessagesRequest) -> int:
     """Estimate how many tokens to pre-reserve before calling Bedrock.
 
@@ -965,23 +1001,11 @@ def _estimate_reservation_tokens(body: AnthropicMessagesRequest) -> int:
     """
     char_count = 0
     for msg in body.messages:
-        content = msg.content
-        if isinstance(content, str):
-            char_count += len(content)
-        elif isinstance(content, list):
-            for block in content:
-                if isinstance(block, dict):
-                    text = block.get("text", "")
-                    if isinstance(text, str):
-                        char_count += len(text)
-    if isinstance(body.system, str):
-        char_count += len(body.system)
-    elif isinstance(body.system, list):
-        for block in body.system:
-            if isinstance(block, dict):
-                text = block.get("text", "")
-                if isinstance(text, str):
-                    char_count += len(text)
+        if msg.role in ("user", "assistant"):  # others are not forwarded
+            char_count += _content_text_chars(_convert_content_blocks(msg.content))
+    char_count += _content_text_chars(_convert_system(body.system) or [])
+
+    char_count += _tool_definition_chars(getattr(body, "tools", None))
 
     # Rough heuristic: 3 chars per token (conservative for mixed JP/EN text).
     input_estimate = max(char_count // 3, 0)

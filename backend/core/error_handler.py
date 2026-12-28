@@ -14,6 +14,10 @@ from core.logging import get_logger
 logger = get_logger(__name__)
 
 
+# The patterns below backtrack; an exception can quote megabytes of the request.
+_MAX_SANITIZED_CHARS = 4000
+
+
 def sanitize_exception_message(message: str) -> str:
     """Strip sensitive information from an exception message.
 
@@ -30,6 +34,12 @@ def sanitize_exception_message(message: str) -> str:
     Returns:
         The sanitized message.
     """
+    if len(message) > _MAX_SANITIZED_CHARS:
+        head = message[:_MAX_SANITIZED_CHARS]
+        # Drop the token the cut fell in: half a secret no longer matches below.
+        head = head[: max(head.rfind(sep) for sep in " \n\t\"',") + 1]
+        message = head + " [truncated]"
+
     # Remove AWS ARNs (which contain account IDs).
     message = re.sub(r'arn:aws:[a-z0-9\-]+:[a-z0-9\-]*:\d{12}:[a-zA-Z0-9\-/_]+', '[ARN]', message)
 

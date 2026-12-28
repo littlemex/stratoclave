@@ -4,7 +4,8 @@ Before C-H a crafted ``/v1/messages`` body with no ``extra='forbid'``,
 no ``content`` length bound, unlimited ``stop_sequences`` etc. could
 push the backend into GB of RSS in Pydantic parse + credit
 reservation overflow. The checks below ensure those rails stay in
-place without standing up the full FastAPI app.
+place without standing up the full FastAPI app. The per-message character cap
+was removed in #417; the request body cap is what bounds content size.
 """
 from __future__ import annotations
 
@@ -173,32 +174,6 @@ class TestAnthropicMessagesRequestCaps:
             }
         )
 
-    def test_oversize_content_string_rejected(self):
-        from mvp.anthropic import AnthropicMessagesRequest, _MAX_CONTENT_CHARS
-        from pydantic import ValidationError
-
-        giant = "A" * (_MAX_CONTENT_CHARS + 10)
-        with pytest.raises(ValidationError):
-            AnthropicMessagesRequest.model_validate(
-                {
-                    "model": "claude",
-                    "messages": [{"role": "user", "content": giant}],
-                }
-            )
-
-    def test_oversize_content_block_list_rejected(self):
-        from mvp.anthropic import AnthropicMessagesRequest, _MAX_CONTENT_CHARS
-        from pydantic import ValidationError
-
-        big_block = {"type": "text", "text": "B" * (_MAX_CONTENT_CHARS + 10)}
-        with pytest.raises(ValidationError):
-            AnthropicMessagesRequest.model_validate(
-                {
-                    "model": "claude",
-                    "messages": [{"role": "user", "content": [big_block]}],
-                }
-            )
-
     def test_too_many_messages_rejected(self):
         from mvp.anthropic import AnthropicMessagesRequest, _MAX_MESSAGES
         from pydantic import ValidationError
@@ -240,19 +215,6 @@ class TestAnthropicMessagesRequestCaps:
                     "model": "claude",
                     "messages": [{"role": "user", "content": "x"}],
                     "stop_sequences": ["x" * (_MAX_STOP_SEQUENCE_CHARS + 1)],
-                }
-            )
-
-    def test_oversize_system_prompt_rejected(self):
-        from mvp.anthropic import AnthropicMessagesRequest, _MAX_CONTENT_CHARS
-        from pydantic import ValidationError
-
-        with pytest.raises(ValidationError):
-            AnthropicMessagesRequest.model_validate(
-                {
-                    "model": "claude",
-                    "messages": [{"role": "user", "content": "x"}],
-                    "system": "S" * (_MAX_CONTENT_CHARS + 1),
                 }
             )
 
@@ -373,35 +335,56 @@ class TestExtraAllowPassthroughSafety:
         }
 
     def test_reservation_is_invariant_under_unknown_field_bloat(self):
-        """A 190 KB ``tools`` blob must not affect the reservation —
-        that content never reaches Bedrock, so the user must not be
-        billed for it. Also guards against the inverse: an attacker
-        tries to UNDER-reserve by hiding content in ``tools``.
+        """Fields that never reach Bedrock must not affect the reservation:
+        the user must not be billed for them.
         """
         from mvp.anthropic import (
             AnthropicMessagesRequest,
             _estimate_reservation_tokens,
         )
 
+        tool = {"name": "f", "description": "d", "input_schema": {}}
         baseline = AnthropicMessagesRequest.model_validate(
             {
                 "model": "x",
                 "messages": [{"role": "user", "content": "hi"}],
-                "max_tokens": 256,
+                "max_tokens": 2048,
+                "tools": [tool],
             }
         )
         bloated = AnthropicMessagesRequest.model_validate(
             {
                 "model": "x",
                 "messages": [{"role": "user", "content": "hi"}],
-                "max_tokens": 256,
-                "tools": [{"name": "f", "description": "A" * 190_000}],
+                "max_tokens": 2048,
+                "tools": [{**tool, "unforwarded": "A" * 190_000}],
                 "metadata": {"padding": "B" * 5_000},
             }
         )
         assert _estimate_reservation_tokens(bloated) == _estimate_reservation_tokens(
             baseline
         )
+
+    @pytest.mark.parametrize("field", ["description", "input_schema"])
+    def test_reservation_counts_forwarded_tool_definitions(self, field):
+        """They are sent to Bedrock as `toolConfig` and billed as input."""
+        from mvp.anthropic import (
+            AnthropicMessagesRequest,
+            _estimate_reservation_tokens,
+        )
+
+        value = "A" * 90_000
+        tool = {"name": "f", "input_schema": {}}
+        tool[field] = value if field == "description" else {"description": value}
+        body = AnthropicMessagesRequest.model_validate(
+            {
+                "model": "x",
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 256,
+                "tools": [tool],
+            }
+        )
+        assert _estimate_reservation_tokens(body) >= 256 + 90_000 // 3
 
     def test_smuggled_system_role_is_dropped(self):
         """Even if a caller sneaks a ``system``-roled entry into the

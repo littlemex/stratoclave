@@ -471,6 +471,11 @@ def bedrock_client_error_status_and_message(
         )
     else:
         hint = ""
+    # #417: Claude Code compacts and retries on "prompt is too long", the
+    # Messages API's wording; Bedrock words the same refusal differently, and in
+    # that wording it simply ended the turn.
+    if "input is too long for requested model" in sanitized_message.lower():
+        sanitized_message = f"prompt is too long: {sanitized_message}"
     return 400, f"{sanitized_message}{hint}"
 
 
