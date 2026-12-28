@@ -1366,7 +1366,8 @@ aws pricing get-products --region us-east-1 --service-code AmazonEC2 \
 The 11 interface endpoints are the ones `lib/network-stack.ts`'s
 `interfaceServices` map builds: `bedrock-runtime`, `bedrock`, `sts`, `ecr.api`,
 `ecr.dkr`, `logs`, `ssm`, `ssmmessages`, `ec2messages`,
-`secretsmanager`, and `pricing.api`. A deployment with `maxAzs` set higher
+`secretsmanager`, and `pricing.api` (only in the regions that host it:
+`us-east-1`, `eu-central-1`, `ap-south-1`; elsewhere there are 10 endpoints). A deployment with `maxAzs` set higher
 than the default 2 pays this per extra AZ, for both rows — recompute before
 raising it on a cost-sensitive account. Data-processing charges ($0.01/GB
 through an interface endpoint tiering down to $0.004/GB past 5 PB/month;
