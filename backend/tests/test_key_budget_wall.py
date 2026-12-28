@@ -106,3 +106,27 @@ def test_concurrent_admissions_do_not_exceed_the_cap(dynamodb_mock, monkeypatch)
             lambda i: kb.settle("b1", f"r{i}", reserved=10, actual=3),
             [i for i, ok in enumerate(admitted) if ok]))
     assert _spent() == 30
+
+
+def test_a_contended_counter_is_retried_until_it_settles(dynamodb_mock, monkeypatch):
+    """Every child of a capped parent writes the parent's one item."""
+    _create(limit=100)
+    assert _reserve(50, "r1")
+    real = kb.table().update_item
+    conflicts = iter(range(8))
+
+    class _Table:
+        def update_item(self, **kwargs):
+            if next(conflicts, None) is not None:
+                raise ClientError(
+                    {"Error": {"Code": "TransactionConflictException"}}, "UpdateItem")
+            return real(**kwargs)
+
+        def get_item(self, **kwargs):
+            return real.__self__.get_item(**kwargs)
+
+    monkeypatch.setattr(kb, "table", lambda: _Table())
+    monkeypatch.setattr(kb.time, "sleep", lambda _s: None)
+    kb.settle("b1", "r1", reserved=50, actual=7)
+    monkeypatch.undo()
+    assert _spent() == 7

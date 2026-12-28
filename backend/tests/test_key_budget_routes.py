@@ -172,3 +172,42 @@ def test_a_capped_key_holds_no_management_permission(env):
     assert _key_grants(user, "messages:send")
     assert not _key_grants(user, "apikeys:create")
     assert not _key_grants(user, "users:create")
+
+
+def _counter_expiry(plain):
+    row = kb.table().get_item(Key=kb.key(_item(plain)["budget_id"]))["Item"]
+    return int(row["expires_at"])
+
+
+def test_a_replacement_keeps_the_counter_alive_as_long_as_itself(env):
+    _, root = _root_key()
+    old = _derive(env, root, budget_microusd=BIG, ephemeral=True,
+                  expires_in_minutes=5).json()
+    first = _counter_expiry(old["plaintext_key"])
+    new = _derive(env, root, ephemeral=True, replaces_key_id=old["key_id"],
+                  expires_in_minutes=60)
+    assert new.status_code == 201, new.text
+    assert _counter_expiry(new.json()["plaintext_key"]) - first >= 54 * 60
+    # A shorter replacement never pulls it back.
+    shorter = _derive(env, root, ephemeral=True, replaces_key_id=new.json()["key_id"],
+                      expires_in_minutes=5)
+    assert _counter_expiry(shorter.json()["plaintext_key"]) - first >= 54 * 60
+
+
+@pytest.mark.parametrize("fields", [
+    {"previous_response_id": "resp_x"}, {"conversation": "conv_x"},
+    {"prompt": {"id": "pmpt_x"}},
+])
+def test_a_capped_key_cannot_bill_context_the_gateway_cannot_see(env, fields):
+    _, plain = _capped_root(BIG)
+    from dynamo import ApiKeysRepository
+
+    ApiKeysRepository()._table.update_item(
+        Key={"key_hash": _item(plain)["key_hash"]},
+        UpdateExpression="SET scopes = :s",
+        ExpressionAttributeValues={":s": ["responses:send"]})
+    r = env.client.post("/openai/v1/responses", headers=_auth(plain), json={
+        "model": "widget-r", "input": "hi", **fields})
+    assert r.status_code == 400, r.text
+    assert "capped key" in r.text
+    assert env.reserved == []

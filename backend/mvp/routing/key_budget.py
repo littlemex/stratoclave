@@ -21,6 +21,7 @@ charged its actual cost exactly once:
 from __future__ import annotations
 
 import os
+import random
 import time
 from typing import Any, Optional
 
@@ -33,7 +34,9 @@ logger = get_logger(__name__)
 
 _TABLE = os.getenv("DYNAMODB_MODEL_QUOTAS_TABLE", "stratoclave-model-quotas")
 _SK = "KEYBUDGET"
-_ATTEMPTS = 5
+# Every child of a capped key writes its parent's one item, so conflicts are
+# ordinary; giving up leaves a reservation charged against a lifetime cap.
+_ATTEMPTS = 10
 #: How long the counter outlives the last moment its key could be used.
 _GRACE_SECONDS = 7 * 24 * 3600
 
@@ -60,6 +63,21 @@ def new_budget_item(
     if expires_at is not None:
         item["expires_at"] = int(expires_at) + _GRACE_SECONDS
     return item
+
+
+def keep_until(budget_id: str, expires_at: int) -> None:
+    """Keep a counter for a later key that shares it. Never shortens, and leaves
+    a counter that is kept for good as it is."""
+    try:
+        table().update_item(
+            Key=key(budget_id),
+            UpdateExpression="SET expires_at = :t",
+            ConditionExpression="expires_at < :t",
+            ExpressionAttributeValues={":t": int(expires_at) + _GRACE_SECONDS},
+        )
+    except ClientError as e:
+        if e.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+            raise
 
 
 def read_limit_microusd(budget_id: str) -> Optional[int]:
@@ -114,7 +132,7 @@ def _update(budget_id: str, expression: str, condition: str, values: dict) -> Op
             last = e
         except Exception as e:  # noqa: BLE001 — never fail a request over this.
             last = e
-        time.sleep(0.05 * (attempt + 1))
+        time.sleep(random.uniform(0.5, 1.0) * min(1.0, 0.05 * 2 ** attempt))
     logger.error("key_budget_update_failed", budget_id=budget_id, error=str(last))
     return None
 

@@ -489,13 +489,16 @@ def _put_new_key(table_name: str, item: dict[str, Any]) -> dict[str, Any]:
     }}
 
 
+def _epoch(iso: str) -> int:
+    return int(datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp())
+
+
 def _put_new_budget(budget_id: str, limit: int, last_use: Optional[str]) -> dict[str, Any]:
     """#347: a key and its counter are written in one transaction."""
     from mvp.routing import key_budget
 
     serializer = TypeSerializer()
-    expires_at = None if last_use is None else int(
-        datetime.fromisoformat(last_use.replace("Z", "+00:00")).timestamp())
+    expires_at = None if last_use is None else _epoch(last_use)
     item = key_budget.new_budget_item(budget_id, limit, expires_at=expires_at)
     return {"Put": {
         "TableName": key_budget.table().name,
@@ -1088,6 +1091,12 @@ class ApiKeysRepository:
                 }
             },
         ]
+        if budget_microusd is None and budget_id:
+            # A replacement shares the counter and may outlive the key that
+            # made it. Before the key is written: keeping it longer is harmless.
+            from mvp.routing import key_budget
+
+            key_budget.keep_until(budget_id, _epoch(expires_at))
         if budget_microusd is not None:
             transact_items.append(
                 _put_new_budget(item["budget_id"], budget_microusd, expires_at))

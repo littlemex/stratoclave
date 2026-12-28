@@ -705,6 +705,16 @@ async def create_response(
     saar_hard = None
     saar_prefer = None
     prev_response_id = _previous_response_id(body)
+    # #347: context the provider already holds is billed as input, and the
+    # gateway cannot size it, so a dollar cap could not hold against it.
+    if user.key_budget_ids and (
+        prev_response_id
+        or getattr(body, "conversation", None) is not None
+        or getattr(body, "prompt", None) is not None
+    ):
+        raise HTTPException(status_code=400, detail=(
+            "a capped key cannot use previous_response_id, conversation or "
+            "prompt; send the input in full"))
     try:
         from .routing import saar as _saar
 

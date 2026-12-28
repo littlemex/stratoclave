@@ -39,6 +39,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 - `budget_microusd` on `POST /api/mvp/me/api-keys` and `/derive`: a lifetime dollar cap on a
   key, refused with 402 `key_budget_exhausted`. Derived keys also spend their parents' caps.
   A capped key gets inference and self-service permissions only.
+  It cannot use `previous_response_id`, `conversation` or `prompt`, whose input the
+  gateway cannot size.
 
 ### Fixed
 
