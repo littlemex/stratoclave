@@ -286,10 +286,8 @@ _REASONING_MULTIPLIERS: dict[str, int] = {
 
 
 def _input_text_chars(value: Any) -> int:
-    """Characters of text in a Responses `input`, wherever an item keeps it:
-    `content` blocks of any text type, a `function_call`'s `arguments`, a custom
-    tool call's `input`, a tool call's `output`, a reasoning item's `summary`.
-    `encrypted_content` is opaque and not counted.
+    """Characters of every string in a Responses `input`: items keep text under
+    many keys, so all are counted. `encrypted_content` is opaque and is not.
 
     Walked with a list rather than by recursion: the nesting is the caller's."""
     total = 0
@@ -301,13 +299,7 @@ def _input_text_chars(value: Any) -> int:
         elif isinstance(item, list):
             pending.extend(item)
         elif isinstance(item, dict):
-            pending.extend(
-                item.get(key)
-                for key in (
-                    "content", "text", "refusal", "arguments", "input", "output",
-                    "summary",
-                )
-            )
+            pending.extend(v for k, v in item.items() if k != "encrypted_content")
     return total
 
 

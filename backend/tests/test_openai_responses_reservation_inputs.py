@@ -19,8 +19,9 @@ _BIG = "x" * 90_000
         {"input": [{"role": "assistant", "content": [{"type": "output_text", "text": _BIG}]}]},
         {"input": "hi", "instructions": _BIG},
         {"input": "hi", "tools": [{"type": "function", "name": "f", "description": _BIG}]},
+        {"input": [{"type": "computer_call", "call_id": "c", "action": {"text_to_type": _BIG}}]},
     ],
-    ids=["tool-output", "tool-arguments", "output_text", "instructions", "tools"],
+    ids=["tool-output", "tool-arguments", "output_text", "instructions", "tools", "other-keys"],
 )
 def test_reservation_counts_forwarded_text(fields):
     body = OpenAIResponsesRequest.model_validate(
