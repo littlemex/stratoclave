@@ -1,6 +1,9 @@
 {
  "_": "Standing set ratchet over claim identities (CONTRACT-claim-coverage, C2/C3/B8). A claim id may leave `claims` only by moving to `retired` with a typed disposition; append-mostly, checked by backend/tests/test_claim_obligations_ratchet.py.",
  "claims": {
+  "cl-453e0a8f9f81": {
+   "first_seen": "added by #424: a model-limited derived key gets inference and self-service only (C6.17)"
+  },
   "cl-478c9d3651df": {
    "first_seen": "added by the scope-probe change: the sign-in refusal of credentials scoped down for a tool (C6.14) and its runbook in docs/DEPLOYMENT.md"
   },
