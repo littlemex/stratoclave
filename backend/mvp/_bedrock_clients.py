@@ -77,7 +77,14 @@ MAX_POOL_CONNECTIONS_ENV = "BEDROCK_MAX_POOL_CONNECTIONS"
 # is actually configured with, instead of a second, independently-maintained
 # copy that could drift from the real timeout the moment either changes.
 CONNECT_TIMEOUT_SECONDS = 10
+# Also how long a first token may take: the router's first-event guard derives
+# from it.
 READ_TIMEOUT_SECONDS = 120
+# #415: botocore's `read_timeout` applies to EVERY socket read, between stream
+# events too. A model can be silent mid-response for longer than it may take to
+# start one (a large tool input is delivered only once it is complete), and at
+# 120 s those streams were cut. Used by `bedrock_stream_client` only.
+STREAM_READ_TIMEOUT_SECONDS = 300
 # TOTAL attempts this client may make, not retries on top of one. The name says
 # attempts and the wire key below says the same thing, so the reap-timeout
 # derivation that multiplies by this number is multiplying by what actually
@@ -116,6 +123,7 @@ def _default_config() -> Config:
 # each build a client for the same region and race to install it, which is how a
 # pool ends up per-request again under exactly the load it exists for.
 _CLIENTS: dict[str, Any] = {}
+_STREAM_CLIENTS: dict[str, Any] = {}
 _CLIENTS_LOCK = threading.Lock()
 
 # A session of our own rather than boto3's module-level default. Concurrent client
@@ -153,6 +161,23 @@ def bedrock_runtime_client(region: str, *, config: Optional[Config] = None):
     return client
 
 
+def bedrock_stream_client(region: str):
+    """The memoized client for `converse_stream`: the same settings as
+    `bedrock_runtime_client`, but a stream may be silent for longer."""
+    client = _STREAM_CLIENTS.get(region)
+    if client is not None:
+        return client
+    with _CLIENTS_LOCK:
+        client = _STREAM_CLIENTS.get(region)
+        if client is None:
+            config = _default_config().merge(
+                Config(read_timeout=STREAM_READ_TIMEOUT_SECONDS)
+            )
+            client = _build_client(region, config)
+            _STREAM_CLIENTS[region] = client
+    return client
+
+
 def _build_client(region: str, config: Config):
     # Every bedrock-runtime client in the process is built here, so this is where
     # a region outside the inference boundary is refused, whatever led to it.
@@ -175,14 +200,15 @@ def reset_client_cache() -> None:
     OpenAI-transport equivalent — closing a client while requests are in flight severs them.
     """
     with _CLIENTS_LOCK:
-        for client in _CLIENTS.values():
+        for client in [*_CLIENTS.values(), *_STREAM_CLIENTS.values()]:
             close = getattr(client, "close", None)
             if callable(close):
                 close()
         _CLIENTS.clear()
+        _STREAM_CLIENTS.clear()
 
 
-def deployment_client():
+def deployment_client(*, stream: bool = False):
     """A `bedrock-runtime` client for the deployment's Converse region.
 
     This is the PRIMARY of the region policy the Converse chain is built from
@@ -195,7 +221,8 @@ def deployment_client():
     """
     from .inference_boundary import primary_region
 
-    return bedrock_runtime_client(primary_region())
+    factory = bedrock_stream_client if stream else bedrock_runtime_client
+    return factory(primary_region())
 
 
 def client_for_model(entry):

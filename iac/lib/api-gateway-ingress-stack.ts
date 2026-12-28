@@ -5,7 +5,11 @@ import * as elbv2_targets from 'aws-cdk-lib/aws-elasticloadbalancingv2-targets';
 import * as apigateway from 'aws-cdk-lib/aws-apigateway';
 import * as wafv2 from 'aws-cdk-lib/aws-wafv2';
 import { Construct } from 'constructs';
-import { applyCommonTags, putStringParameter } from './_common';
+import {
+  applyCommonTags,
+  putStringParameter,
+  API_GATEWAY_MAX_STREAM_SECONDS,
+} from './_common';
 
 export interface ApiGatewayIngressStackProps extends cdk.StackProps {
   prefix: string;
@@ -248,7 +252,7 @@ export class ApiGatewayIngressStack extends cdk.Stack {
       connectionType: apigateway.ConnectionType.VPC_LINK,
       vpcLink,
       responseTransferMode: apigateway.ResponseTransferMode.STREAM,
-      timeout: cdk.Duration.minutes(15),
+      timeout: cdk.Duration.seconds(API_GATEWAY_MAX_STREAM_SECONDS),
     };
     const commonMethodOptions = {
       // Authorization happens exactly where it always has — the backend's

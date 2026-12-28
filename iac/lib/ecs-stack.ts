@@ -10,7 +10,11 @@ import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import { Construct } from 'constructs';
 import { TenantAlarm } from './tenant-alarm';
-import { applyCommonTags, putStringParameter } from './_common';
+import {
+  applyCommonTags,
+  putStringParameter,
+  BACKEND_STOP_TIMEOUT_SECONDS,
+} from './_common';
 
 export interface EcsStackProps extends cdk.StackProps {
   prefix: string;
@@ -1301,6 +1305,7 @@ export class EcsStack extends cdk.Stack {
       environment: { ...(props.environment || {}), ...vsrEnv, ...priceFeedEnv },
       secrets: props.secrets || {},
       portMappings: [{ containerPort: props.containerPort || 8000, protocol: ecs.Protocol.TCP }],
+      stopTimeout: cdk.Duration.seconds(BACKEND_STOP_TIMEOUT_SECONDS),
       healthCheck: {
         command: ['CMD-SHELL', 'curl -f http://localhost:8000/health || exit 1'],
         interval: cdk.Duration.seconds(30),

@@ -56,7 +56,7 @@ def test_sdk_makes_exactly_one_attempt():
     )
 
 
-def test_routing_client_is_the_same_configured_client():
+def test_routing_client_is_the_configured_stream_client():
     """The failover path must not get its own unconfigured client.
 
     `mvp.routing.clients` used to call `boto3.client("bedrock-runtime")` with no
@@ -64,10 +64,24 @@ def test_routing_client_is_the_same_configured_client():
     botocore's default of three attempts — and this file never noticed, because
     it only ever inspected the other factory.
     """
-    from mvp._bedrock_clients import bedrock_runtime_client
+    from mvp._bedrock_clients import bedrock_stream_client
     from mvp.routing.clients import bedrock_client
 
-    assert bedrock_client("us-east-1") is bedrock_runtime_client("us-east-1")
+    client = bedrock_client("us-east-1")
+    assert client is bedrock_stream_client("us-east-1")
+    assert client.meta.config.connect_timeout == 10
+    assert client.meta.config.retries.get("total_max_attempts") == 1
+
+
+def test_a_quiet_stretch_inside_a_stream_outlasts_the_first_token_budget():
+    """#415: a model assembling a large tool input can be silent for longer than
+    the 120 s allowed for a first token. Non-streaming calls keep 120 s."""
+    from mvp._bedrock_clients import bedrock_runtime_client, bedrock_stream_client
+    from mvp.routing.infrarouter import _FIRST_EVENT_TIMEOUT_S
+
+    assert bedrock_stream_client("us-east-1").meta.config.read_timeout == 300
+    assert bedrock_runtime_client("us-east-1").meta.config.read_timeout == 120
+    assert _FIRST_EVENT_TIMEOUT_S == 120
 
 
 def test_factory_pools_per_region():
@@ -86,3 +100,11 @@ def test_factory_pools_per_region():
     a = bedrock_runtime_client("us-east-1")
     b = bedrock_runtime_client("us-east-1")
     assert a is b
+
+
+def test_the_deployment_stream_client_has_the_stream_read_timeout():
+    """`/v1/chat/completions` streams Converse outside the router (#415)."""
+    from mvp._bedrock_clients import deployment_client
+
+    assert deployment_client(stream=True).meta.config.read_timeout == 300
+    assert deployment_client().meta.config.read_timeout == 120

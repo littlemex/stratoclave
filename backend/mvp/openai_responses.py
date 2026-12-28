@@ -62,6 +62,7 @@ from ._pipeline import (
     reserve_credit_for_model,
     settle_reservation_and_log,
 )
+from ._sse_keepalive import OPENAI_RESPONSES, keep_alive
 from .authz import require_permission
 from .deps import AuthenticatedUser, extract_model_pin, get_request_context
 from .eligibility import refusal_for
@@ -862,10 +863,13 @@ async def create_response(
 
     if body.stream:
         return StreamingResponse(
-            _stream_response(body, entry, user, tenants_repo, reservation,
-                             request_id=ctx.request_id if ctx else None,
-                             asserted_task_tag=_asserted_task_tag(ctx),
-                             sctx=sctx, payload=openai_payload),
+            keep_alive(
+                _stream_response(body, entry, user, tenants_repo, reservation,
+                                 request_id=ctx.request_id if ctx else None,
+                                 asserted_task_tag=_asserted_task_tag(ctx),
+                                 sctx=sctx, payload=openai_payload),
+                OPENAI_RESPONSES,
+            ),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",

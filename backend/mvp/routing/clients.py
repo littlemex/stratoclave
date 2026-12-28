@@ -18,10 +18,10 @@ import os
 
 
 def bedrock_client(region: str):
-    """Return the shared, configured bedrock-runtime client for `region`."""
-    from .._bedrock_clients import bedrock_runtime_client
+    """The shared, configured client the router streams through for `region`."""
+    from .._bedrock_clients import bedrock_stream_client
 
-    return bedrock_runtime_client(region)
+    return bedrock_stream_client(region)
 
 
 def default_region() -> str:

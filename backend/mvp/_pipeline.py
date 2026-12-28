@@ -230,7 +230,7 @@ _HOLD_TTL_SECONDS = max(
 # its own anymore, but because the underlying transport can.
 from ._bedrock_clients import (
     CONNECT_TIMEOUT_SECONDS as _BEDROCK_CONNECT_SECONDS,
-    READ_TIMEOUT_SECONDS as _BEDROCK_READ_SECONDS,
+    STREAM_READ_TIMEOUT_SECONDS as _BEDROCK_READ_SECONDS,
     RETRY_MAX_ATTEMPTS as _BEDROCK_SDK_ATTEMPTS,
 )
 from ._openai_transport import (
@@ -239,12 +239,14 @@ from ._openai_transport import (
 )
 from .routing.infrarouter import (
     CHAIN_DEADLINE_SECONDS as _ROUTER_CHAIN_DEADLINE,
-    _FIRST_EVENT_TIMEOUT_S as _ROUTER_FIRST_EVENT_TIMEOUT_S,  # #354: see the comment above
 )
 
 _BEDROCK_ONE_ATTEMPT_SECONDS = (
     (_BEDROCK_CONNECT_SECONDS + _BEDROCK_READ_SECONDS) * _BEDROCK_SDK_ATTEMPTS
-    + _ROUTER_FIRST_EVENT_TIMEOUT_S
+    # The second read (the first chunk, after the headers): the streaming
+    # client's own per-read timeout, which the router's guard cannot shorten
+    # for a socket already being read (#415).
+    + _BEDROCK_READ_SECONDS
 )
 _BEDROCK_WORST_CASE_SECONDS = _ROUTER_CHAIN_DEADLINE + _BEDROCK_ONE_ATTEMPT_SECONDS
 # the OpenAI-compatible endpoint's connect timeout (10s) is a module-private literal in

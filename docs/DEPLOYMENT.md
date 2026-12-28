@@ -122,6 +122,23 @@ CloudFront does **not** attach the `ResponseHeadersPolicy` to the API or `.well-
 
 The ECS task security group (`iac/lib/network-stack.ts`) allows outbound traffic only on **port 443 (HTTPS)** and **port 53 (DNS)**. Arbitrary outbound TCP is blocked; a compromised container cannot exfiltrate data over non-standard ports.
 
+### Long streamed responses
+
+Every hop closes a connection that goes quiet, and a model that is still working can be quiet for minutes. So the backend writes a keepalive whenever a stream has been silent for `STREAM_PING_INTERVAL_SECONDS` (default 15; `0` turns it off): an `event: ping` on `/v1/messages`, an SSE comment on the two OpenAI-shaped routes.
+
+| Hop | Limit | What this deployment does |
+|---|---|---|
+| CloudFront origin read | 120 s between bytes | reset by the keepalive |
+| API Gateway streaming idle | 5 min between bytes | reset by the keepalive |
+| ALB idle | 150 s between bytes | reset by the keepalive |
+| API Gateway integration (`apigw` topology) | **15 min total, a hard AWS limit** | the backend ends the stream at `STREAM_MAX_SECONDS` (870) with an `error` event |
+| ALB deregistration on deploy or scale-in | 900 s | requests in flight finish first; ECS then allows 120 s to stop |
+| Bedrock read, Converse streams | 300 s without an upstream event (a first token has 120 s, or 300 s on `/v1/chat/completions`) | the stream ends with an `error` event |
+
+A stream ended at this limit is settled like one the client abandoned: what Bedrock had reported is charged, and with no usage report yet the reservation is treated as unobserved (usage records call it `client_disconnect`).
+
+Outside the `apigw` topology `STREAM_MAX_SECONDS` defaults to `0`, which leaves only the credit hold's own bound: a stream is ended 300 s before the hold would be reclaimed (3300 s with the default `STRATOCLAVE_POOL_HOLD_TTL_SECONDS`). A response that legitimately needs more than 15 minutes behind API Gateway has to be split by the client, for example with a smaller `max_tokens`.
+
 ### Request body limit
 
 An ASGI-layer middleware (`MaxBodySizeASGIMiddleware` in `backend/main.py`) rejects an oversized `POST`, `PUT` or `PATCH` body with HTTP `413` before it is buffered, for both `Content-Length` and chunked transfers.
@@ -1395,8 +1412,8 @@ service update — it does not take the service offline in one step:
    period, not a hard cut.
 
 Expect **no full outage**, but DO expect a brief window (one ALB health
-check interval plus one deregistration delay, typically well under a
-minute with this backend's default ALB target-group settings) where the
+check interval plus one deregistration delay: seconds for an idle task, up
+to 900 s for one still serving a long stream) where the
 service runs on a mix of old-subnet and new-subnet tasks simultaneously.
 
 `ecsSecurityGroup`'s broad internet-egress rule is unconditional in every

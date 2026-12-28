@@ -16,6 +16,7 @@ import {
   BOTH_MODE_CLOUDFRONT_LISTENER_PORT,
   BOTH_MODE_CLOUDFRONT_TRUSTED_HOPS,
   ALB_IDLE_TIMEOUT_SECONDS,
+  APIGW_STREAM_MAX_SECONDS,
 } from '../lib/_common';
 import { resolveRegionConfig } from '../lib/region-config';
 import {
@@ -882,6 +883,17 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     // #380: see backendUvicornKeepaliveTimeoutSeconds's own comment above --
     // keeps uvicorn's keep-alive timeout above the ALB's idle timeout.
     GATEWAY_UVICORN_KEEPALIVE_TIMEOUT_SECONDS: String(backendUvicornKeepaliveTimeoutSeconds),
+
+    // #415: SSE keepalive interval (backend default 15 s) and the longest a
+    // stream may run before the gateway ends it with an error frame (0 = only the
+    // credit hold's own bound). A shorter limit defaults on only behind API Gateway, which cuts every
+    // response at 15 minutes.
+    ...(process.env.STREAM_PING_INTERVAL_SECONDS
+      ? { STREAM_PING_INTERVAL_SECONDS: process.env.STREAM_PING_INTERVAL_SECONDS }
+      : {}),
+    STREAM_MAX_SECONDS:
+      process.env.STREAM_MAX_SECONDS ||
+      (cloudfrontOriginMode === 'apigw' ? String(APIGW_STREAM_MAX_SECONDS) : '0'),
 
     // Cognito
     COGNITO_USER_POOL_ID: cognitoStack.userPoolId,

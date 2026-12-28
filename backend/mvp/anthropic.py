@@ -73,6 +73,7 @@ from ._pipeline import (
     reserve_credit_for_model,
     settle_reservation_and_log,
 )
+from ._sse_keepalive import ANTHROPIC as ANTHROPIC_WIRE, keep_alive
 from .authz import require_permission
 from .deps import AuthenticatedUser, extract_model_pin, get_current_user, get_request_context
 from .eligibility import refusal_for
@@ -1498,7 +1499,10 @@ def messages(
             except Exception:  # noqa: BLE001 — headers are best-effort.
                 saar_hdrs = {}
         return StreamingResponse(
-            _stream_messages(body, model_id, user, tenants_repo, reservation, fault_spec=fault_spec, ctx=ctx, sctx=sctx),
+            keep_alive(
+                _stream_messages(body, model_id, user, tenants_repo, reservation, fault_spec=fault_spec, ctx=ctx, sctx=sctx),
+                ANTHROPIC_WIRE,
+            ),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
