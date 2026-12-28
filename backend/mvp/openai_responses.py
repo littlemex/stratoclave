@@ -190,6 +190,20 @@ _MAX_TOTAL_INPUT_TEXT_CHARS = 200_000  # aggregate cap across list items
 _MIN_RESERVATION_TOKENS_OPENAI = 8192
 
 
+def _refuse_images_and_files(value: Any) -> None:
+    """Refuse them as items or as `content`, however nested. A tool's `output`
+    is not walked."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            if item.get("type") in ("input_image", "input_file"):
+                raise ValueError("image/file inputs are not supported by this proxy (MVP)")
+            pending.append(item.get("content"))
+
+
 class OpenAIResponsesRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -215,6 +229,7 @@ class OpenAIResponsesRequest(BaseModel):
         # against the ASGI body cap in `main.MaxBodySizeASGIMiddleware`:
         # the middleware bounds total request bytes, but a future relaxation
         # of that cap should not silently widen the per-route surface here.
+        _refuse_images_and_files(v)
         if isinstance(v, str):
             if len(v) > _MAX_INPUT_CHARS:
                 raise ValueError(
@@ -230,21 +245,12 @@ class OpenAIResponsesRequest(BaseModel):
             for item in v:
                 if not isinstance(item, dict):
                     continue
-                # Top-level item.type can be the unsupported types directly.
-                if item.get("type") in ("input_image", "input_file"):
-                    raise ValueError(
-                        "image/file inputs are not supported by this proxy (MVP)"
-                    )
                 # Or nested under content[].
                 content = item.get("content")
                 blocks = content if isinstance(content, list) else None
                 # Walk the text-bearing blocks, enforce per-block + aggregate caps.
                 for block in blocks or []:
                     if isinstance(block, dict):
-                        if block.get("type") in ("input_image", "input_file"):
-                            raise ValueError(
-                                "image/file inputs are not supported by this proxy (MVP)"
-                            )
                         text = block.get("text", "")
                         if isinstance(text, str):
                             if len(text) > _MAX_INPUT_CHARS:
@@ -286,20 +292,38 @@ _REASONING_MULTIPLIERS: dict[str, int] = {
 
 
 # Base64 payloads, by the item or part type that carries them. Their length says
-# nothing about their tokens, so each reserves a fixed figure instead.
+# nothing about their tokens.
 _BINARY_KEYS = {
     "input_image": "image_url",
+    "image_url": "image_url",
+    "image": "url",
     "computer_screenshot": "image_url",
-    "input_file": "file_data",
     "image_generation_call": "result",
+    "input_file": "file_data",
+    "input_audio": "input_audio",
 }
 _BINARY_PART_CHARS = 4_800          # about 1,600 tokens at chars // 3
+
+
+def _binary_part_chars(kind: str, item: dict) -> int:
+    """What one image, file or audio part counts. A file may be text, so it
+    grows with its decoded size; audio grows far more slowly."""
+    if kind == "input_file":
+        data, per_char = item.get("file_data"), 1
+    elif kind == "input_audio":
+        nested = item.get("input_audio")
+        data = nested.get("data") if isinstance(nested, dict) else item.get("data")
+        per_char = 100
+    else:
+        return _BINARY_PART_CHARS
+    size = len(data) * 3 // 4 if isinstance(data, str) else 0
+    return max(_BINARY_PART_CHARS, size // per_char)
 
 
 def _input_text_chars(value: Any) -> int:
     """Characters of every string in a Responses `input`: items keep text under
     many keys, so all are counted. `encrypted_content` is opaque and is not, and
-    an image or file counts `_BINARY_PART_CHARS`.
+    an encoded part counts `_binary_part_chars`.
 
     Walked with a list rather than by recursion: the nesting is the caller's."""
     total = 0
@@ -313,11 +337,12 @@ def _input_text_chars(value: Any) -> int:
         elif isinstance(item, dict):
             kind = item.get("type")
             binary = _BINARY_KEYS.get(kind) if isinstance(kind, str) else None
+            skipped = {"encrypted_content", binary}
             if binary is not None:
-                total += _BINARY_PART_CHARS
-            pending.extend(
-                v for k, v in item.items() if k not in ("encrypted_content", binary)
-            )
+                total += _binary_part_chars(kind, item)
+                if kind == "input_audio":
+                    skipped.add("data")
+            pending.extend(v for k, v in item.items() if k not in skipped)
     return total
 
 
