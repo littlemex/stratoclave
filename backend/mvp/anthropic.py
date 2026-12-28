@@ -484,7 +484,9 @@ def _render_reasoning_block(legs: dict[str, Any]) -> dict[str, Any]:
 def _text_of(block: dict, key: str = "text") -> str:
     """A block's text. Anything but a string is refused here: the SDK below would
     refuse it too, quoting the value."""
-    value = block.get(key, "")
+    value = block.get(key)
+    if value is None:
+        return ""
     if not isinstance(value, str):
         raise ValueError(f"a content block's `{key}` must be a string")
     return value

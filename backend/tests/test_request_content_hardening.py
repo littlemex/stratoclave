@@ -85,3 +85,19 @@ def test_refusals_do_not_echo_large_values():
         with pytest.raises(HTTPException) as caught:
             check(tools)
         assert len(str(caught.value.detail)) < 5_000
+
+
+def test_truncation_does_not_leave_part_of_a_secret():
+    secret = "sk-" + "a1" * 30
+    message = "y " * 1990 + "key: " + secret + " tail " * 100
+    out = sanitize_exception_message(message)
+    assert "a1a1" not in out and out.endswith("[truncated]")
+
+
+def test_a_null_system_text_is_skipped_as_before():
+    kwargs = _build_bedrock_kwargs(
+        _request("hi", system=[{"type": "text", "text": None},
+                               {"type": "text", "text": "be brief"}]),
+        model_id="m",
+    )
+    assert kwargs["system"] == [{"text": "be brief"}]
