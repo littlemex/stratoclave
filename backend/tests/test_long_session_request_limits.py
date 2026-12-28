@@ -48,6 +48,9 @@ def client(monkeypatch):
     import mvp.deps
 
     monkeypatch.setattr(mvp.deps, "_resolve_current_user", lambda *_: _USER)
+    import mvp.authz
+
+    monkeypatch.setattr(mvp.authz, "user_has_permission", lambda *_: True)
     try:
         yield TestClient(app)
     finally:
@@ -218,3 +221,77 @@ def test_a_failed_credential_lookup_is_retryable_not_a_bad_request(client, monke
     assert r.status_code == 503
     assert r.json()["error"]["type"] == "api_error"
     assert "table unreachable" not in r.text
+
+
+_LARGE = b"x" * (3 * 1024 * 1024)
+
+
+@pytest.mark.parametrize(
+    "status, kind", [(500, "api_error"), (503, "api_error"), (403, "permission_error")]
+)
+def test_a_large_body_refusal_is_typed_by_its_status(client, monkeypatch, status, kind):
+    import mvp.deps
+    from fastapi import HTTPException
+
+    def _refuse(*_):
+        raise HTTPException(status_code=status, detail="no")
+
+    monkeypatch.setattr(mvp.deps, "_resolve_current_user", _refuse)
+    r = client.post("/v1/messages", content=_LARGE, headers=_KEY)
+    assert (r.status_code, r.json()["error"]["type"]) == (status, kind)
+
+
+@pytest.mark.parametrize(
+    "path, permission",
+    [
+        ("/v1/messages", "messages:send"),
+        ("/v1/chat/completions", "messages:send"),
+        ("/openai/v1/responses", "responses:send"),
+    ],
+)
+def test_the_large_cap_needs_the_route_permission(client, monkeypatch, path, permission):
+    import mvp.authz
+
+    asked: list = []
+    monkeypatch.setattr(
+        mvp.authz, "user_has_permission", lambda _user, p: asked.append(p) or False
+    )
+    r = client.post(path, content=_LARGE, headers=_KEY)
+    assert r.status_code == 403
+    assert r.json()["error"]["type"] == "permission_error"
+    assert asked == [permission]
+
+
+def test_the_credential_checked_is_the_one_the_route_reads(client, monkeypatch):
+    """FastAPI takes the first of a repeated header."""
+    import mvp.deps
+
+    seen: list = []
+
+    def _record(_authorization, x_api_key):
+        seen.append(x_api_key)
+        return _USER
+
+    monkeypatch.setattr(mvp.deps, "_resolve_current_user", _record)
+    client.post(
+        "/v1/messages", content=_LARGE,
+        headers=[("x-api-key", "first"), ("x-api-key", "second")],
+    )
+    assert seen and set(seen) == {"first"}
+
+
+def test_a_non_ascii_header_byte_is_not_a_server_error():
+    """Header bytes are latin-1; the test client cannot send a raw one."""
+    import asyncio
+
+    from main import MaxBodySizeASGIMiddleware
+
+    reached = []
+
+    async def app(scope, receive, send):
+        reached.append(True)
+
+    scope = {"type": "http", "method": "POST", "path": "/v1/messages",
+             "headers": [(b"user-agent", b"\xff")]}
+    asyncio.run(MaxBodySizeASGIMiddleware(app)(scope, None, None))
+    assert reached == [True]

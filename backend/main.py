@@ -30,6 +30,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.datastructures import Headers
 
 from core.logging import get_logger
 from middleware.correlation import CorrelationIDMiddleware
@@ -328,9 +329,13 @@ MAX_INFERENCE_BODY_BYTES = int(
     or os.getenv("REQUEST_MAX_BODY_BYTES")
     or 10 * 1024 * 1024
 )
-_INFERENCE_PATHS = frozenset(
-    {"/v1/messages", "/v1/chat/completions", "/openai/v1/responses"}
-)
+# Each path's permission, as its route requires it.
+_INFERENCE_PERMISSIONS = {
+    "/v1/messages": "messages:send",
+    "/v1/chat/completions": "messages:send",
+    "/openai/v1/responses": "responses:send",
+}
+_INFERENCE_PATHS = frozenset(_INFERENCE_PERMISSIONS)
 
 
 def _too_large_body(path: str, limit: int) -> bytes:
@@ -351,23 +356,32 @@ class _BodyRefused(Exception):
     """Raised into the app's body read, so that a partial body is never parsed."""
 
 
-async def _credential_refusal(headers: dict) -> tuple[int, bytes] | None:
-    """`(status, body)` when the request's credential is not accepted, else None.
+async def _credential_refusal(headers, path: str) -> tuple[int, bytes] | None:
+    """`(status, body)` when the request's credential may not use `path`, else None.
 
     The route's own dependency authenticates only after FastAPI has read and
     parsed the whole body, so a made-up key would get the large cap and the
     memory that goes with it. This runs once a body outgrows the small cap.
     """
-    from mvp import deps
+    from mvp import authz, deps
+
+    permission = _INFERENCE_PERMISSIONS[path]
+
+    def _check() -> None:
+        user = deps._resolve_current_user(
+            headers.get("authorization"), headers.get("x-api-key")
+        )
+        if not authz.user_has_permission(user, permission):
+            raise HTTPException(status_code=403, detail=f"Missing permission: {permission}")
 
     try:
-        await asyncio.to_thread(
-            deps._resolve_current_user,
-            headers.get("authorization"),
-            headers.get("x-api-key"),
-        )
+        await asyncio.to_thread(_check)
     except HTTPException as exc:
-        error = {"type": "authentication_error", "message": str(exc.detail)}
+        # A client shows `authentication_error` as a bad credential.
+        kind = {401: "authentication_error", 403: "permission_error"}.get(
+            exc.status_code, "api_error"
+        )
+        error = {"type": kind, "message": str(exc.detail)}
         return exc.status_code, json.dumps({"type": "error", "error": error}).encode()
     except Exception:
         # Left to propagate, FastAPI would report it as an unparseable body (400).
@@ -400,7 +414,8 @@ class MaxBodySizeASGIMiddleware:
             return
 
         path = scope.get("path", "").rstrip("/")
-        headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
+        # Reads header bytes as the routes do: latin-1, first of a repeat.
+        headers = Headers(scope=scope)
         # The body is read and parsed before authentication runs, and 10 MiB of
         # JSON can take a few hundred MB of memory. A request carrying no
         # credential at all will be refused anyway: it gets the small cap.
@@ -441,7 +456,7 @@ class MaxBodySizeASGIMiddleware:
                     refusal = (413, _too_large_body(path, limit))
                     raise _BodyRefused()
                 if large and not verified and received_total > MAX_BODY_BYTES:
-                    refusal = await _credential_refusal(headers)
+                    refusal = await _credential_refusal(headers, path)
                     if refusal is not None:
                         raise _BodyRefused()
                     verified = True
