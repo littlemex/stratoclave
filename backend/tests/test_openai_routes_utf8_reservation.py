@@ -48,3 +48,11 @@ def _call(name="f", arguments="{}"):
 def test_chat_counts_utf8_bytes(fields):
     body = ChatCompletionsRequest.model_validate({"model": "m", **fields})
     assert _chat_input_chars(body) >= 90_000
+
+
+def test_a_function_that_is_not_an_object_does_not_break_the_count():
+    """The converter refuses it afterwards with a 400; the count must reach it."""
+    body = ChatCompletionsRequest.model_validate(
+        {"model": "m", "messages": [{"role": "assistant",
+                                     "tool_calls": [{"id": "c", "function": "x"}]}]})
+    assert _chat_input_chars(body) >= 0
