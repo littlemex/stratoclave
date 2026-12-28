@@ -37,6 +37,7 @@ from middleware.correlation import CorrelationIDMiddleware
 from mvp.request_errors import validation_error_handler
 
 # MVP / Phase 2 routers
+from mvp.error_envelope import http_error_handler
 from mvp.anthropic import router as mvp_anthropic_router
 from mvp.chat_completions import router as mvp_chat_completions_router
 from mvp.openai_responses import router as mvp_openai_responses_router
@@ -586,6 +587,7 @@ __all__ = ["app", "_validate_cors_origins"]
 # ---------------------------------------------------------------------------
 
 # MVP / Phase 2 routers
+app.add_exception_handler(HTTPException, http_error_handler)
 app.include_router(mvp_anthropic_router)         # POST /v1/messages
 app.include_router(mvp_chat_completions_router)  # POST /v1/chat/completions
 app.include_router(mvp_openai_responses_router)  # POST /openai/v1/responses, GET /openai/v1/models
