@@ -278,7 +278,66 @@ def test_a_failed_close_at_the_limit_is_logged(monkeypatch):
         stream = ka.keep_alive(source(), ka.ANTHROPIC, ping_interval=1, max_seconds=0.05)
         assert await stream.__anext__() == START
         await asyncio.sleep(0.2)
-        assert errors == ["stream_close_at_limit_failed"]
+        assert errors == ["stream_source_close_failed"]
         await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_disconnect_during_the_limit_cut_does_not_interrupt_settlement():
+    settled: list = []
+
+    async def source():
+        try:
+            yield START
+            await asyncio.sleep(30)
+        finally:
+            await asyncio.sleep(0.2)  # settlement in progress
+            settled.append(True)
+
+    async def scenario():
+        stream = ka.keep_alive(source(), ka.ANTHROPIC, ping_interval=1, max_seconds=0.05)
+
+        async def consume():
+            async for _ in stream:
+                pass
+
+        consumer = asyncio.create_task(consume())
+        await asyncio.sleep(0.1)  # inside the cut
+        consumer.cancel()
+        await asyncio.wait({consumer})
+        await asyncio.sleep(0.4)
+        assert settled == [True]
+
+    asyncio.run(scenario())
+
+
+def test_a_stall_that_begins_after_the_grace_period_is_still_closed(monkeypatch):
+    monkeypatch.setattr(ka, "_ENDING_GRACE_SECONDS", 0.05)
+    closed: list = []
+
+    async def scenario():
+        stream = ka.keep_alive(
+            _source(STOP, 0.3, DELTA, 30.0, closed=closed),
+            ka.ANTHROPIC, ping_interval=1, max_seconds=0.05,
+        )
+        assert await stream.__anext__() == STOP
+        assert await stream.__anext__() == DELTA  # past limit and grace
+        await asyncio.sleep(0.2)  # not pulling
+        assert closed == [True]
+        await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_finished_response_waiting_behind_a_ping_is_not_replaced_by_an_error():
+    async def scenario():
+        stream = ka.keep_alive(
+            _source(START, 0.04, STOP), ka.ANTHROPIC, ping_interval=0.02, max_seconds=0.15
+        )
+        assert await stream.__anext__() == START
+        assert await stream.__anext__() == ka.ANTHROPIC.ping
+        await asyncio.sleep(0.25)
+        assert [frame async for frame in stream] == [STOP]
 
     asyncio.run(scenario())

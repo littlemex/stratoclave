@@ -126,6 +126,10 @@ OPENAI_RESPONSES = _OpenAIResponsesWire(
 )
 
 
+# The event loop holds tasks weakly; a stop outlives a cancelled caller.
+_stopping_tasks: set[asyncio.Task] = set()
+
+
 def _is_mid_response(pull: asyncio.Task, wire: Wire) -> bool:
     return pull.exception() is None and not wire.terminal.search(pull.result())
 
@@ -158,7 +162,8 @@ async def keep_alive(
     pull: Optional[asyncio.Task] = None
     ending = False
     parked = False  # suspended at a `yield`, waiting for the reader
-    cut: Optional[asyncio.Task] = None
+    cut = False  # the timer stopped the source under a parked reader
+    stopping: Optional[asyncio.Task] = None
 
     async def stop_source() -> None:
         nonlocal pull
@@ -171,22 +176,42 @@ async def keep_alive(
         await frames.aclose()
 
     def report(task: asyncio.Task) -> None:
+        _stopping_tasks.discard(task)
         if not task.cancelled() and task.exception() is not None:
-            logger.error("stream_close_at_limit_failed", exc_info=task.exception())
+            logger.error("stream_source_close_failed", exc_info=task.exception())
 
-    def cut_if_parked(even_if_ending: bool) -> None:
+    def begin_stop() -> asyncio.Task:
+        """Stop the source once, in a task no caller's cancellation reaches."""
+        nonlocal stopping
+        if stopping is None:
+            stopping = loop.create_task(stop_source(), context=context)
+            _stopping_tasks.add(stopping)
+            stopping.add_done_callback(report)
+        return stopping
+
+    def cut_if_parked(even_if_ending: bool) -> bool:
         nonlocal cut
-        if parked and cut is None and (even_if_ending or not ending):
-            logger.warning("stream_max_seconds_reached", limit_seconds=limit)
-            cut = loop.create_task(stop_source(), context=context)
-            cut.add_done_callback(report)
+        if not parked or stopping is not None:
+            return False
+        if not even_if_ending:
+            # A response that has finished, even if not yet delivered, is not cut.
+            if ending or (pull is not None and pull.done()
+                          and not _is_mid_response(pull, wire)):
+                return False
+        logger.warning("stream_max_seconds_reached", limit_seconds=limit)
+        cut = True
+        begin_stop()
+        return True
 
-    timers = []
+    def last_call() -> None:
+        nonlocal final_timer
+        if not cut_if_parked(True) and stopping is None:
+            final_timer = loop.call_later(_ENDING_GRACE_SECONDS, last_call)
+
+    deadline_timer = final_timer = None
     if deadline is not None:
-        timers = [
-            loop.call_at(deadline, cut_if_parked, False),
-            loop.call_at(deadline + _ENDING_GRACE_SECONDS, cut_if_parked, True),
-        ]
+        deadline_timer = loop.call_at(deadline, cut_if_parked, False)
+        final_timer = loop.call_at(deadline + _ENDING_GRACE_SECONDS, last_call)
     try:
         while True:
             if pull is None:
@@ -204,7 +229,7 @@ async def keep_alive(
             if expired and (not done or _is_mid_response(pull, wire)):
                 logger.warning("stream_max_seconds_reached", limit_seconds=limit)
                 # Stop the source before the caller hears of the limit.
-                await stop_source()
+                await asyncio.wait({begin_stop()})
                 yield wire.limit_frame(limit)
                 return
             if not done:
@@ -220,17 +245,17 @@ async def keep_alive(
             parked = True
             yield frame
             parked = False
-            if cut is not None:
-                # `wait`, so that a cancellation here does not reach the cleanup.
-                await asyncio.wait({cut})
+            if cut:
+                await asyncio.wait({begin_stop()})
                 if not ending:
                     yield wire.limit_frame(limit)
                 return
     finally:
-        for timer in timers:
-            timer.cancel()
-        if cut is not None:
-            # Already stopping the source: let its cleanup finish.
-            await asyncio.wait({cut})
-        else:
-            await stop_source()
+        for timer in (deadline_timer, final_timer):
+            if timer is not None:
+                timer.cancel()
+        # `wait`, so that a cancellation here does not reach the source's cleanup.
+        stopped = begin_stop()
+        await asyncio.wait({stopped})
+        if not cut and not stopped.cancelled():  # a cut's failure is only logged
+            stopped.result()
