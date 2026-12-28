@@ -1262,7 +1262,7 @@ release; in the meantime, work around them as described.
   requires the hash to come from the Admin UI or a direct HTTP call. See
   [CLI_GUIDE.md -> Known limitations](CLI_GUIDE.md#known-limitations).
 - **`admin user create` does not return a temporary password by default.**
-  The response field is `null` unless `EXPOSE_TEMPORARY_PASSWORD=true` is set
+  The response field is `null` unless `EXPOSE_TEMPORARY_PASSWORD=true` is set and the caller is an interactive session
   on the backend. The recommended workflow is to issue the first-login
   credential via `aws cognito-idp admin-set-user-password --no-permanent`.
   See [ADMIN_GUIDE.md -> Provisioning a new user](ADMIN_GUIDE.md#provisioning-a-new-user).
