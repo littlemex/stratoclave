@@ -49,6 +49,9 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
+- Log lines from modules that use the standard `logging` module now carry their fields (hold
+  id, outcome, route and so on); only the event name was written. E-mail addresses in them are
+  replaced with a short hash.
 - A 403 that refuses a model now carries `model` and a `message` saying what would change
   it, instead of only a `reason` (#408). On `/v1/messages` the `error.message` of these
   refusals is now that sentence, not the reason code: match `detail.reason` instead.

@@ -3,8 +3,12 @@ Logging Configuration
 
 Structured logging with structlog
 """
+import hashlib
+import json
 import logging
+import re
 import sys
+from datetime import datetime, timezone
 from typing import Any
 
 import structlog
@@ -104,6 +108,45 @@ def _floor_third_party_loggers() -> None:
             logger.setLevel(THIRD_PARTY_LOG_FLOOR)
 
 
+#: What every `LogRecord` carries; anything else on one came from `extra=`.
+_RECORD_ATTRS = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
+_ADDRESS = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+
+
+class _ExtraFieldsFormatter(logging.Formatter):
+    """Renders `extra=` fields of stdlib loggers, which "%(message)s" drops.
+
+    A record without them, which includes everything structlog already rendered,
+    is passed through unchanged."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        extras = {k: v for k, v in vars(record).items() if k not in _RECORD_ATTRS}
+        if not extras:
+            return super().format(record)
+        if "event" in extras:
+            extras["field_event"] = extras.pop("event")
+        event = mask_sensitive_data(None, record.levelname.lower(), {
+            **extras,
+            "event": record.getMessage(),
+            "level": record.levelname.lower(),
+            "logger": record.name,
+            "timestamp": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
+        })
+        if record.exc_info:
+            event["exception"] = self.formatException(record.exc_info)
+        line = json.dumps(add_app_context(None, "", event), default=str)
+        # An address can sit inside any value (a session name, an error text).
+        return _ADDRESS.sub(
+            lambda m: "pii:" + hashlib.sha256(m[0].encode()).hexdigest()[:8], line)
+
+
+def _render_extra_fields() -> None:
+    for handler in logging.getLogger().handlers:
+        # Only the handler `basicConfig` made here; another's format is its own.
+        if getattr(handler.formatter, "_fmt", None) == "%(message)s":
+            handler.setFormatter(_ExtraFieldsFormatter("%(message)s"))
+
+
 def setup_logging(environment: str = "development") -> None:
     """
     Setup structured logging
@@ -158,6 +201,7 @@ def setup_logging(environment: str = "development") -> None:
         # level is set explicitly: INFO events are the operator's signals.
         logging.getLogger().setLevel(logging.INFO)
         _floor_third_party_loggers()
+        _render_extra_fields()
     else:
         # Console output for development
         structlog.configure(
@@ -175,6 +219,7 @@ def setup_logging(environment: str = "development") -> None:
             level=logging.DEBUG,
         )
         _floor_third_party_loggers()
+        _render_extra_fields()
 
 
 def get_logger(name: str) -> structlog.stdlib.BoundLogger:
