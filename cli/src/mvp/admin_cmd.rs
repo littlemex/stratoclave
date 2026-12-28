@@ -62,16 +62,17 @@ pub async fn create_user(email: &str, total_credit: Option<u64>) -> Result<()> {
     //     a keystroke. Any non-interactive caller (CI, automation) gets
     //     a clear instruction to set `EXPOSE_TEMPORARY_PASSWORD=true`
     //     on the backend and to read the password from the JSON body
-    //     programmatically, so there is no silent print.
+    //     programmatically, so there is no silent print. The backend
+    //     returns it to a signed-in session only, never to an API key.
     if let Some(pw) = body.get("temporary_password").and_then(|v| v.as_str()) {
         if !pw.is_empty() {
             reveal_secret_via_tty("temporary_password", pw)?;
         } else {
             eprintln!();
             eprintln!(
-                "  temporary_password: <not returned by backend — set \
-                 EXPOSE_TEMPORARY_PASSWORD=true to receive it, or use \
-                 `admin user reset-password`>",
+                "  temporary_password: <not returned by backend — it needs \
+                 EXPOSE_TEMPORARY_PASSWORD=true and a signed-in session (API keys \
+                 never get it), or set one with `aws cognito-idp admin-set-user-password`>",
             );
         }
     }
@@ -97,7 +98,8 @@ pub(crate) fn reveal_secret_via_tty(label: &str, value: &str) -> anyhow::Result<
         eprintln!(
             "  {label}: <hidden — stderr is not a TTY. Re-run this command \
              interactively to see the value, or have the backend return it \
-             in the JSON body with EXPOSE_TEMPORARY_PASSWORD=true.>",
+             in the JSON body with EXPOSE_TEMPORARY_PASSWORD=true (signed-in \
+             sessions only; API keys never get it).>",
         );
         return Ok(());
     }

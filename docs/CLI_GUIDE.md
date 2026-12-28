@@ -748,7 +748,7 @@ stratoclave admin user create --email user@example.com \
 >
 > `--no-permanent` puts the user into the `FORCE_CHANGE_PASSWORD` state; their first `stratoclave auth login` will require them to pick a new password.
 >
-> If you need `temporary_password` echoed in the create response for legacy tooling, set the backend environment variable `EXPOSE_TEMPORARY_PASSWORD=true` on the ECS task definition before deploying. This is not recommended for production.
+> If you need `temporary_password` echoed in the create response for legacy tooling, set the backend environment variable `EXPOSE_TEMPORARY_PASSWORD=true` on the ECS task definition before deploying. It is echoed to a signed-in session; a request made with an API key gets `null`. This is not recommended for production.
 
 ### `admin user list`
 
