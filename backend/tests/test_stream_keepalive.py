@@ -245,3 +245,40 @@ def test_a_reader_stalled_on_the_last_frame_gets_no_error():
         assert [frame async for frame in stream] == []
 
     asyncio.run(scenario())
+
+
+def test_a_reader_stalled_after_the_terminal_frame_does_not_hold_the_source(monkeypatch):
+    monkeypatch.setattr(ka, "_ENDING_GRACE_SECONDS", 0.05)
+    closed: list = []
+
+    async def scenario():
+        stream = ka.keep_alive(
+            _source(STOP, 30.0, STOP, closed=closed),
+            ka.ANTHROPIC, ping_interval=1, max_seconds=0.05,
+        )
+        assert await stream.__anext__() == STOP
+        await asyncio.sleep(0.3)  # not pulling
+        assert closed == [True]
+        assert [frame async for frame in stream] == []  # no error after the end
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_close_at_the_limit_is_logged(monkeypatch):
+    errors: list = []
+    monkeypatch.setattr(ka.logger, "error", lambda event, **kw: errors.append(event))
+
+    async def source():
+        try:
+            yield START
+        finally:
+            raise RuntimeError("settle failed")
+
+    async def scenario():
+        stream = ka.keep_alive(source(), ka.ANTHROPIC, ping_interval=1, max_seconds=0.05)
+        assert await stream.__anext__() == START
+        await asyncio.sleep(0.2)
+        assert errors == ["stream_close_at_limit_failed"]
+        await stream.aclose()
+
+    asyncio.run(scenario())

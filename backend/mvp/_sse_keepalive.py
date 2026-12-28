@@ -50,6 +50,9 @@ PING_INTERVAL_SECONDS = _seconds_env(
 )
 # Room to settle between the end of a stream and the expiry of its hold.
 _HOLD_SETTLE_MARGIN_SECONDS = 300.0
+# How long past the limit a reader may sit on a response that has already said how
+# it ends, before its source is closed too.
+_ENDING_GRACE_SECONDS = 30.0
 
 
 def _effective_limit(configured: float) -> float:
@@ -167,13 +170,23 @@ async def keep_alive(
             pull = None
         await frames.aclose()
 
-    def on_deadline() -> None:
+    def report(task: asyncio.Task) -> None:
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("stream_close_at_limit_failed", exc_info=task.exception())
+
+    def cut_if_parked(even_if_ending: bool) -> None:
         nonlocal cut
-        if parked and not ending:
+        if parked and cut is None and (even_if_ending or not ending):
             logger.warning("stream_max_seconds_reached", limit_seconds=limit)
             cut = loop.create_task(stop_source(), context=context)
+            cut.add_done_callback(report)
 
-    timer = loop.call_at(deadline, on_deadline) if deadline is not None else None
+    timers = []
+    if deadline is not None:
+        timers = [
+            loop.call_at(deadline, cut_if_parked, False),
+            loop.call_at(deadline + _ENDING_GRACE_SECONDS, cut_if_parked, True),
+        ]
     try:
         while True:
             if pull is None:
@@ -210,10 +223,11 @@ async def keep_alive(
             if cut is not None:
                 # `wait`, so that a cancellation here does not reach the cleanup.
                 await asyncio.wait({cut})
-                yield wire.limit_frame(limit)
+                if not ending:
+                    yield wire.limit_frame(limit)
                 return
     finally:
-        if timer is not None:
+        for timer in timers:
             timer.cancel()
         if cut is not None:
             # Already stopping the source: let its cleanup finish.
