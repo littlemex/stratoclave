@@ -288,7 +288,8 @@ def my_rates(
         # /v1/models` / `GET /openai/v1/models` already use for their own
         # listings -- never present-and-marked-unusable.
         if refusal_for(entry, tenant_cfg=tenant_cfg, user_cfg=user_cfg,
-                        grants=ent_grants) is not None:
+                        grants=ent_grants,
+                        key_models=getattr(user, "key_models", None)) is not None:
             continue
         models_by_key.setdefault(entry.pricing_key, []).extend(entry.aliases)
 

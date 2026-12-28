@@ -62,6 +62,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from .authz import require_permission
+from .eligibility import MODEL_NOT_ALLOWED
 from .deps import AuthenticatedUser
 from .discovery.activation import ActivationRefused, ActivationStoreUnavailable, activate_candidate
 from .discovery.ledger import ProbeAttemptRefused
@@ -582,6 +583,14 @@ def probe_promotion_candidate(
     definite pass or fail would claim more than anyone watching from here
     can support.
     """
+    # #424: a probe calls a candidate that is in no registry, past the
+    # reservation pipeline, so no key's model list can name it.
+    if getattr(actor, "key_models", None) is not None:
+        raise HTTPException(
+            status_code=403,
+            detail={"type": MODEL_NOT_ALLOWED,
+                    "message": "a key limited to a model list cannot probe a candidate"},
+        )
     try:
         candidate = get_promotion_candidate(profile_id)
     except PromotionStoreUnavailable:

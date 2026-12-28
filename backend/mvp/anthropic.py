@@ -274,7 +274,8 @@ def list_models(
             continue
         # An entry the caller cannot use is ABSENT, not present-and-marked.
         if refusal_for(entry, tenant_cfg=tenant_cfg, user_cfg=user_cfg,
-                        grants=ent_grants) is not None:
+                        grants=ent_grants,
+                        key_models=getattr(_user, "key_models", None)) is not None:
             continue
         for alias in entry.aliases:
             data.append({

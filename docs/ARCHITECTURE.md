@@ -521,6 +521,21 @@ that user, and a `token_revoked_after` watermark is stamped on the `Users`
 row; any key minted before the watermark is refused even if its `revoked_at`
 field has not been individually set.
 
+A key can derive a narrower child with `POST /api/mvp/me/api-keys/derive`
+(CONTRACTS.md C6.17). Besides scopes, expiry and depth, the request takes an
+optional non-empty `models` list, for example `{"expires_in_minutes": 30,
+"derivations_remaining": 0, "models": ["claude-opus-4-7"]}`. The child may call
+only those models, under any spelling the registry knows; another model is a 403
+(`model_not_allowed`) before anything is reserved. Omitted, the child gets the
+parent's list, or no limit if the parent has none. A name the registry does not
+know is a 422, and a model outside the parent's list is a 403. The response's
+`models` echoes the list in canonical spellings (`null` = not limited).
+
+A key with a list can send inference requests, derive, read its own usage,
+refresh itself and, with `apikeys:read-self` or `apikeys:revoke-self`, list or
+revoke any of its owner's keys, not only itself. Every other permission is refused to it,
+whatever scopes it inherited.
+
 ---
 
 ## Authorization (RBAC)
