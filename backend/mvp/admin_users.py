@@ -106,6 +106,9 @@ def create_user(
 ) -> CreateUserResponse:
     # Admin creation gate (Critical C-D, P1-A time-bounded in production).
     if body.role == "admin":
+        if actor.auth_kind == "api_key":
+            # The same rule as a role change: only a human makes an admin.
+            raise HTTPException(status_code=403, detail="Creating an admin requires an interactive session, not an API key")
         if not admin_creation_allowed():
             raise HTTPException(
                 status_code=403,
