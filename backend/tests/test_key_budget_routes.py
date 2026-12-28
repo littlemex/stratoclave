@@ -266,3 +266,21 @@ def test_a_capped_key_cannot_bill_unseen_context_through_chat(env, fields):
     assert r.status_code == 400, r.text
     assert "capped key" in r.text
     assert env.reserved == []
+
+
+@pytest.mark.parametrize("url, scope, body", [
+    ("/openai/v1/responses", "responses:send", {"input": "hi"}),
+    ("/v1/chat/completions", "messages:send", {"messages": [_USER_TURN]}),
+])
+def test_a_capped_key_cannot_pick_a_dearer_service_tier(env, url, scope, body):
+    _, plain = _capped_root(BIG)
+    from dynamo import ApiKeysRepository
+
+    ApiKeysRepository()._table.update_item(
+        Key={"key_hash": _item(plain)["key_hash"]},
+        UpdateExpression="SET scopes = :s", ExpressionAttributeValues={":s": [scope]})
+    r = env.client.post(url, headers=_auth(plain), json={
+        "model": "widget-r", "service_tier": "priority", **body})
+    assert r.status_code == 400, r.text
+    assert "service_tier" in r.text
+    assert env.reserved == []

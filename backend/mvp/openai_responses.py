@@ -490,6 +490,8 @@ def _unsized_context(payload: dict) -> Optional[str]:
     for name in ("previous_response_id", "conversation", "prompt"):
         if payload.get(name) is not None:
             return name
+    if payload.get("service_tier") not in (None, "default"):
+        return "service_tier"  # priced differently from what the cap charges
     if payload.get("background"):
         return "background"  # answered before its cost exists
     for tool in payload.get("tools") or []:

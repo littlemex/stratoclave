@@ -42,7 +42,7 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   On the Responses route, and on Chat Completions for the same models, it cannot use
   `previous_response_id`, `conversation`, `prompt`, `item_reference` (or a reasoning item
   without its content), remote files or images, audio references, `web_search_options`,
-  hosted tools or `background`, whose cost the gateway cannot size. A call cut off before its usage arrives stays charged in full.
+  hosted tools, `background`, or a non-default `service_tier`, whose cost the gateway cannot size. A call cut off before its usage arrives stays charged in full.
 
 ### Fixed
 

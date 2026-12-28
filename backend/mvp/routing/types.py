@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Callable, Optional
 
 
 class BreakerStage(Enum):
@@ -70,6 +70,9 @@ class RouteRequest:
     exclude: tuple[Target, ...] = ()
     pin: Optional[Target] = None
     fault_spec: Optional[str] = None  # test-only fault injection (gated on SC_FAULT_INJECTION)
+    # Called for each failed attempt that may have been billed. Only the last
+    # error leaves `route_stream`, and a success carries none.
+    on_unknown_cost: Optional[Callable[[], None]] = None
 
 
 @dataclass

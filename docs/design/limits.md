@@ -46,11 +46,13 @@ A derived key is charged against its own cap and every cap above it; a rotated k
 its counter. It does not reset with the month and is not grantable. It is as tight as
 the reservation it admits: where the pool's bound is not enforced, the reservation is an
 estimate. A call that left for the provider and ended with no usage stays charged to the key at its
-reservation, and so does a reservation that never ends on a tenant without a pool, or one
-whose settle gives up after repeated write conflicts (`key_budget_update_failed`). Nothing
-returns it on a timer. With a pool, the pool's reaper returns a key's reservation when the
-hold records no departure. That is a call that never left, and also one that left whose
-process died before any ending, or whose departure mark could not be written.
+reservation, including an earlier attempt of a request that was retried or failed over. So does a
+reservation on a tenant without a pool that never ends, or whose settle gives up after repeated
+write conflicts (`key_budget_update_failed`), and one with a pool whose key settle gives up while
+the pool's succeeds. Nothing returns it on a timer. With a pool, the pool's reaper returns a
+key's reservation when the hold is still there and records no departure. That is a call that
+never left, and also one that left whose process died before any ending, whose departure mark
+could not be written, or whose key and pool settles both failed.
 
 ## 2. Why the units differ, and why only one of them is a ceiling
 

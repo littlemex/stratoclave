@@ -196,3 +196,100 @@ def test_what_the_key_pays(env, monkeypatch, path, stream, outcome, retention):
         assert 0 < used < reserved[0] / 10
     else:
         assert used == reserved[0]
+
+
+def _capped():
+    from datetime import datetime, timedelta, timezone
+
+    from dynamo import ApiKeysRepository
+
+    return ApiKeysRepository().create(
+        user_id=USER, name="capped", scopes=["messages:send", "responses:send"],
+        expires_at=(datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
+        created_by=USER, budget_microusd=BUDGET)
+
+
+# (what each successive provider attempt does, what the key pays)
+_SEQUENCES = {
+    "500-then-throttled": (["server_error", "throttled", "throttled"], "all"),
+    "500-then-invalid": (["server_error", "refused"], "all"),
+    "500-then-ok": (["server_error", "ok"], "all"),
+    "timeout-then-ok": (["broken", "ok"], "all"),
+    "timeout-then-throttled": (["broken", "throttled"], "all"),
+    "hang-then-ok": (["hang", "ok"], "all"),
+    "throttled": (["throttled", "throttled"], "nothing"),
+    "throttled-then-ok": (["throttled", "ok"], "actual"),
+}
+
+
+@pytest.mark.parametrize("name", _SEQUENCES)
+def test_what_the_key_pays_across_retries_and_failover(env, monkeypatch, name):
+    import threading
+
+    import mvp.routing.infrarouter as router
+    from mvp.routing.types import Target
+
+    steps, pays = _SEQUENCES[name]
+    item, plain = _capped()
+    _install(env, monkeypatch, True, "ok")
+    release = threading.Event()
+    remaining = list(steps)
+
+    def attempt(**kwargs):
+        step = remaining.pop(0)
+        if step == "throttled":
+            raise _converse_error("ThrottlingException", 429)
+        if step == "hang":
+            release.wait(2)
+            raise ReadTimeoutError(endpoint_url="https://example.com")
+        return _converse_stream(step)(**kwargs)
+
+    env.upstream.converse_stream.side_effect = attempt
+    real_chain = router.resolve_chain
+
+    def two_targets(*a, **kw):
+        chain = real_chain(*a, **kw)
+        first = chain.targets[0]
+        other = Target(**{**first.__dict__, "region": "us-east-2"})
+        return type(chain)(**{**chain.__dict__, "targets": type(chain.targets)([first, other])})
+
+    monkeypatch.setattr(router, "resolve_chain", two_targets)
+    monkeypatch.setattr(router, "_cooldowns", {})
+    if "hang" in steps:
+        monkeypatch.setattr(router, "_FIRST_EVENT_TIMEOUT_S", 0.3)
+        monkeypatch.setattr(router, "_CHAIN_DEADLINE_S", 30.0)
+    reserved = []
+    real = kb.build_reserve_txn_items
+    monkeypatch.setattr(kb, "build_reserve_txn_items", lambda **kw: (
+        reserved.append(kw["amount"]), real(**kw))[1])
+
+    env.client.post("/v1/messages", headers=_auth(plain), json={
+        "model": "widget-a", "stream": True, "max_tokens": 4000,
+        "messages": [{"role": "user", "content": "hi"}]})
+    release.set()
+
+    assert not remaining, "not every step was attempted"
+    used = int(kb.table().get_item(
+        Key=kb.key(item["budget_id"]), ConsistentRead=True)["Item"]["used"])
+    if pays == "all":
+        assert used == reserved[0]
+    elif pays == "nothing":
+        assert used == 0
+    else:
+        assert 0 < used < reserved[0] / 10
+
+
+@pytest.mark.parametrize("usage, reported", [
+    ({"prompt_tokens": 3, "completion_tokens": 2}, True),
+    ({"prompt_tokens": 3}, False),
+    ({"completion_tokens": 2}, False),
+    ({"total_tokens": 5}, False),
+    ({"prompt_tokens": None, "completion_tokens": 2}, False),
+])
+def test_the_self_hosted_translation_invents_no_token_count(usage, reported):
+    from mvp.serving.vllm import _translate_sse
+
+    text = _sse({"choices": [{"delta": {"content": "a"}, "finish_reason": "stop"}]},
+                {"choices": [], "usage": usage}, "[DONE]")
+    events = list(_translate_sse(httpx.Response(200, text=text)))
+    assert any("metadata" in e for e in events) is reported

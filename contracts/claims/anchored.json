@@ -2,39 +2,39 @@
  "_comment": "Every guarantee-shaped sentence in README.md, docs/SCOPE.md and docs/design/hard-ceiling.md, with the reason it may say that. Enforced by backend/tests/test_claims_are_anchored.py (contract C10). contract:<clause> resolves in docs/design/CONTRACTS.md; evidence:<text> appears in docs/EVIDENCE.md; boundary:<why> requires the sentence to carry its own limit; descriptive:<why> means it makes no claim about this gateway; debt:<clause> means it is true as qualified and the clause is what would make it unconditional.",
  "claims": [
   {
-   "id": "cl-0aacf1b0c8ea",
-   "claim": "That is a call that never left, and also one that left whose process died before any ending, or whose departure mark could not be written.",
-   "anchor": "contract:C6.18@23902486"
+   "id": "cl-ba4c1d516f6e",
+   "claim": "So does a reservation on a tenant without a pool that never ends, or whose settle gives up after repeated write conflicts (`key_budget_update_failed`), and one with a pool whose key settle gives up while the pool's succeeds.",
+   "anchor": "contract:C6.18@c368f903"
   },
   {
-   "id": "cl-9bf92ad4ca60",
-   "claim": "A call that left for the provider and ended with no usage stays charged to the key at its reservation, and so does a reservation that never ends on a tenant without a pool, or one whose settle gives up after repeated write conflicts (`key_budget_update_failed`).",
-   "anchor": "contract:C6.18@23902486"
+   "id": "cl-892014929b3b",
+   "claim": "That is a call that never left, and also one that left whose process died before any ending, whose departure mark could not be written, or whose key and pool settles both failed.",
+   "anchor": "contract:C6.18@c368f903"
   },
   {
    "id": "cl-f0dcacc5139d",
    "claim": "It is as tight as the reservation it admits: where the pool's bound is not enforced, the reservation is an estimate.",
-   "anchor": "contract:C6.18@23902486"
+   "anchor": "contract:C6.18@c368f903"
   },
   {
    "id": "cl-36efe342dc66",
    "claim": "A derived key is charged against its own cap and every cap above it; a rotated key keeps its counter.",
-   "anchor": "contract:C6.18@23902486"
+   "anchor": "contract:C6.18@c368f903"
   },
   {
    "id": "cl-6eda40711d62",
    "claim": "`key_dollar_quota` (`backend/mvp/routing/key_budget.py`, #347) is admitted in the same transaction as the others, so it narrows what a key may spend and never grants anything.",
-   "anchor": "contract:C6.18@23902486"
+   "anchor": "contract:C6.18@c368f903"
   },
   {
    "id": "cl-4af614497216",
    "claim": "What a single credential can spend, so a leaked or runaway key cannot use up what its owner may",
-   "anchor": "contract:C6.18@23902486"
+   "anchor": "contract:C6.18@c368f903"
   },
   {
    "id": "cl-453e0a8f9f81",
    "claim": "Every other permission is refused to it, whatever scopes it inherited.",
-   "anchor": "contract:C6.17@2ea659ae"
+   "anchor": "contract:C6.17@2047d5fe"
   },
   {
    "id": "cl-7d6e43a6cffe",
