@@ -8,6 +8,8 @@ The complex legacy ACP / Session / STS auth stack is disabled for MVP;
 only the minimal configuration under backend/mvp/ is started.
 Existing routers will be re-enabled incrementally as Phase 2+ features are added.
 """
+import asyncio
+import json
 import os
 
 # Load .env for local development (production uses environment variables directly).
@@ -25,11 +27,14 @@ setup_logging(environment=environment)
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.datastructures import Headers
 
 from core.logging import get_logger
 from middleware.correlation import CorrelationIDMiddleware
+from mvp.request_errors import validation_error_handler
 
 # MVP / Phase 2 routers
 from mvp.anthropic import router as mvp_anthropic_router
@@ -314,6 +319,77 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 # is allocated for bytes past the limit.
 MAX_BODY_BYTES = int(os.getenv("REQUEST_MAX_BODY_BYTES", 2 * 1024 * 1024))
 
+# The inference routes carry a whole conversation on every turn, so a long agent
+# session outgrows the 2 MiB that is generous for the admin API (#416). 10 MiB is
+# the request-payload limit of the API Gateway REST API in front of the default
+# production topology, which cannot be raised. Deployments that already set
+# REQUEST_MAX_BODY_BYTES keep it as the one cap unless they set this too.
+MAX_INFERENCE_BODY_BYTES = int(
+    os.getenv("REQUEST_MAX_INFERENCE_BODY_BYTES")
+    or os.getenv("REQUEST_MAX_BODY_BYTES")
+    or 10 * 1024 * 1024
+)
+# Each path's permission, as its route requires it.
+_INFERENCE_PERMISSIONS = {
+    "/v1/messages": "messages:send",
+    "/v1/chat/completions": "messages:send",
+    "/openai/v1/responses": "responses:send",
+}
+_INFERENCE_PATHS = frozenset(_INFERENCE_PERMISSIONS)
+
+
+def _too_large_body(path: str, limit: int) -> bytes:
+    """The 413 body. On inference routes it is the Anthropic / OpenAI `error`
+    envelope and names the limit and the variable that sets it."""
+    if path not in _INFERENCE_PATHS:
+        return b'{"detail":"request body too large"}'
+    message = (
+        f"request body too large: the limit for this endpoint is "
+        f"{limit} bytes (REQUEST_MAX_INFERENCE_BODY_BYTES)"
+    )
+    return json.dumps(
+        {"type": "error", "error": {"type": "request_too_large", "message": message}}
+    ).encode()
+
+
+class _BodyRefused(Exception):
+    """Raised into the app's body read, so that a partial body is never parsed."""
+
+
+async def _credential_refusal(headers, path: str) -> tuple[int, bytes] | None:
+    """`(status, body)` when the request's credential may not use `path`, else None.
+
+    The route's own dependency authenticates only after FastAPI has read and
+    parsed the whole body, so a made-up key would get the large cap and the
+    memory that goes with it. This runs once a body outgrows the small cap.
+    """
+    from mvp import authz, deps
+
+    permission = _INFERENCE_PERMISSIONS[path]
+
+    def _check() -> None:
+        user = deps._resolve_current_user(
+            headers.get("authorization"), headers.get("x-api-key")
+        )
+        if not authz.user_has_permission(user, permission):
+            raise HTTPException(status_code=403, detail=f"Missing permission: {permission}")
+
+    try:
+        await asyncio.to_thread(_check)
+    except HTTPException as exc:
+        # A client shows `authentication_error` as a bad credential.
+        kind = {401: "authentication_error", 403: "permission_error"}.get(
+            exc.status_code, "api_error"
+        )
+        error = {"type": kind, "message": str(exc.detail)}
+        return exc.status_code, json.dumps({"type": "error", "error": error}).encode()
+    except Exception:
+        # Left to propagate, FastAPI would report it as an unparseable body (400).
+        get_logger(__name__).exception("large_body_credential_check_failed")
+        error = {"type": "api_error", "message": "the credential could not be checked"}
+        return 503, json.dumps({"type": "error", "error": error}).encode()
+    return None
+
 
 class MaxBodySizeASGIMiddleware:
     """ASGI-layer body-size guard.
@@ -337,89 +413,103 @@ class MaxBodySizeASGIMiddleware:
             await self.app(scope, receive, send)
             return
 
+        path = scope.get("path", "").rstrip("/")
+        # Reads header bytes as the routes do: latin-1, first of a repeat.
+        headers = Headers(scope=scope)
+        # The body is read and parsed before authentication runs, and 10 MiB of
+        # JSON can take a few hundred MB of memory. A request carrying no
+        # credential at all will be refused anyway: it gets the small cap.
+        large = path in _INFERENCE_PATHS and (
+            "authorization" in headers or "x-api-key" in headers
+        )
+        limit = MAX_INFERENCE_BODY_BYTES if large else MAX_BODY_BYTES
+
         # Fast-path: reject an oversized Content-Length before we even
         # start reading the body.
-        headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
         declared = headers.get("content-length")
         if declared is not None:
             try:
                 declared_int = int(declared)
             except ValueError:
                 declared_int = -1
-            if declared_int > MAX_BODY_BYTES:
-                await self._reject(send)
+            if declared_int > limit:
+                await self._reject(send, path, limit)
                 return
 
         # Slow-path: streaming tally. We wrap ``receive`` so the inner
         # app sees real messages, and we fail closed the first time
         # the running total would exceed the cap.
         received_total = 0
-        capped = False
+        refusal: tuple[int, bytes] | None = None
+        verified = False
 
         async def capped_receive():
-            nonlocal received_total, capped
+            nonlocal received_total, refusal, verified
             message = await receive()
             if message["type"] == "http.request":
                 body = message.get("body", b"") or b""
                 received_total += len(body)
-                if received_total > MAX_BODY_BYTES:
-                    capped = True
-                    # Stop delivering body chunks; the app will see
-                    # end-of-body and we short-circuit with 413.
-                    return {
-                        "type": "http.request",
-                        "body": b"",
-                        "more_body": False,
-                    }
+                if received_total > limit:
+                    # Never hand over an end-of-body here: what arrived so far
+                    # may parse, and the handler would run (and bill) a request
+                    # the caller is told was refused.
+                    refusal = (413, _too_large_body(path, limit))
+                    raise _BodyRefused()
+                if large and not verified and received_total > MAX_BODY_BYTES:
+                    refusal = await _credential_refusal(headers, path)
+                    if refusal is not None:
+                        raise _BodyRefused()
+                    verified = True
             return message
 
-        # We need to send 413 as soon as we detect the breach, but the
-        # inner app has already started processing. Simplest robust
-        # approach: drain the wrapped receive until we either finish
-        # the body or trip the cap, then either forward to the app
-        # (normal path) or emit 413 ourselves (capped path).
-        async def send_413_if_capped(message):
-            if capped and message["type"] == "http.response.start":
-                # Overwrite the inner app's outgoing status.
-                message = {
-                    "type": "http.response.start",
-                    "status": 413,
-                    "headers": [
-                        (b"content-type", b"application/json"),
-                    ],
-                }
+        # FastAPI turns an exception from its body read into a response of its
+        # own, so the breach is handled on the way out as well as by `except`.
+        started = False
+
+        async def send_unless_refused(message):
+            nonlocal started
+            if refusal is None:
+                if message["type"] == "http.response.start":
+                    started = True
                 await send(message)
                 return
-            if capped and message["type"] == "http.response.body":
-                await send(
-                    {
-                        "type": "http.response.body",
-                        "body": b'{"detail":"request body too large"}',
-                        "more_body": False,
-                    }
-                )
-                return
-            await send(message)
+            if not started:
+                started = True
+                await self._respond(send, *refusal)
 
-        await self.app(scope, capped_receive, send_413_if_capped)
+        try:
+            await self.app(scope, capped_receive, send_unless_refused)
+        except Exception:
+            if refusal is None:
+                raise
+            if not started:
+                await self._respond(send, *refusal)
 
     @staticmethod
-    async def _reject(send):
+    async def _reject(send, path: str, limit: int):
+        await MaxBodySizeASGIMiddleware._respond(
+            send, 413, _too_large_body(path, limit)
+        )
+
+    @staticmethod
+    async def _respond(send, status: int, body: bytes):
         await send(
             {
                 "type": "http.response.start",
-                "status": 413,
+                "status": status,
                 "headers": [(b"content-type", b"application/json")],
             }
         )
         await send(
             {
                 "type": "http.response.body",
-                "body": b'{"detail":"request body too large"}',
+                "body": body,
                 "more_body": False,
             }
         )
 
+
+app.add_exception_handler(RequestValidationError, validation_error_handler)
 
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(MaxBodySizeASGIMiddleware)

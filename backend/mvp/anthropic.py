@@ -44,12 +44,12 @@ import os
 import re
 import time
 import uuid
-from typing import Any, AsyncGenerator, Iterator, Optional
+from typing import Annotated, Any, AsyncGenerator, Iterator, Optional
 
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, FailFast, Field, field_validator
 
 from core.logging import get_logger
 from dynamo import UserTenantsRepository
@@ -296,7 +296,7 @@ def list_models(
 
 
 # C-H (2026-04 critical sweep): Pydantic hard caps. The body-size
-# middleware (``main.MaxBodySizeMiddleware``) rejects 2 MiB+ requests
+# middleware (``main.MaxBodySizeASGIMiddleware``) rejects oversized requests
 # outright; the caps below add a second layer that refuses malformed
 # inputs that fit within the byte budget but still stress the
 # credit-reservation math or copy-on-parse memory usage.
@@ -305,7 +305,11 @@ def list_models(
 # 200,000 characters routinely. Memory is bounded by the request body cap in
 # `main.py`, input size by the model's context window, and cost by the credit
 # reservation below.
-_MAX_MESSAGES = 500                   # absurd-upper-bound guard
+# #416: the Anthropic Messages API's own documented limit. A long agent session
+# passes 500 messages within hours, and once it does even the compaction call that
+# would shorten it is refused. Memory is bounded by the request body cap in
+# `main.py`, not by this count.
+_MAX_MESSAGES = 100_000
 _MAX_STOP_SEQUENCES = 4               # Bedrock Converse limit
 _MAX_STOP_SEQUENCE_CHARS = 64
 
@@ -362,7 +366,11 @@ class AnthropicMessagesRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     model: str = Field(min_length=1, max_length=256)
-    messages: list[AnthropicMessage] = Field(max_length=_MAX_MESSAGES)
+    # `FailFast`: a list of 100,000 bad items would otherwise build an error
+    # object for every one of them.
+    messages: Annotated[list[AnthropicMessage], FailFast()] = Field(
+        max_length=_MAX_MESSAGES
+    )
     # #395: this field-level bound is NOT a per-model fact — it cannot be, since
     # which model applies is not known until `resolve_bedrock_model` runs further
     # down, after Pydantic has already parsed the body. It exists only to guard
@@ -380,9 +388,9 @@ class AnthropicMessagesRequest(BaseModel):
     temperature: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     top_p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     top_k: Optional[int] = Field(default=None, ge=1, le=500)
-    stop_sequences: Optional[list[str]] = Field(
-        default=None, max_length=_MAX_STOP_SEQUENCES
-    )
+    stop_sequences: Optional[
+        Annotated[list[str], Field(max_length=_MAX_STOP_SEQUENCES), FailFast()]
+    ] = None
     system: Optional[Any] = None
     stream: bool = False
 

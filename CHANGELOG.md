@@ -36,6 +36,12 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
+- **Long agent sessions are no longer refused (#416).** `/v1/messages` accepts up to
+  100,000 messages (was 500), the Anthropic Messages API's own limit, and a request that
+  fails validation there is a `400 invalid_request_error` rather than a `422` that echoes
+  the input. The inference routes' body cap is 10 MiB
+  (`REQUEST_MAX_INFERENCE_BODY_BYTES`; other routes stay at 2 MiB), and its `413` names
+  the limit.
 - **A turn with more than 200,000 characters is no longer refused (#417).** The
   per-message and `system` character cap on `/v1/messages` is removed: the Messages API
   has none. Size is bounded by the request body cap and the model's context window, the
