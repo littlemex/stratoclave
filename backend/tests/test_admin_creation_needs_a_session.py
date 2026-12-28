@@ -96,3 +96,44 @@ def test_an_api_key_cannot_create_a_team_lead(reached):
     with pytest.raises(HTTPException) as caught:
         _create("team_lead", _actor("api_key"))
     assert caught.value.status_code == 403
+
+
+@pytest.mark.parametrize("role, kind, expected", [
+    ("team_lead", "api_key", 403), ("user", "api_key", 201), ("team_lead", "jwt", 201),
+])
+def test_an_sso_invite_cannot_be_a_keys_way_to_a_role(monkeypatch, role, kind, expected):
+    """The invited role is written at the invitee's first sign-in."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import mvp.admin_sso_invites as invites
+    import mvp.authz as authz
+    from mvp.deps import get_current_user
+
+    written = []
+
+    class _Invites:
+        def get(self, email):
+            return None
+
+        def invite(self, **fields):
+            written.append(fields["invited_role"])
+            return {**fields, "invited_at": "2026-01-01T00:00:00+00:00"}
+
+    class _Accounts:
+        def get(self, account_id):
+            return {"account_id": account_id}
+
+    monkeypatch.setattr(invites, "SsoPreRegistrationsRepository", _Invites)
+    monkeypatch.setattr(invites, "TrustedAccountsRepository", _Accounts)
+    monkeypatch.setattr(authz, "_get_permissions_for_role", lambda r: ["accounts:*"])
+    actor = _actor(kind)
+    if kind == "api_key":
+        actor = replace(actor, key_scopes=["accounts:create"])
+    app = FastAPI()
+    app.include_router(invites.router)
+    app.dependency_overrides[get_current_user] = lambda: actor
+    r = TestClient(app).post(invites.router.prefix, json={
+        "email": "n@example.com", "account_id": "0" * 12, "invited_role": role})
+    assert r.status_code == expected, r.text
+    assert written == ([] if expected == 403 else [role])

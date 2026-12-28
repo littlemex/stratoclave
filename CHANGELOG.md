@@ -45,7 +45,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 - Creating an admin user now requires an interactive session, as changing a role already
   does. An API key is refused with 403.
 - An API key can no longer create an admin or team_lead user, or change a user's role by
-  any route (403). It can still create plain users.
+  any route, SSO invites included (403). It can still create and invite plain users. Review
+  unconsumed `team_lead` invites after upgrading.
 - **Long agent sessions are no longer refused (#416).** `/v1/messages` accepts up to
   100,000 messages (was 500), the Anthropic Messages API's own limit, and a request that
   fails validation there is a `400 invalid_request_error` rather than a `422` that echoes

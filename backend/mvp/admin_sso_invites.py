@@ -130,6 +130,13 @@ def create_invite(
     body: CreateSsoInviteRequest,
     actor: AuthenticatedUser = Depends(require_permission("accounts:create")),
 ) -> SsoInviteItem:
+    # The invited role is given at first sign-in, so the rule for giving a role
+    # applies here: an API key invites plain users only.
+    if body.invited_role != "user" and actor.auth_kind == "api_key":
+        raise HTTPException(
+            status_code=403,
+            detail=f"Inviting a {body.invited_role} requires an interactive session, not an API key",
+        )
     # Verify that the target trusted_account is registered.
     ta_repo = TrustedAccountsRepository()
     if not ta_repo.get(body.account_id):
