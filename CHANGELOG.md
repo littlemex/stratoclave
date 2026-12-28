@@ -87,6 +87,11 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   the user routes, and can no longer create, change or delete SSO invites or trusted accounts
   (403). It can still create plain users. `EXPOSE_TEMPORARY_PASSWORD` applies to interactive
   sessions only. Review existing invites and trusted accounts after upgrading.
+  (403). It can still create plain users. Review existing invites and trusted accounts after
+  upgrading.
+- The OpenAI-shaped routes reserve for model input outside `input` and `messages` that
+  the upstream is sent (output schemas, stored-prompt variables, refusals, `functions`,
+  `prediction`).
 - **Long agent sessions are no longer refused (#416).** `/v1/messages` accepts up to
   100,000 messages (was 500), the Anthropic Messages API's own limit, and a request that
   fails validation there is a `400 invalid_request_error` rather than a `422` that echoes

@@ -327,6 +327,13 @@ def _estimate_reservation_tokens(body: OpenAIResponsesRequest) -> int:
     if tools:
         chars += _utf8_len(json.dumps(tools, ensure_ascii=False))
 
+    # The request is forwarded whole: a structured-output schema (`text`) and a
+    # stored prompt's variables (`prompt`) are model input too.
+    text = getattr(body, "text", None)
+    if isinstance(text, dict):
+        chars += _utf8_len(json.dumps(text, ensure_ascii=False))
+    chars += _input_text_chars(getattr(body, "prompt", None))
+
     multiplier = _reasoning_multiplier(body)
 
     return max(
