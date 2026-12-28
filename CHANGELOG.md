@@ -42,6 +42,12 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   system messages (#433).
 - A malformed `image` source on `/v1/messages`, or a `function` that is not an object on
   `/v1/chat/completions`, is a 400 instead of a 500.
+- Creating an admin user now requires an interactive session, as changing a role already
+  does. An API key is refused with 403.
+- An API key can no longer create an admin or team_lead user or change a user's role through
+  the user routes, and can no longer create, change or delete SSO invites or trusted accounts
+  (403). It can still create plain users. Review existing invites and trusted accounts after
+  upgrading.
 - **Long agent sessions are no longer refused (#416).** `/v1/messages` accepts up to
   100,000 messages (was 500), the Anthropic Messages API's own limit, and a request that
   fails validation there is a `400 invalid_request_error` rather than a `422` that echoes

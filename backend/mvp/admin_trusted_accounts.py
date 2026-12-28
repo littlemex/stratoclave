@@ -21,11 +21,14 @@ from dynamo import (
 )
 from limits import MAX_TOKEN_CREDIT
 
-from .authz import log_audit_event, require_permission
+from .authz import log_audit_event, refuse_api_key_writes, require_permission
 from .deps import AuthenticatedUser
 
 
-router = APIRouter(prefix="/api/mvp/admin/trusted-accounts", tags=["mvp-admin-sso"])
+router = APIRouter(
+    prefix="/api/mvp/admin/trusted-accounts", tags=["mvp-admin-sso"],
+    dependencies=[Depends(refuse_api_key_writes)],
+)
 
 
 ProvisioningPolicy = Literal["invite_only", "auto_provision"]
