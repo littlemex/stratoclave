@@ -2325,7 +2325,9 @@ def _err_400(reason: str) -> HTTPException:
     )
 
 
-def _err_403(reason: str, *, model: Optional[str] = None) -> HTTPException:
+def _err_403(
+    reason: str, *, model: Optional[str] = None, unservable: bool = False
+) -> HTTPException:
     """403 for an authorization failure (e.g. a VSR pin outside the allowlist).
 
     `model` is the name of the refused model (#408)."""
@@ -2338,13 +2340,19 @@ def _err_403(reason: str, *, model: Optional[str] = None) -> HTTPException:
                             "administrator to grant it",
         SCOPE_NOT_ALLOWED: "runs in a region scope this tenant or user has not "
                            "allowed; ask an administrator to allow the scope",
-        "model_pin_not_allowed": "cannot be pinned here; drop the pin, or ask an "
+        "model_pin_not_allowed": "is pinned for this request but cannot be pinned "
+                                 "here; if you sent a model pin, drop it, or ask an "
                                  "administrator to allow the model",
     }
     detail = {"type": "forbidden", "reason": reason}
     if model is not None and reason in ways_out:
         detail["model"] = model
         detail["message"] = f"model {model!r} {ways_out[reason]}"
+        if unservable:
+            detail["message"] = (
+                f"no model this key or tenant may use for {model!r} can be served on "
+                "this route; use the route the model is offered on, or ask an "
+                "administrator to allow one that this route serves")
     return HTTPException(status_code=403, detail=detail)
 
 
@@ -3612,7 +3620,7 @@ def _resolve_candidate_chain(
         # and then re-admitted here as a fallback.
         logger.info("no_servable_candidate", tenant_id=_tenant_id,
                     requested_model=requested_model, wire_protocol=wire_protocol)
-        raise _err_403(MODEL_NOT_ALLOWED, model=requested_model)
+        raise _err_403(MODEL_NOT_ALLOWED, model=requested_model, unservable=True)
 
     if required_max_output_tokens is None and required_thinking_type is None:
         return servable

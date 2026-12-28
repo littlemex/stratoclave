@@ -50,7 +50,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 ### Fixed
 
 - A 403 that refuses a model now carries `model` and a `message` saying what would change
-  it, instead of only a `reason` (#408).
+  it, instead of only a `reason` (#408). On `/v1/messages` the `error.message` of these
+  refusals is now that sentence, not the reason code: match `detail.reason` instead.
 - On the OpenAI-compatible transport, a response that ends without reporting usage is
   treated as an unobserved outcome instead of a zero-token charge, and a streamed
   Responses call that fails after it was sent is no longer refunded as never sent.

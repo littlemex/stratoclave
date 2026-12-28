@@ -29,3 +29,15 @@ def test_every_model_refusal_passes_the_model():
     calls = re.findall(r"raise _err_403\(([^)]*)\)", inspect.getsource(_pipeline))
     assert [c for c in calls
             if "identity_not_provisioned" not in c and "model=" not in c] == []
+
+
+def test_a_pin_refusal_does_not_assume_the_caller_set_the_pin():
+    """The gateway's own routing pins models too."""
+    message = _pipeline._err_403("model_pin_not_allowed", model="m").detail["message"]
+    assert "if you sent a model pin" in message
+
+
+def test_nothing_servable_on_the_route_is_not_reported_as_a_disallowed_model():
+    detail = _pipeline._err_403(MODEL_NOT_ALLOWED, model="m", unservable=True).detail
+    assert detail["reason"] == MODEL_NOT_ALLOWED
+    assert "can be served on this route" in detail["message"]
