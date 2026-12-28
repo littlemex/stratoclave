@@ -337,3 +337,51 @@ def test_the_router_reports_an_unobserved_attempt_to_the_hold(env, monkeypatch, 
         "messages": [{"role": "user", "content": "hi"}]})
 
     assert not remaining and bool(held) is kept
+
+
+@pytest.mark.parametrize("last, held_states", [("ok", 0), ("throttled", 1)])
+def test_an_uncapped_key_after_an_unobserved_attempt(env, monkeypatch, last, held_states):
+    """A key with no cap: a success ends as usual, a failure keeps the reservation."""
+    from datetime import datetime, timedelta, timezone
+
+    import mvp._money as money
+    import mvp.routing.infrarouter as router
+    from dynamo import ApiKeysRepository
+    from mvp.routing.types import Target
+
+    monkeypatch.setenv("STRATOCLAVE_UNOBSERVED_HOLDS", "1")
+    _, plain = ApiKeysRepository().create(
+        user_id=USER, name="uncapped", scopes=["messages:send"],
+        expires_at=(datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
+        created_by=USER)
+    _install(env, monkeypatch, True, "ok")
+    remaining = ["server_error", "throttled", last] if last == "throttled" else ["server_error", "ok"]
+
+    def attempt(**kwargs):
+        step = remaining.pop(0)
+        if step == "throttled":
+            raise _converse_error("ThrottlingException", 429)
+        return _converse_stream(step)(**kwargs)
+
+    env.upstream.converse_stream.side_effect = attempt
+    real_chain = router.resolve_chain
+
+    def two_targets(*a, **kw):
+        chain = real_chain(*a, **kw)
+        first = chain.targets[0]
+        other = Target(**{**first.__dict__, "region": "us-east-2"})
+        return type(chain)(**{**chain.__dict__, "targets": type(chain.targets)([first, other])})
+
+    monkeypatch.setattr(router, "resolve_chain", two_targets)
+    monkeypatch.setattr(router, "_cooldowns", {})
+    held = []
+    real = money.Hold._keep_reservation
+    monkeypatch.setattr(money.Hold, "_keep_reservation",
+                        lambda self, state: (held.append(state), real(self, state))[1])
+
+    r = env.client.post("/v1/messages", headers=_auth(plain), json={
+        "model": "widget-a", "stream": True, "max_tokens": 4000,
+        "messages": [{"role": "user", "content": "hi"}]})
+
+    assert r.status_code == 200 and not remaining
+    assert len(held) == held_states
