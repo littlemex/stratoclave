@@ -502,6 +502,10 @@ def _unsized_context(payload: dict) -> Optional[str]:
         if isinstance(item, dict) and "id" in item and not (
                 item.get("type") or item.get("role") or item.get("content")):
             return "item_reference"
+        # So does a reasoning item that does not carry its reasoning.
+        if isinstance(item, dict) and item.get("type") == "reasoning" and "id" in item \
+                and not (item.get("content") or item.get("encrypted_content")):
+            return "item_reference"
     pending = [items]
     while pending:
         value = pending.pop()
@@ -1127,6 +1131,8 @@ async def _stream_response(
         try:
             auth = await _openai_auth(entry.bedrock_region)
             sent = True
+            # About to reach the provider transport; see the non-streaming path.
+            hold.provider_call_starting()
             async with client.stream(
                 "POST", "/responses", json=payload, headers=auth,
             ) as resp:

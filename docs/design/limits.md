@@ -48,8 +48,9 @@ the reservation it admits: where the pool's bound is not enforced, the reservati
 estimate. A call that left for the provider and ended with no usage stays charged to the key at its
 reservation, and so does a reservation that never ends on a tenant without a pool, or one
 whose settle gives up after repeated write conflicts (`key_budget_update_failed`). Nothing
-returns it on a timer. With a pool, the pool's reaper returns a key's reservation only for
-a call that never left.
+returns it on a timer. With a pool, the pool's reaper returns a key's reservation when the
+hold records no departure. That is a call that never left, and also one that left whose
+process died before any ending, or whose departure mark could not be written.
 
 ## 2. Why the units differ, and why only one of them is a ceiling
 

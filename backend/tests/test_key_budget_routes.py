@@ -206,6 +206,7 @@ def test_a_replacement_keeps_the_counter_alive_as_long_as_itself(env):
     {"tools": [{"type": "web_search"}]},
     {"background": True},
     {"tools": [{"type": "function", "name": "f"}, {"type": "file_search"}]},
+    {"input": [{"type": "reasoning", "id": "rs_x", "summary": []}]},
 ])
 def test_a_capped_key_cannot_bill_context_the_gateway_cannot_see(env, fields):
     _, plain = _capped_root(BIG)
@@ -245,3 +246,23 @@ def test_an_image_the_provider_holds_or_fetches_is_unsized(part):
     from mvp.openai_responses import _unsized_context
 
     assert _unsized_context({"input": [{"role": "user", "content": [part]}]})
+
+
+_USER_TURN = {"role": "user", "content": "hi"}
+
+
+@pytest.mark.parametrize("fields", [
+    {"web_search_options": {}},
+    {"tools": [{"type": "web_search"}]},
+    {"messages": [{"role": "user", "content": [{"type": "file", "file": {"file_id": "f_x"}}]}]},
+    {"messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}]},
+    {"messages": [_USER_TURN, {"role": "assistant", "audio": {"id": "audio_x"}}, _USER_TURN]},
+])
+def test_a_capped_key_cannot_bill_unseen_context_through_chat(env, fields):
+    _, plain = _capped_root(BIG)
+    r = env.client.post("/v1/chat/completions", headers=_auth(plain), json={
+        "model": "widget-r", "messages": [_USER_TURN], **fields})
+    assert r.status_code == 400, r.text
+    assert "capped key" in r.text
+    assert env.reserved == []

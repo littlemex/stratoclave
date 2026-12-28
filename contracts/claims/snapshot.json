@@ -1,7 +1,7 @@
 {
  "_": "Standing set ratchet over claim identities (CONTRACT-claim-coverage, C2/C3/B8). A claim id may leave `claims` only by moving to `retired` with a typed disposition; append-mostly, checked by backend/tests/test_claim_obligations_ratchet.py.",
  "claims": {
-  "cl-941a169f5d6b": {
+  "cl-0aacf1b0c8ea": {
    "first_seen": "added by #347: a cut call stays charged to the key (C6.18)"
   },
   "cl-9bf92ad4ca60": {
