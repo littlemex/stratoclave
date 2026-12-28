@@ -256,10 +256,18 @@ def _forwarded_extra_chars(body) -> int:
     for m in body.messages:
         values.append(getattr(m, "refusal", None))
         values.append(getattr(m, "function_call", None))
+        values.append(getattr(m, "name", None))
+        values.append(getattr(m, "reasoning_content", None))
         if isinstance(m.content, list):
-            values.extend(
-                part.get("refusal") for part in m.content if isinstance(part, dict)
-            )
+            for part in m.content:
+                if isinstance(part, dict):
+                    values.append(part.get("refusal"))
+                    values.append(part.get("file"))
+        # A call with no `function` object (a `custom` one) is not counted above.
+        values.extend(
+            tc for tc in m.tool_calls or []
+            if not (isinstance(tc, dict) and isinstance(tc.get("function"), dict))
+        )
     return sum(
         _utf8_len(json.dumps(v, ensure_ascii=False)) for v in values if v is not None
     )

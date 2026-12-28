@@ -46,3 +46,20 @@ def test_chat_fields_reserved_when_the_whole_request_is_sent(fields):
     assert _chat_input_chars(body, whole_request=True) >= 90_000
     # The Converse transport sends none of them.
     assert _chat_input_chars(body, whole_request=False) < 1_000
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"role": "assistant", "tool_calls": [
+            {"id": "c", "type": "custom", "custom": {"name": "f", "input": _BIG}}]},
+        {"role": "user", "content": "a", "name": _BIG},
+        {"role": "assistant", "reasoning_content": _BIG},
+        {"role": "user", "content": [{"type": "file", "file": {"file_data": _BIG}}]},
+    ],
+    ids=["custom-tool-call", "name", "reasoning_content", "file-part"],
+)
+def test_other_message_fields_that_are_forwarded(message):
+    body = ChatCompletionsRequest.model_validate({"model": "m", "messages": [message]})
+    assert _chat_input_chars(body, whole_request=True) >= 90_000
+    assert _chat_input_chars(body, whole_request=False) < 1_000
