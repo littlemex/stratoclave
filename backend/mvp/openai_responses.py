@@ -245,7 +245,6 @@ class OpenAIResponsesRequest(BaseModel):
             for item in v:
                 if not isinstance(item, dict):
                     continue
-                # Or nested under content[].
                 content = item.get("content")
                 blocks = content if isinstance(content, list) else None
                 # Walk the text-bearing blocks, enforce per-block + aggregate caps.
