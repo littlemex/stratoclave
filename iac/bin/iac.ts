@@ -18,6 +18,7 @@ import {
   ALB_IDLE_TIMEOUT_SECONDS,
   APIGW_STREAM_MAX_SECONDS,
 } from '../lib/_common';
+import { applyIamGuardrails, resolveIamGuardrails } from '../lib/iam-guardrails';
 import { resolveRegionConfig } from '../lib/region-config';
 import {
   resolveEntryConfig,
@@ -1438,6 +1439,8 @@ new BackendConfigStack(app, stackName(prefix, 'config'), {
 cdk.Tags.of(app).add('Project', 'Stratoclave');
 cdk.Tags.of(app).add('Prefix', prefix);
 cdk.Tags.of(app).add('ManagedBy', 'CDK');
+
+applyIamGuardrails(app, resolveIamGuardrails(process.env));
 
 // --- cdk-nag (AWS Solutions) — run on every synth.
 // Opt-out only with CDK_NAG=off for the odd debugging session; default is on
