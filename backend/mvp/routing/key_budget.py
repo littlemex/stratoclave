@@ -85,6 +85,12 @@ def keep_until(budget_id: str, expires_at: int) -> None:
             raise
 
 
+def read_figures(budget_id: str) -> Optional[tuple[int, int]]:
+    """`(limit, used)`, or `None` once the counter has expired."""
+    item = table().get_item(Key=key(budget_id), ConsistentRead=True).get("Item")
+    return None if item is None else (int(item["limit_microusd"]), int(item["used"]))
+
+
 def read_limit_microusd(budget_id: str) -> Optional[int]:
     item = table().get_item(Key=key(budget_id), ConsistentRead=True).get("Item")
     return None if item is None else int(item["limit_microusd"])

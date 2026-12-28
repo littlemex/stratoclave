@@ -284,3 +284,44 @@ def test_a_capped_key_cannot_pick_a_dearer_service_tier(env, url, scope, body):
     assert r.status_code == 400, r.text
     assert "service_tier" in r.text
     assert env.reserved == []
+
+
+def test_what_a_run_spent_is_readable_after_its_key_is_revoked(env):
+    _, root = _root_key()
+    run = _derive(env, root, budget_microusd=BIG).json()
+    assert _messages(env, run["plaintext_key"], "widget-a").status_code == 200
+    spent = _used(run["plaintext_key"])
+    url = f"{KEYS}/by-key-id/{run['key_id']}"
+    assert env.client.delete(url, headers=_auth(root)).status_code in (204, 403)
+    from dynamo import ApiKeysRepository
+
+    ApiKeysRepository().revoke(
+        _item(run["plaintext_key"])["key_hash"], actor_user_id=USER)
+
+    r = env.client.get(url, headers=_auth(root))
+    assert r.status_code == 200, r.text
+    assert r.json()["revoked_at"]
+    assert r.json()["budget_microusd"] == BIG
+    assert r.json()["budget_used_microusd"] == spent > 0
+
+
+def test_a_key_without_a_cap_reports_no_spend_figure(env):
+    item, root = _root_key()
+    r = env.client.get(f"{KEYS}/by-key-id/{item['key_id']}", headers=_auth(root))
+    assert r.json()["budget_microusd"] is None
+    assert r.json()["budget_used_microusd"] is None
+
+
+def test_an_api_key_reads_spend_only_for_itself_and_keys_it_derived(env):
+    _, root = _root_key()
+    reader = _derive(env, root, budget_microusd=BIG,
+                     scopes=["apikeys:read-self"]).json()
+    other = _derive(env, root, budget_microusd=BIG).json()
+
+    def read(key_id):
+        return env.client.get(f"{KEYS}/by-key-id/{key_id}",
+                              headers=_auth(reader["plaintext_key"])).json()
+
+    assert read(reader["key_id"])["budget_microusd"] == BIG
+    assert read(other["key_id"])["budget_microusd"] is None
+    assert read(other["key_id"])["budget_used_microusd"] is None

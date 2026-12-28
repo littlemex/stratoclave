@@ -152,6 +152,11 @@ class ApiKeySummary(BaseModel):
     # this model ever carrying `parent_key_hash`/`ancestor_hashes`
     # themselves (raw key_hash enumeration risk -- P0-2').
     derivations_remaining: int = 0
+    # #347: this key's own dollar cap and what has been charged to it, including
+    # requests still in flight. Filled by the single-key read only; `None` for a
+    # key without a cap. Replacements and rotations of a key share one figure.
+    budget_microusd: Optional[int] = None
+    budget_used_microusd: Optional[int] = None
 
 
 class ApiKeyList(BaseModel):
@@ -627,7 +632,15 @@ def get_my_api_key_by_key_id(
     if not item:
         # Unify with 404 for non-owners (enumeration defense).
         raise HTTPException(status_code=404, detail="api key not found")
-    return ApiKeySummary(**api_key_to_public_dict(item))
+    summary = ApiKeySummary(**api_key_to_public_dict(item))
+    # A key sees spend only for itself and the keys it derived.
+    own = user.auth_kind != "api_key" or user.api_key_hash in (
+        item.get("key_hash"), *(item.get("ancestor_hashes") or []))
+    if item.get("budget_id") and own:
+        figures = key_budget.read_figures(str(item["budget_id"]))
+        if figures is not None:
+            summary.budget_microusd, summary.budget_used_microusd = figures
+    return summary
 
 
 @router.delete("/by-key-id/{key_id:path}")
