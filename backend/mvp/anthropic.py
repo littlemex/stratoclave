@@ -946,7 +946,8 @@ def _estimate_reservation_tokens(body: AnthropicMessagesRequest) -> int:
     """
     char_count = 0
     for msg in body.messages:
-        char_count += _content_text_chars(_convert_content_blocks(msg.content))
+        if msg.role in ("user", "assistant"):  # others are not forwarded
+            char_count += _content_text_chars(_convert_content_blocks(msg.content))
     char_count += _content_text_chars(_convert_system(body.system) or [])
 
     # Rough heuristic: 3 chars per token (conservative for mixed JP/EN text).

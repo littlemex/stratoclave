@@ -172,3 +172,21 @@ def test_reservation_counts_a_block_without_a_type_as_it_is_sent(block):
 )
 def test_reservation_ignores_blocks_that_are_not_forwarded(content, extra):
     assert _estimate_reservation_tokens(_request(content, **extra)) == 1024
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"type": "image", "source": {"type": "url", "url": "http://x"}},
+        {"type": "redacted_thinking", "data": "!!"},
+        {"type": "text", "text": "x" * 90_000},
+    ],
+    ids=["url-image", "bad-redacted", "text"],
+)
+def test_reservation_skips_messages_that_are_not_forwarded(block):
+    body = AnthropicMessagesRequest(
+        model="claude",
+        max_tokens=100,
+        messages=[{"role": "system", "content": [block]}, {"role": "user", "content": "hi"}],
+    )
+    assert _estimate_reservation_tokens(body) == 1024
