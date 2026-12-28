@@ -285,9 +285,21 @@ _REASONING_MULTIPLIERS: dict[str, int] = {
 }
 
 
+# Base64 payloads, by the item or part type that carries them. Their length says
+# nothing about their tokens, so each reserves a fixed figure instead.
+_BINARY_KEYS = {
+    "input_image": "image_url",
+    "computer_screenshot": "image_url",
+    "input_file": "file_data",
+    "image_generation_call": "result",
+}
+_BINARY_PART_CHARS = 4_800          # about 1,600 tokens at chars // 3
+
+
 def _input_text_chars(value: Any) -> int:
     """Characters of every string in a Responses `input`: items keep text under
-    many keys, so all are counted. `encrypted_content` is opaque and is not.
+    many keys, so all are counted. `encrypted_content` is opaque and is not, and
+    an image or file counts `_BINARY_PART_CHARS`.
 
     Walked with a list rather than by recursion: the nesting is the caller's."""
     total = 0
@@ -299,7 +311,13 @@ def _input_text_chars(value: Any) -> int:
         elif isinstance(item, list):
             pending.extend(item)
         elif isinstance(item, dict):
-            pending.extend(v for k, v in item.items() if k != "encrypted_content")
+            kind = item.get("type")
+            binary = _BINARY_KEYS.get(kind) if isinstance(kind, str) else None
+            if binary is not None:
+                total += _BINARY_PART_CHARS
+            pending.extend(
+                v for k, v in item.items() if k not in ("encrypted_content", binary)
+            )
     return total
 
 

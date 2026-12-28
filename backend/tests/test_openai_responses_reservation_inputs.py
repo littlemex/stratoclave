@@ -28,3 +28,27 @@ def test_reservation_counts_forwarded_text(fields):
         {"model": "m", "max_output_tokens": 100, **fields}
     )
     assert _estimate_reservation_tokens(body) >= 90_000 // 3
+
+
+_DATA = "data:image/png;base64," + "A" * 1_400_000
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"type": "function_call_output", "call_id": "c",
+         "output": [{"type": "input_image", "image_url": _DATA}]},
+        {"type": "function_call_output", "call_id": "c",
+         "output": [{"type": "input_file", "filename": "a.pdf", "file_data": _DATA}]},
+        {"type": "computer_call_output", "call_id": "c",
+         "output": {"type": "computer_screenshot", "image_url": _DATA}},
+        {"type": "image_generation_call", "id": "i", "result": "A" * 1_400_000},
+    ],
+    ids=["input_image", "input_file", "screenshot", "generated-image"],
+)
+def test_binary_data_reserves_a_fixed_amount_not_its_length(item):
+    body = OpenAIResponsesRequest.model_validate(
+        {"model": "m", "max_output_tokens": 100, "input": [item] * 6}
+    )
+    # Six of them, about 1,600 tokens each.
+    assert 9_000 <= _estimate_reservation_tokens(body) <= 12_000
