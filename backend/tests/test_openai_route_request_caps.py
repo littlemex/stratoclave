@@ -3,6 +3,8 @@
 """
 from __future__ import annotations
 
+import pytest
+
 from mvp.chat_completions import ChatCompletionsRequest
 from mvp.openai_responses import OpenAIResponsesRequest, _estimate_reservation_tokens
 
@@ -55,3 +57,20 @@ def test_deeply_nested_input_does_not_overflow_the_counter():
     for _ in range(5_000):
         nested = {"content": nested}
     assert _estimate_reservation_tokens(_responses([nested])) >= 10_000
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [{"role": "tool", "tool_call_id": "t", "content": [{"data": "x" * 90_000}]}],
+        [{"role": "assistant", "content": None, "tool_calls": [
+            {"id": "t", "type": "function",
+             "function": {"name": "f", "arguments": {"data": "x" * 90_000}}}]}],
+    ],
+    ids=["tool-content-as-json", "object-arguments"],
+)
+def test_chat_reservation_counts_what_is_forwarded_as_json(messages):
+    from mvp.chat_completions import ChatCompletionsRequest, _chat_input_chars
+
+    body = ChatCompletionsRequest(model="m", messages=messages)
+    assert _chat_input_chars(body) >= 90_000

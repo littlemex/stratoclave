@@ -248,6 +248,32 @@ def _refuse_non_object_functions(body) -> None:
             _function_of(entry)
 
 
+def _chat_input_chars(body) -> int:
+    """Characters of input text the reservation is sized from."""
+    char_count = 0
+    for m in body.messages:
+        if isinstance(m.content, str):
+            char_count += len(m.content)
+        elif m.role == "tool" and m.content is not None:
+            char_count += len(json.dumps(m.content))  # forwarded as its JSON
+        elif isinstance(m.content, list):
+            for part in m.content:
+                if isinstance(part, dict):
+                    text = part.get("text", "")
+                    if isinstance(text, str):
+                        char_count += len(text)
+        if m.tool_calls:
+            for tc in m.tool_calls:
+                fn = tc.get("function", {}) if isinstance(tc, dict) else {}
+                if not isinstance(fn, dict):
+                    continue  # refused further down, with a 400
+                args = fn.get("arguments", "")
+                char_count += len(args if isinstance(args, str) else json.dumps(args))
+    if body.tools:
+        char_count += sum(len(json.dumps(t)) for t in body.tools)
+    return char_count
+
+
 def _convert_chat_messages(
     messages: list[ChatMessage],
 ) -> tuple[list[dict[str, Any]], Optional[list[dict[str, str]]]]:
@@ -679,25 +705,7 @@ def chat_completions(
                 "code": "max_tokens_exceeds_model_limit",
             }})
 
-    char_count = 0
-    for m in body.messages:
-        if isinstance(m.content, str):
-            char_count += len(m.content)
-        elif isinstance(m.content, list):
-            for part in m.content:
-                if isinstance(part, dict):
-                    text = part.get("text", "")
-                    if isinstance(text, str):
-                        char_count += len(text)
-        if m.tool_calls:
-            for tc in m.tool_calls:
-                fn = tc.get("function", {}) if isinstance(tc, dict) else {}
-                if not isinstance(fn, dict):
-                    continue  # refused further down, with a 400
-                args = fn.get("arguments", "")
-                char_count += len(args) if isinstance(args, str) else 0
-    if body.tools:
-        char_count += sum(len(json.dumps(t)) for t in body.tools)
+    char_count = _chat_input_chars(body)
     input_est = max(char_count // 3, 0)
     # `max_tokens` defaults to 4096, so it is ALWAYS set; a caller using the modern
     # OpenAI spelling sends `max_completion_tokens`, which arrives as an extra
