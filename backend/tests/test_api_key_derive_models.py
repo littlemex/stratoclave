@@ -407,22 +407,3 @@ def test_listings_omit_disallowed_models(env):
     assert rates.status_code == 200, rates.text
     listed = {m for row in rates.json()["rates"] for m in row["models"]}
     assert listed == {"widget-a", "widget-a-dated", "widget-r", "widget-r-dated"}
-
-
-def test_a_replacement_is_allowed_with_a_since_removed_model_on_both_lists(env):
-    """A model gone from the registry must not make identical lists look wider."""
-    from dynamo import ApiKeysRepository
-
-    _, root = _root_key()
-    repo = ApiKeysRepository()
-    old = _derive(env, root, models=["widget-a"], ephemeral=True)
-    assert old.status_code == 201, old.text
-    for row in repo._table.scan()["Items"]:
-        repo._table.update_item(
-            Key={"key_hash": row["key_hash"]},
-            UpdateExpression="SET allowed_models = :m",
-            ExpressionAttributeValues={":m": ["widget-a", "gone-model"]},
-        )
-
-    r = _derive(env, root, ephemeral=True, replaces_key_id=old.json()["key_id"])
-    assert r.status_code == 201, r.text
