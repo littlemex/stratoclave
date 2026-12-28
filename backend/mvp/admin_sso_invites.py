@@ -23,11 +23,14 @@ from dynamo import (
 )
 from limits import MAX_TOKEN_CREDIT
 
-from .authz import log_audit_event, require_permission
+from .authz import log_audit_event, refuse_api_key_writes, require_permission
 from .deps import AuthenticatedUser
 
 
-router = APIRouter(prefix="/api/mvp/admin/sso-invites", tags=["mvp-admin-sso"])
+router = APIRouter(
+    prefix="/api/mvp/admin/sso-invites", tags=["mvp-admin-sso"],
+    dependencies=[Depends(refuse_api_key_writes)],
+)
 
 
 InvitedRole = Literal["user", "team_lead"]
@@ -130,13 +133,6 @@ def create_invite(
     body: CreateSsoInviteRequest,
     actor: AuthenticatedUser = Depends(require_permission("accounts:create")),
 ) -> SsoInviteItem:
-    # The invited role is given at first sign-in, so the rule for giving a role
-    # applies here: an API key invites plain users only.
-    if body.invited_role != "user" and actor.auth_kind == "api_key":
-        raise HTTPException(
-            status_code=403,
-            detail=f"Inviting a {body.invited_role} requires an interactive session, not an API key",
-        )
     # Verify that the target trusted_account is registered.
     ta_repo = TrustedAccountsRepository()
     if not ta_repo.get(body.account_id):

@@ -99,7 +99,7 @@ def test_an_api_key_cannot_create_a_team_lead(reached):
 
 
 @pytest.mark.parametrize("role, kind, expected", [
-    ("team_lead", "api_key", 403), ("user", "api_key", 201), ("team_lead", "jwt", 201),
+    ("team_lead", "api_key", 403), ("user", "api_key", 403), ("team_lead", "jwt", 201),
 ])
 def test_an_sso_invite_cannot_be_a_keys_way_to_a_role(monkeypatch, role, kind, expected):
     """The invited role is written at the invitee's first sign-in."""
