@@ -2,6 +2,11 @@
  "_comment": "Every guarantee-shaped sentence in README.md, docs/SCOPE.md and docs/design/hard-ceiling.md, with the reason it may say that. Enforced by backend/tests/test_claims_are_anchored.py (contract C10). contract:<clause> resolves in docs/design/CONTRACTS.md; evidence:<text> appears in docs/EVIDENCE.md; boundary:<why> requires the sentence to carry its own limit; descriptive:<why> means it makes no claim about this gateway; debt:<clause> means it is true as qualified and the clause is what would make it unconditional.",
  "claims": [
   {
+   "id": "cl-453e0a8f9f81",
+   "claim": "Every other permission is refused to it, whatever scopes it inherited.",
+   "anchor": "contract:C6.17@61f68bde"
+  },
+  {
    "id": "cl-7d6e43a6cffe",
    "claim": "The ledger's transitions carry **Z3-checked invariants showing that the modelled reserve → settle transitions cannot double-count funds** — a proof over the money model, not over the deployment.",
    "anchor": "contract:C1.1@a32b5b92",
