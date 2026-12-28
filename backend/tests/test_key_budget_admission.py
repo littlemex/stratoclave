@@ -17,6 +17,7 @@ from dynamo.tenants import TenantsRepository
 from dynamo.user_tenants import UserTenantsRepository
 from mvp import _pipeline
 from mvp.routing import key_budget as kb
+from tests.dynamo_serial import serialise_writes
 from tests.test_contract_owed_settle import _end_unobserved_through_the_hold
 
 TENANT = "kb-tenant"
@@ -125,7 +126,9 @@ def test_the_reaper_gives_back_and_a_late_settle_still_charges(pooled):
     assert _used() == 1235
 
 
-def test_concurrent_requests_stay_within_the_cap(pooled):
+def test_concurrent_requests_stay_within_the_cap(pooled, monkeypatch):
+    serialise_writes(monkeypatch)
+
     def attempt(_):
         try:
             return _reserve()

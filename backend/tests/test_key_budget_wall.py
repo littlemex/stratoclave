@@ -11,6 +11,7 @@ from botocore.exceptions import ClientError
 pytest.importorskip("moto")
 
 from mvp.routing import key_budget as kb
+from tests.dynamo_serial import serialise_writes
 
 
 def _create(budget_id="b1", limit=100):
@@ -93,7 +94,8 @@ def test_reclaim_and_settle_in_any_order_charge_the_actual_once(
     assert _spent() == 50 + actual
 
 
-def test_concurrent_admissions_do_not_exceed_the_cap(dynamodb_mock):
+def test_concurrent_admissions_do_not_exceed_the_cap(dynamodb_mock, monkeypatch):
+    serialise_writes(monkeypatch)
     _create(limit=100)
     with ThreadPoolExecutor(8) as pool:
         admitted = list(pool.map(lambda i: _reserve(10, f"r{i}"), range(40)))
