@@ -34,8 +34,21 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ## [Unreleased]
 
+### Added
+
+- `budget_microusd` on `POST /api/mvp/me/api-keys` and `/derive`: a lifetime dollar cap on a
+  key, refused with 402 `key_budget_exhausted`. Derived keys also spend their parents' caps.
+  A capped key gets inference and self-service permissions only.
+  On the Responses route, and on Chat Completions for the same models, it cannot use
+  `previous_response_id`, `conversation`, `prompt`, `item_reference` (or a reasoning item
+  without its content), remote files or images, audio references, `web_search_options`,
+  hosted tools, `background`, or a non-default `service_tier`, whose cost the gateway cannot size. A call cut off before its usage arrives stays charged in full.
+
 ### Fixed
 
+- On the OpenAI-compatible transport, a response that ends without reporting usage is
+  treated as an unobserved outcome instead of a zero-token charge, and a streamed
+  Responses call that fails after it was sent is no longer refunded as never sent.
 - `/v1/messages` no longer drops `role: "system"` entries in `messages`. Their text now
   reaches the model, as user text, and their `cache_control` marks are honoured (up to the
   four a request may carry), so prompt caching works for clients that send mid-conversation

@@ -104,6 +104,8 @@ class AuthenticatedUser:
     # intersected over its ancestor chain. `None` means not limited (and is
     # the only value on the JWT path); an empty list allows nothing.
     key_models: Optional[list[str]] = None
+    # #347: the dollar counters the key draws on: its own and its ancestors'.
+    key_budget_ids: list[str] = field(default_factory=list)
 
     @property
     def is_admin(self) -> bool:
@@ -737,6 +739,12 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         [item.get("allowed_models")]
         + [ancestor_items[h].get("allowed_models") for h in ancestor_hashes]
     )
+    # #347: every cap along the chain binds, and each is charged.
+    key_budget_ids = [
+        str(row["budget_id"])
+        for row in [ancestor_items[h] for h in ancestor_hashes] + [item]
+        if row.get("budget_id")
+    ]
     if ancestor_hashes:
         scope_sets = [set(scopes)]
         expiry_candidates = [expires_at] if expires_at else []
@@ -766,6 +774,7 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         key_expires_at=effective_expires_at,
         key_not_after=not_after,
         key_models=key_models,
+        key_budget_ids=key_budget_ids,
     )
 
 

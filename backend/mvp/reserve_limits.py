@@ -172,6 +172,15 @@ RESERVE_LIMITS: tuple[LimitKind, ...] = (
         configured_when=_resolve(
             "mvp.routing.user_dollar_quota", "configured_when"),
     ),
+    _limit(
+        name="key_dollar_quota",
+        config_source=(
+            "the calling api key's budget_id and its ancestors' (dynamo.api_keys), "
+            "set by budget_microusd at key creation or derivation (#347)"
+        ),
+        module_name="mvp.routing.key_budget",
+        builder_qualname="build_reserve_txn_items",
+    ),
 )
 
 
@@ -192,6 +201,7 @@ KNOWN_LIMIT_MODULES: tuple[str, ...] = (
     "dynamo.user_tenants",
     "mvp.routing.quota",
     "mvp.routing.user_dollar_quota",
+    "mvp.routing.key_budget",
 )
 
 

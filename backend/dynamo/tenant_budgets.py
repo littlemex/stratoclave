@@ -1481,6 +1481,8 @@ class TenantBudgetsRepository:
         quota_user_scope: Optional[bool] = None,
         uq_period: Optional[str] = None,
         uq_amount: Optional[int] = None,
+        key_budget_ids: Optional[list[str]] = None,
+        key_amount: Optional[int] = None,
     ) -> dict[str, Any]:
         """Transaction item that records a per-reservation hold.
 
@@ -1596,6 +1598,9 @@ class TenantBudgetsRepository:
             item["uq_period"] = {"S": str(uq_period)}
         if uq_amount is not None:
             item["uq_amount"] = {"N": str(int(uq_amount))}
+        if key_budget_ids:
+            item["key_budget_ids"] = {"L": [{"S": str(b)} for b in key_budget_ids]}
+            item["key_amount"] = {"N": str(int(key_amount or 0))}
         return {
             "Put": {
                 "TableName": self._name,

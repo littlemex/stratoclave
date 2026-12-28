@@ -724,6 +724,14 @@ def chat_completions(
     kwargs: dict[str, Any] = {}
     openai_payload: Optional[dict] = None
     injected_usage = False
+    # #347: as on the Responses route. The Converse conversion below forwards
+    # only text and function tools, so this is the forwarded body's check.
+    if getattr(user, "key_budget_ids", None) and entry.wire_protocol != "messages":
+        unsized = _unsized_chat_context(body.model_dump(exclude_none=True))
+        if unsized:
+            raise HTTPException(status_code=400, detail={"error": {
+                "message": f"a capped key cannot use {unsized}; send all input in the request",
+                "type": "invalid_request_error"}})
     if entry.wire_protocol == "messages":
         # Converse has no equivalent for these two, so they are rejected here
         # rather than route-wide: the OpenAI-compatible endpoint serves both natively and rejecting them
@@ -1364,6 +1372,20 @@ def _build_openai_chat_payload(
     return payload, injected_usage
 
 
+def _unsized_chat_context(payload: dict) -> Optional[str]:
+    """`_unsized_context` for a chat body that is forwarded as it came."""
+    from .openai_responses import _unsized_context
+
+    if payload.get("web_search_options") is not None:
+        return "web_search_options"
+    messages = payload.get("messages") or []
+    for message in messages:
+        audio = message.get("audio")
+        if isinstance(audio, dict) and audio.get("id"):
+            return "an audio reference"
+    return _unsized_context({**payload, "input": messages})
+
+
 def _openai_chat_completion(
     *,
     body: ChatCompletionsRequest,
@@ -1498,8 +1520,13 @@ def _openai_chat_completion(
                         state=_provider_outcome.SUBMITTED_UNSETTLED)
 
         with _timed_phase(timing, "settle"):
-            _settle(input_tokens, output_tokens,
-                    cache_read=_cache_read, cache_write=_cache_write)
+            if _openai_transport.usage_was_reported(_usage_block):
+                _settle(input_tokens, output_tokens,
+                        cache_read=_cache_read, cache_write=_cache_write)
+            else:
+                # The model ran and did not say what it used: not a zero charge.
+                _run_ending(hold.claim_unobserved(
+                    state=_provider_outcome.SUBMITTED_UNSETTLED))
         if timing is not None:
             timing.emit(route="chat_completions", transport="the OpenAI-compatible endpoint", model=body.model,
                         outcome="ok", input_tokens=input_tokens,
@@ -1519,6 +1546,7 @@ def _openai_chat_completion(
         import asyncio
 
         input_tokens = output_tokens = 0
+        usage_reported = False
         # Absent until a usage frame reports them; `None` records "not reported"
         # rather than a measured zero (contract C8.1).
         cache_read: Optional[int] = None
@@ -1568,7 +1596,7 @@ def _openai_chat_completion(
                         """True when this event is the terminal usage-only chunk that
                         exists solely because we injected `include_usage`."""
                         nonlocal input_tokens, output_tokens
-                        nonlocal cache_read, cache_write
+                        nonlocal cache_read, cache_write, usage_reported
                         ours = False
                         for line in lines:
                             if not line.startswith("data:"):
@@ -1582,7 +1610,10 @@ def _openai_chat_completion(
                                 continue
                             usage = parsed.get("usage")
                             if usage:
-                                input_tokens, output_tokens = _openai_transport.extract_usage(usage)
+                                if _openai_transport.usage_was_reported(usage):
+                                    usage_reported = True
+                                    input_tokens, output_tokens = (
+                                        _openai_transport.extract_usage(usage))
                                 # Reported on the terminal usage frame, or not at
                                 # all — in which case these stay None and the ledger
                                 # records "not reported" rather than a zero.
@@ -1619,11 +1650,16 @@ def _openai_chat_completion(
                 if ending is not None:
                     await ending.awaited()
                 raise
-            ending = hold.claim_settle(
-                _money.Usage(input_tokens=input_tokens, output_tokens=output_tokens,
-                             cache_read_tokens=cache_read,
-                             cache_write_tokens=cache_write)
-            )
+            if usage_reported:
+                ending = hold.claim_settle(
+                    _money.Usage(input_tokens=input_tokens, output_tokens=output_tokens,
+                                 cache_read_tokens=cache_read,
+                                 cache_write_tokens=cache_write)
+                )
+            else:
+                # A clean close that never said what the model used (no usage
+                # chunk, or an error frame): the reservation stands.
+                ending = hold.claim_unobserved(state=_provider_outcome.SUBMITTED_UNSETTLED)
             if ending is not None:
                 await ending.awaited()
         finally:
