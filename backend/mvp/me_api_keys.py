@@ -52,11 +52,11 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Annotated, Optional
 
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from core.rate_limit import (
     check_derive_rate_limit,
@@ -77,6 +77,8 @@ from dynamo import (
 
 from .authz import ALL_SCOPES, has_permission, log_audit_event, require_permission
 from .deps import AuthenticatedUser
+from .eligibility import intersect_key_models, key_allows
+from .models import canonical_model_id, resolve_model
 
 
 router = APIRouter(prefix="/api/mvp/me/api-keys", tags=["mvp-me-api-keys"])
@@ -302,6 +304,12 @@ class DeriveApiKeyRequest(BaseModel):
     # for the full design). Does NOT revoke the
     # named key -- the caller keeps doing that itself, on its own schedule.
     replaces_key_id: Optional[str] = Field(default=None, max_length=128)
+    # #424: the only models the child may call, under any spelling the
+    # registry knows. Omitted = the parent's own list, or no limit if the
+    # parent has none. An empty list is refused rather than read as either.
+    models: Optional[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=256)]]
+    ] = Field(default=None, min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def _exactly_one_expiry_unit(self) -> "DeriveApiKeyRequest":
@@ -351,6 +359,8 @@ class DeriveApiKeyResponse(BaseModel):
     expires_at: Optional[str] = None
     created_at: str
     derivations_remaining: int
+    # #424: the list the child is bound by; None = not limited.
+    models: Optional[list[str]] = None
     # The PARENT's own masked key_id, so a holder of the child can tell
     # which of its own several keys (if it holds more than one) it was
     # derived from, without this response ever carrying a raw key_hash.
@@ -385,6 +395,32 @@ def _resolve_scopes(
                 ),
             )
     return final
+
+
+def _resolve_child_models(
+    requested: Optional[list[str]], parent_models: Optional[list[str]]
+) -> Optional[list[str]]:
+    """#424: the child's model list. Omitted inherits `parent_models`; a given
+    list is stored under each model's one canonical spelling and must be inside
+    the parent's, compared by registry entry."""
+    if requested is None:
+        return parent_models
+    child: list[str] = []
+    for name in requested:
+        try:
+            entry = resolve_model(name)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        if not key_allows(entry, parent_models):
+            raise HTTPException(
+                status_code=403,
+                detail=f"model {name!r} is not allowed to the parent key; "
+                "cannot widen",
+            )
+        canonical = canonical_model_id(name)
+        if canonical not in child:
+            child.append(canonical)
+    return child
 
 
 def _resolve_expires_at(expires_in_days: Optional[int]) -> Optional[str]:
@@ -847,6 +883,10 @@ def derive_my_api_key(
     carve-out, `ApiKeysRepository.derive()` reuses `count_active()` exactly
     as `create()` does.
 
+    #424: an optional `models` list limits which models the child may call.
+    It is inherited when omitted and only ever narrowed (`_resolve_child_models`),
+    and a replacement is held to the replaced key's list as well.
+
     Not implemented here, and explicitly out of scope for #351 (blocked on
     #347): a per-key dollar ceiling (`budget_microusd`) that decrements
     every ancestor's counter on each reservation. A derived key inherits no
@@ -1049,6 +1089,25 @@ def derive_my_api_key(
                 f"key's own ({target_derivations_remaining})",
             )
 
+    # #424: `user.key_models` is the caller's list as authentication narrowed
+    # it over the whole chain; the parent row is read again beside it.
+    child_models = _resolve_child_models(
+        body.models,
+        intersect_key_models([parent.get("allowed_models"), user.key_models]),
+    )
+    if replacement_target is not None:
+        # A replacement is no wider than what it replaces, on this axis too.
+        target_models = intersect_key_models([replacement_target.get("allowed_models")])
+        if target_models is not None and (
+            child_models is None
+            or intersect_key_models([child_models, target_models]) != child_models
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="models must be within the list of the key being "
+                "replaced; a replacement must be no wider than what it replaces",
+            )
+
     if body.expires_in_minutes is not None:
         expires_at = (
             datetime.now(timezone.utc) + timedelta(minutes=body.expires_in_minutes)
@@ -1074,6 +1133,7 @@ def derive_my_api_key(
             name=body.name,
             ephemeral=body.ephemeral,
             replacement_chain_id=replacement_chain_id,
+            allowed_models=child_models,
         )
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
@@ -1109,6 +1169,7 @@ def derive_my_api_key(
             "parent_key_id": parent.get("key_id"),
             "derivations_remaining": body.derivations_remaining,
             "derived": True,
+            "models": child_models,
             # littlemex/devbox Issue #139: None except on a replace-shaped call, where it is
             # the masked key_id this new child stands in for, so an audit
             # trail can follow one job's key across however many times it
@@ -1126,6 +1187,7 @@ def derive_my_api_key(
         expires_at=expires_at,
         created_at=item["created_at"],
         derivations_remaining=body.derivations_remaining,
+        models=child_models,
         parent_key_id=str(parent.get("key_id") or ""),
     )
 

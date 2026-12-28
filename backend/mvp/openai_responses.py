@@ -568,7 +568,8 @@ def list_openai_models(
         if entry.provider != "openai":
             continue
         if refusal_for(entry, tenant_cfg=tenant_cfg, user_cfg=user_cfg,
-                        grants=ent_grants) is not None:
+                        grants=ent_grants,
+                        key_models=getattr(_user, "key_models", None)) is not None:
             continue
         # Surface every alias as its own row so SDK clients that probe
         # for either short or fully-qualified IDs both succeed.

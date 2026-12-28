@@ -82,8 +82,45 @@ def _resolves_to(spellings: "Iterable[str]", entry: ModelEntry) -> bool:
     return False
 
 
+def key_allows(entry: ModelEntry, key_models: "Optional[Iterable[str]]") -> bool:
+    """#424: is `entry` inside the calling API key's own model list.
+
+    `None` means the key carries no list (every JWT caller, and every key
+    derived without `models`). An EMPTY list allows nothing -- the opposite of
+    an empty tenant allowlist, which does not restrict.
+    """
+    return key_models is None or _resolves_to(key_models, entry)
+
+
+def intersect_key_models(lists: "Iterable[object]") -> "Optional[list[str]]":
+    """#424: the list a key is bound by, over its own stored value and every
+    ancestor's. A `None` value does not restrict; a value that is not a list
+    fails closed (allows nothing). `None` when no value restricts."""
+    from .models import resolve_model
+
+    result: "Optional[list[str]]" = None
+    for value in lists:
+        if value is None:
+            continue
+        spellings = [str(s) for s in value if s] if isinstance(value, list) else []
+        if result is None:
+            result = spellings
+            continue
+        kept = []
+        for spelling in result:
+            try:
+                entry = resolve_model(spelling)
+            except ValueError:
+                continue
+            if _resolves_to(spellings, entry):
+                kept.append(spelling)
+        result = kept
+    return result
+
+
 def _model_axis_allows(
     entry: ModelEntry, tenant_cfg: "RoutingConfig", user_cfg: "Optional[UserRoutingConfig]",
+    key_models: "Optional[Iterable[str]]" = None,
 ) -> bool:
     """Axis 1 (permission, not availability): is `entry` inside the model
     policy the tenant — and, narrowing further, the user — configured.
@@ -102,7 +139,11 @@ def _model_axis_allows(
     and are deliberately not read here — narrowing which model wins a
     cascade is a different question from whether the caller may reach it at
     all, and only the second is this predicate's job.
+
+    `key_models` (#424) narrows once more, to the calling API key's own list.
     """
+    if not key_allows(entry, key_models):
+        return False
     policy_set = tenant_cfg.allowlist or tenant_cfg.chain
     if policy_set and not _resolves_to(policy_set, entry):
         return False
@@ -117,6 +158,7 @@ def refusal_for(
     tenant_cfg: "RoutingConfig",
     user_cfg: "Optional[UserRoutingConfig]",
     grants: "Iterable[Entitlement]",
+    key_models: "Optional[Iterable[str]]" = None,
 ) -> Optional[str]:
     """`None` when the caller may use `entry`; otherwise exactly one refusal
     code, in this precedence when more than one axis fails:
@@ -147,7 +189,7 @@ def refusal_for(
     case; a caller may use that to skip the entitlement-store read entirely
     on a request no candidate of which needs it.
     """
-    if not _model_axis_allows(entry, tenant_cfg, user_cfg):
+    if not _model_axis_allows(entry, tenant_cfg, user_cfg, key_models):
         return MODEL_NOT_ALLOWED
 
     if entry.access == "entitlement_required":

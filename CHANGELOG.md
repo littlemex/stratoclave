@@ -64,6 +64,14 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Added
 
+- **`POST /api/mvp/me/api-keys/derive` takes an optional `models` allow list
+  (#424).** A child key with a list may call only those models, under any
+  registry spelling; anything else is a 403 before a reservation or an upstream
+  call. Descendants inherit the list and may only narrow it, and the model
+  listings omit the rest. Omitting `models` on an unlimited key changes nothing.
+  During a rolling deployment a task still running the previous version does not
+  enforce the list, so mint limited keys after the rollout completes. See
+  CONTRACTS.md C6.17.
 - **`defaults/models.json` catches up with eight models already live via the
   discovery/promotion/activation ops path.** Claude Opus 5.5 and 5.6, Claude Sonnet
   5.6, Claude Fable 5.1 and 5.2, and GPT-6 Sol, GPT-6 Astra and GPT-6.1 Terra were

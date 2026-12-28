@@ -100,6 +100,10 @@ class AuthenticatedUser:
     # from. Used only to drive the expiry-warning header/audit event in
     # `get_current_user()`; never returned verbatim anywhere else.
     key_not_after: Optional[str] = None
+    # #424: the models this key is limited to (registry spellings), already
+    # intersected over its ancestor chain. `None` means not limited (and is
+    # the only value on the JWT path); an empty list allows nothing.
+    key_models: Optional[list[str]] = None
 
     @property
     def is_admin(self) -> bool:
@@ -726,6 +730,13 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
     # no-op loop over an empty list for every non-derived key.
     effective_scopes = scopes
     effective_expires_at = expires_at
+    # #424: the model list is narrowed over the same chain as the scopes.
+    from .eligibility import intersect_key_models
+
+    key_models = intersect_key_models(
+        [item.get("allowed_models")]
+        + [ancestor_items[h].get("allowed_models") for h in ancestor_hashes]
+    )
     if ancestor_hashes:
         scope_sets = [set(scopes)]
         expiry_candidates = [expires_at] if expires_at else []
@@ -754,6 +765,7 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         api_key_hash=key_hash,
         key_expires_at=effective_expires_at,
         key_not_after=not_after,
+        key_models=key_models,
     )
 
 

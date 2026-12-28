@@ -2608,6 +2608,21 @@ def reserve_credit_for_model(
         get_user_routing_config,
     )
 
+    # #424: the calling key's own model list, against the REQUESTED model and
+    # before any read or reservation -- a chain or a pin that would replace a
+    # disallowed model with an allowed one does not make the request allowed.
+    # Every model actually reserved is checked again per candidate below.
+    key_models = getattr(user, "key_models", None)
+    if key_models is not None:
+        from .eligibility import MODEL_NOT_ALLOWED, key_allows
+
+        try:
+            requested_entry = _resolve_pricing(model_name)
+        except ValueError:
+            raise _err_403(MODEL_NOT_ALLOWED) from None
+        if not key_allows(requested_entry, key_models):
+            raise _err_403(MODEL_NOT_ALLOWED)
+
     # Resolved ONCE per request, not per cascade candidate: a tenant's bound
     # mode is one fact, and switching bounding strategy mid-cascade would make
     # "which candidate we landed on" also decide "how sound the price is",
@@ -2903,7 +2918,7 @@ def reserve_credit_for_model(
 
     if vsr_hard_model:
         _validate_model_pin(vsr_hard_model, tenant_cfg, user_cfg, wire_protocol,
-                             tenant_id=user.org_id)
+                             tenant_id=user.org_id, key_models=key_models)
         ctx = _reserve_over_candidates(
             user, reservation_tokens, candidates=[vsr_hard_model],
             tenant_cfg=tenant_cfg, user_cfg=user_cfg, price=_price,
@@ -2950,7 +2965,7 @@ def reserve_credit_for_model(
         entry = _resolve_pricing(model_name)
         ent_grants = _entitlement_grants_for(user.org_id, entry)
         refusal = refusal_for(entry, tenant_cfg=tenant_cfg, user_cfg=user_cfg,
-                               grants=ent_grants)
+                               grants=ent_grants, key_models=key_models)
         if refusal is not None:
             raise _err_403(refusal)
         # #397: with NO chain at all (this branch's own condition), there is
@@ -3023,6 +3038,7 @@ def reserve_credit_for_model(
         wire_protocol=wire_protocol,
         required_max_output_tokens=required_max_output_tokens,
         required_thinking_type=required_thinking_type,
+        key_models=key_models,
     )
     # SAAR soft preference (Fable review-1 C2): move the session's warm model to
     # the HEAD of the already-resolved candidate list so it is tried first (prefix-
@@ -3124,7 +3140,8 @@ def _reserve_over_candidates(
         entry = _resolve_registry(model)
         ent_grants = _entitlement_grants_for(user.org_id, entry)
         refusal = refusal_for(entry, tenant_cfg=tenant_cfg, user_cfg=user_cfg,
-                               grants=ent_grants)
+                               grants=ent_grants,
+                               key_models=getattr(user, "key_models", None))
         if refusal is not None:
             raise _err_403(refusal)
         pk, cost, snap, bound = price(model)
@@ -3322,6 +3339,7 @@ def _tier_or_zero(pricing_key: str) -> int:
 
 def _validate_model_pin(
     pin: str, tenant_cfg, user_cfg, wire_protocol: Optional[str], *, tenant_id: str,
+    key_models: Optional[list] = None,
 ) -> None:
     """Validate a VSR hard pin (P0-15). Servability first (400), then policy (403).
 
@@ -3390,7 +3408,7 @@ def _validate_model_pin(
 
     ent_grants = _entitlement_grants_for(tenant_id, entry)
     refusal = refusal_for(entry, tenant_cfg=tenant_cfg, user_cfg=user_cfg,
-                           grants=ent_grants)
+                           grants=ent_grants, key_models=key_models)
     if refusal is not None:
         raise _err_403(refusal)
 
@@ -3404,6 +3422,7 @@ def _resolve_candidate_chain(
     wire_protocol: Optional[str] = None,
     required_max_output_tokens: Optional[int] = None,
     required_thinking_type: Optional[str] = None,
+    key_models: Optional[list] = None,
 ) -> list:
     """Ordered list of models to attempt for a request (P0-11 cascade).
 
@@ -3483,6 +3502,22 @@ def _resolve_candidate_chain(
             # policy. Refusing is the whole point of an allowlist; substituting a
             # model the client did not ask for, or serving the one it did ask for,
             # both answer a question the operator already answered with "no".
+            logger.info(MODEL_NOT_ALLOWED, tenant_id=_tenant_id,
+                        requested_model=requested_model)
+            raise _err_403(MODEL_NOT_ALLOWED)
+    if key_models is not None:
+        # #424: skip, rather than 403 on reaching, a fallback the calling key
+        # may not use. Same "every filter narrows" rule as the allowlist above.
+        from .eligibility import key_allows
+
+        def _in_key_list(model: str) -> bool:
+            try:
+                return key_allows(_resolve_registry(model), key_models)
+            except ValueError:
+                return False
+
+        candidates = [m for m in candidates if _in_key_list(m)]
+        if not candidates:
             logger.info(MODEL_NOT_ALLOWED, tenant_id=_tenant_id,
                         requested_model=requested_model)
             raise _err_403(MODEL_NOT_ALLOWED)

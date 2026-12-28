@@ -119,6 +119,9 @@ Table design (iac/lib/dynamodb-stack.ts):
                              here IS a DynamoDB primary key, the exact
                              enumeration material the P0-2' security review
                              already keeps out of every URL and listing.
+    allowed_models: list[str] or absent  #424. Models a derived key may call, as
+                             registry spellings. Absent = not limited; empty =
+                             nothing. Written by derive(), copied by rotate().
     derivations_remaining: int  #351. How many MORE times this specific key
                              may itself be the parent of a derive() call.
                              Default 0 (every row create() has ever written
@@ -864,6 +867,7 @@ class ApiKeysRepository:
         name: str = "",
         ephemeral: bool = False,
         replacement_chain_id: Optional[str] = None,
+        allowed_models: Optional[list[str]] = None,
     ) -> Optional[tuple[dict[str, Any], str]]:
         """#351: mint a CHILD key narrower than `parent_key_hash`'s own key.
 
@@ -978,6 +982,11 @@ class ApiKeysRepository:
             "ancestor_hashes": ancestor_hashes,
             "derivations_remaining": derivations_remaining,
             "replacement_chain_id": replacement_chain_id,
+            # #424: `None` inherits the parent's list, never drops it.
+            "allowed_models": (
+                parent.get("allowed_models") if allowed_models is None
+                else list(allowed_models)
+            ),
         }
         db_item = {k: v for k, v in item.items() if v is not None}
 
@@ -1282,6 +1291,8 @@ class ApiKeysRepository:
             # own ability to derive from silently resetting to 0 (the
             # field-absent default) on every self-rotation.
             "derivations_remaining": int(old.get("derivations_remaining") or 0),
+            # #424: a rotated secret is bound by the same model list.
+            "allowed_models": old.get("allowed_models"),
         }
         db_new_item = {k: v for k, v in new_item.items() if v is not None}
 
