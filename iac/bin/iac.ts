@@ -18,6 +18,11 @@ import {
   ALB_IDLE_TIMEOUT_SECONDS,
   APIGW_STREAM_MAX_SECONDS,
 } from '../lib/_common';
+import {
+  applyIamGuardrails,
+  resolveIamGuardrails,
+  synthWithIamGuardrails,
+} from '../lib/iam-guardrails';
 import { resolveRegionConfig } from '../lib/region-config';
 import {
   resolveEntryConfig,
@@ -1439,6 +1444,9 @@ cdk.Tags.of(app).add('Project', 'Stratoclave');
 cdk.Tags.of(app).add('Prefix', prefix);
 cdk.Tags.of(app).add('ManagedBy', 'CDK');
 
+const iamGuardrails = resolveIamGuardrails(process.env);
+applyIamGuardrails(app, iamGuardrails);
+
 // --- cdk-nag (AWS Solutions) — run on every synth.
 // Opt-out only with CDK_NAG=off for the odd debugging session; default is on
 // so that regressions in security posture surface at CI time.
@@ -1685,3 +1693,6 @@ console.error(`[stratoclave-iac] Parameter Store base: ${paramPath(prefix, '')}`
 console.error(`[stratoclave-iac] ALLOW_ADMIN_CREATION=${allowAdminCreation}`);
 console.error(`[stratoclave-iac] STRATOCLAVE_CLOUDFRONT_ORIGIN=${cloudfrontOriginMode}`);
 console.error(`[stratoclave-iac] enableWaf=${enableWaf} cdkNag=${process.env.CDK_NAG || 'on'}`);
+
+// Last: nothing may be added to the app after this.
+synthWithIamGuardrails(app, iamGuardrails);
