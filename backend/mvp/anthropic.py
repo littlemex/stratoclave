@@ -839,19 +839,73 @@ def _reject_invalid_tool_names(tools: Any, messages: Any = None) -> None:
     )
 
 
+def _convert_messages(
+    entries: list, system_marks: Optional[list] = None
+) -> list[dict[str, Any]]:
+    """The Converse `messages` for an Anthropic `messages` list.
+
+    Converse has only user and assistant turns. A `system` entry mid-conversation
+    (#433) keeps its place by joining the user turn before it, cache marks and
+    all, so the cached prefix does not move as the conversation grows. With no
+    user turn before it, it follows the next one's blocks (a `tool_result` must
+    stay first). After an assistant turn that asked for no tool, it stands as a
+    user turn of its own as soon as another assistant turn follows, so that it
+    does not move later. `system_marks` collects the cache points it adds.
+    """
+    messages: list[dict[str, Any]] = []
+    held: list[dict[str, Any]] = []
+    for msg in entries:
+        if msg.role == "system":
+            # Text only, as the Messages API allows; other blocks stay dropped.
+            content = msg.content
+            if isinstance(content, list):
+                content = [b for b in content if isinstance(b, dict)
+                           and b.get("type") == "text"
+                           and str(b.get("text") or "").strip()]
+            elif isinstance(content, str) and not content.strip():
+                content = None
+            blocks = _convert_content_blocks(content) if content else []
+            if system_marks is not None:
+                system_marks.extend(b for b in blocks if "cachePoint" in b)
+            if messages and messages[-1]["role"] == "user":
+                messages[-1]["content"].extend(blocks)
+            else:
+                held.extend(blocks)
+        elif msg.role in ("user", "assistant"):
+            content = _convert_content_blocks(msg.content)
+            if held and msg.role == "user":
+                content, held = content + held, []
+            elif held and not (messages and any(
+                    "toolUse" in b for b in messages[-1]["content"])):
+                messages.append({"role": "user", "content": held})
+                held = []
+            messages.append({"role": msg.role, "content": content})
+    if held:
+        messages.append({"role": "user", "content": held})
+    return messages
+
+
+_MAX_CACHE_POINTS = 4
+
+
+def _drop_excess_cache_points(kwargs: dict, system_marks: list, automatic: Any) -> None:
+    """The model refuses a fifth cache mark. Those that arrived on `system`
+    entries give way, oldest first; the request's other marks are left alone."""
+    blocks = list(kwargs.get("system") or [])
+    blocks += (kwargs.get("toolConfig") or {}).get("tools") or []
+    for message in kwargs["messages"]:
+        blocks += message["content"]
+    excess = sum("cachePoint" in b for b in blocks) + bool(automatic) - _MAX_CACHE_POINTS
+    for mark in system_marks[: max(excess, 0)]:
+        for message in kwargs["messages"]:
+            message["content"] = [b for b in message["content"] if b is not mark]
+
+
 def _build_bedrock_kwargs(
     body: AnthropicMessagesRequest, model_id: str
 ) -> dict[str, Any]:
-    messages: list[dict[str, Any]] = []
-    for msg in body.messages:
-        if msg.role not in ("user", "assistant"):
-            continue
-        messages.append(
-            {
-                "role": msg.role,
-                "content": _convert_content_blocks(msg.content),
-            }
-        )
+    system_marks: list = []
+    messages = _convert_messages(body.messages, system_marks)
 
     inference_config: dict[str, Any] = {"maxTokens": body.max_tokens}
     if body.temperature is not None:
@@ -926,6 +980,7 @@ def _build_bedrock_kwargs(
     # non-streaming builder in `messages` and `_wire.anthropic_wire` turn a
     # Converse `reasoningContent` block into the Messages API's own `thinking` /
     # `redacted_thinking` block.
+    _drop_excess_cache_points(kwargs, system_marks, getattr(body, "cache_control", None))
     amrf = _additional_model_request_fields(body)
     if amrf:
         kwargs["additionalModelRequestFields"] = amrf
@@ -1001,9 +1056,8 @@ def _estimate_reservation_tokens(body: AnthropicMessagesRequest) -> int:
     under-estimate against the actual Bedrock-reported usage.
     """
     char_count = 0
-    for msg in body.messages:
-        if msg.role in ("user", "assistant"):  # others are not forwarded
-            char_count += _content_text_chars(_convert_content_blocks(msg.content))
+    for msg in _convert_messages(body.messages):  # what is actually forwarded
+        char_count += _content_text_chars(msg["content"])
     char_count += _content_text_chars(_convert_system(body.system) or [])
 
     char_count += _tool_definition_chars(getattr(body, "tools", None))
