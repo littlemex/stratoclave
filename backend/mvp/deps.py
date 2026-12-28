@@ -369,6 +369,10 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         _log.info("api_key_rejected", extra={"reason": reason})
         return HTTPException(status_code=401, detail="Invalid API key")
 
+    if item and item.get("state") == "pending":
+        # A stale row would still say `pending` for a key just promoted, which
+        # the check below reads as abandoned and answers by killing the lineage.
+        item = repo.get_by_hash(key_hash, consistent=True)
     if not item:
         raise _reject("not_found")
     if item.get("revoked_at"):
