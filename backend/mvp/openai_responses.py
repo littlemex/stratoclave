@@ -484,6 +484,34 @@ def _extract_usage(usage: dict[str, Any]) -> tuple[int, int]:
     return _openai_transport.extract_usage(usage)
 
 
+def _unsized_context(payload: dict) -> Optional[str]:
+    """What in this request would make the provider bill input that is not in
+    it, or `None`."""
+    for name in ("previous_response_id", "conversation", "prompt"):
+        if payload.get(name) is not None:
+            return name
+    for tool in payload.get("tools") or []:
+        # Hosted tools put their own results into the context.
+        if not isinstance(tool, dict) or tool.get("type") not in ("function", "custom"):
+            return "tools other than function tools"
+    pending = [payload.get("input")]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, dict):
+            if value.get("type") == "item_reference" or set(value) == {"id"}:
+                return "item_reference"
+            if value.get("file_url") or value.get("file_id"):
+                return "file_url or file_id"
+            url = value.get("image_url")
+            url = url.get("url") if isinstance(url, dict) else url
+            if isinstance(url, str) and not url.startswith("data:"):
+                return "a remote image_url"
+            pending.extend(value.values())
+    return None
+
+
 def _previous_response_id(body: OpenAIResponsesRequest) -> Optional[str]:
     """The `previous_response_id` this request references, if any. The Responses
     request model allows extra fields, so the continuation id (non-portable
@@ -705,16 +733,13 @@ async def create_response(
     saar_hard = None
     saar_prefer = None
     prev_response_id = _previous_response_id(body)
-    # #347: context the provider already holds is billed as input, and the
-    # gateway cannot size it, so a dollar cap could not hold against it.
-    if user.key_budget_ids and (
-        prev_response_id
-        or getattr(body, "conversation", None) is not None
-        or getattr(body, "prompt", None) is not None
-    ):
-        raise HTTPException(status_code=400, detail=(
-            "a capped key cannot use previous_response_id, conversation or "
-            "prompt; send the input in full"))
+    # #347: context the gateway cannot size is billed as input all the same, so
+    # a dollar cap could not hold against it.
+    if user.key_budget_ids:
+        unsized = _unsized_context(body.model_dump(exclude_none=True))
+        if unsized:
+            raise HTTPException(status_code=400, detail=(
+                f"a capped key cannot use {unsized}; send all input in the request"))
     try:
         from .routing import saar as _saar
 

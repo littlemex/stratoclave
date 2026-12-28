@@ -197,6 +197,12 @@ def test_a_replacement_keeps_the_counter_alive_as_long_as_itself(env):
 @pytest.mark.parametrize("fields", [
     {"previous_response_id": "resp_x"}, {"conversation": "conv_x"},
     {"prompt": {"id": "pmpt_x"}},
+    {"input": [{"type": "item_reference", "id": "msg_x"}]},
+    {"input": [{"id": "msg_x"}]},
+    {"input": [{"type": "function_call_output", "call_id": "c", "output": [
+        {"type": "input_file", "file_url": "https://example.com/a.pdf"}]}]},
+    {"tools": [{"type": "web_search"}]},
+    {"tools": [{"type": "function", "name": "f"}, {"type": "file_search"}]},
 ])
 def test_a_capped_key_cannot_bill_context_the_gateway_cannot_see(env, fields):
     _, plain = _capped_root(BIG)
@@ -211,3 +217,28 @@ def test_a_capped_key_cannot_bill_context_the_gateway_cannot_see(env, fields):
     assert r.status_code == 400, r.text
     assert "capped key" in r.text
     assert env.reserved == []
+
+
+def test_a_capped_key_may_still_send_ordinary_input_and_function_tools():
+    from mvp.openai_responses import _unsized_context
+
+    assert _unsized_context({
+        "input": [
+            {"role": "user", "content": [{"type": "input_text", "text": "hi"}]},
+            {"type": "message", "role": "assistant", "id": "m", "content": "a"},
+            {"type": "function_call", "call_id": "c", "name": "f", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c", "output": "ok"},
+        ],
+        "tools": [{"type": "function", "name": "f", "parameters": {
+            "type": "object", "properties": {"file_id": {"type": "string"}}}}],
+    }) is None
+
+
+@pytest.mark.parametrize("part", [
+    {"type": "input_image", "file_id": "f_x"},
+    {"type": "input_image", "image_url": "https://example.com/a.png"},
+])
+def test_an_image_the_provider_holds_or_fetches_is_unsized(part):
+    from mvp.openai_responses import _unsized_context
+
+    assert _unsized_context({"input": [{"role": "user", "content": [part]}]})
