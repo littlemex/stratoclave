@@ -45,8 +45,12 @@ transaction as the others, so it narrows what a key may spend and never grants a
 A derived key is charged against its own cap and every cap above it; a rotated key keeps
 its counter. It does not reset with the month and is not grantable. It is as tight as
 the reservation it admits: where the pool's bound is not enforced, the reservation is an
-estimate. A process that dies mid-request on a tenant without a pool leaves that
-reservation charged to the key.
+estimate. A request that never ends on a tenant without a pool holds its reservation until a
+lease, as long as a pool hold, runs out; it is then returned at the next refusal or
+read of the key's figures, and the actual cost of that request is not charged.
+A settle gives up after repeated write conflicts and logs `key_budget_update_failed`:
+with a pool the reservation then stays charged to the key, without one the lease
+returns it.
 
 ## 2. Why the units differ, and why only one of them is a ceiling
 

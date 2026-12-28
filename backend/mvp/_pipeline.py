@@ -5484,7 +5484,8 @@ def _reserve_quota_without_pool(
     key_reservation_id = str(uuid.uuid4()) if key_budget_ids else None
     key_items = _key_budget.build_reserve_txn_items(
         budget_ids=list(key_budget_ids), amount=quota_reserved_amount,
-        reservation_id=key_reservation_id)
+        reservation_id=key_reservation_id, lease_seconds=_HOLD_TTL_SECONDS)
+    key_swept = False
     for _attempt in range(_RESERVE_MAX_RETRIES):
         if _attempt:
             time.sleep(_contention_backoff(_attempt))
@@ -5541,6 +5542,13 @@ def _reserve_quota_without_pool(
                             user_id=user.user_id, period=period)
                 raise _err_402(
                     "user_dollar_quota_exhausted", wall="user_dollar_quota")
+            if not key_swept and any(
+                    r.get("Code", "") == "ConditionalCheckFailed"
+                    for r in reasons[_key_start:_key_start + len(key_budget_ids)]):
+                # Room may be held by requests that never ended.
+                key_swept = True
+                if sum(_key_budget.sweep(b) for b in key_budget_ids):
+                    continue
             _refuse_if_a_key_cap_did(reasons, _key_start, len(key_budget_ids), user)
             codes = {r.get("Code", "") for r in reasons}
             if codes & {"ThrottlingError", "ProvisionedThroughputExceeded",

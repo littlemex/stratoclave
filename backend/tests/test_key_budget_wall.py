@@ -28,14 +28,15 @@ def _spent(budget_id="b1"):
     return int(row["used"])
 
 
-def _reserve(amount, rid, budget_ids=("b1",)):
+def _reserve(amount, rid, budget_ids=("b1",), lease_seconds=None):
     """Commit the reserve items; False when a cap refused them."""
     from mvp._pipeline import _low_level_client
 
     try:
         _low_level_client().transact_write_items(
             TransactItems=kb.build_reserve_txn_items(
-                budget_ids=list(budget_ids), amount=amount, reservation_id=rid))
+                budget_ids=list(budget_ids), amount=amount, reservation_id=rid,
+                lease_seconds=lease_seconds))
     except ClientError as e:
         assert e.response["Error"]["Code"] == "TransactionCanceledException"
         return False
@@ -112,21 +113,46 @@ def test_a_contended_counter_is_retried_until_it_settles(dynamodb_mock, monkeypa
     """Every child of a capped parent writes the parent's one item."""
     _create(limit=100)
     assert _reserve(50, "r1")
-    real = kb.table().update_item
+    real = kb._client()
     conflicts = iter(range(8))
 
-    class _Table:
-        def update_item(self, **kwargs):
+    class _Client:
+        def transact_write_items(self, **kwargs):
             if next(conflicts, None) is not None:
                 raise ClientError(
-                    {"Error": {"Code": "TransactionConflictException"}}, "UpdateItem")
-            return real(**kwargs)
+                    {"Error": {"Code": "TransactionCanceledException"},
+                     "CancellationReasons": [{"Code": "TransactionConflict"}]},
+                    "TransactWriteItems")
+            return real.transact_write_items(**kwargs)
 
-        def get_item(self, **kwargs):
-            return real.__self__.get_item(**kwargs)
-
-    monkeypatch.setattr(kb, "table", lambda: _Table())
+    monkeypatch.setattr(kb, "_client", lambda: _Client())
     monkeypatch.setattr(kb.time, "sleep", lambda _s: None)
     kb.settle("b1", "r1", reserved=50, actual=7)
     monkeypatch.undo()
     assert _spent() == 7
+
+
+def test_the_counter_item_does_not_grow_with_reservations(dynamodb_mock):
+    _create(limit=10_000)
+    before = set(_row())
+    for i in range(20):
+        assert _reserve(10, f"r{i}")
+        kb.give_back("b1", f"r{i}", reserved=10)
+    assert set(_row()) == before
+    reaped = kb.table().get_item(Key=kb.reservation_key("b1", "r0"))["Item"]
+    assert reaped["expires_at"] > 0  # DynamoDB removes it later
+
+
+def test_an_abandoned_reservation_without_a_hold_is_reclaimed(dynamodb_mock, monkeypatch):
+    _create(limit=100)
+    assert _reserve(60, "leased", lease_seconds=900)
+    assert _reserve(40, "held")  # a pool hold governs this one
+    kb.sweep("b1")
+    assert _spent() == 100
+    later = kb.time.time() + 901
+    monkeypatch.setattr(kb.time, "time", lambda: later)
+    kb.sweep("b1")
+    kb.sweep("b1")
+    assert _spent() == 40
+    kb.settle("b1", "leased", reserved=60, actual=5)  # it was only slow
+    assert _spent() == 45

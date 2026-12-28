@@ -165,3 +165,16 @@ def test_an_operator_resolving_a_retained_hold_moves_the_cap(
 
     _pipeline.resolve_retained_hold(TENANT, ctx.period, ctx.hold_id, **resolution)
     assert _used() == charged
+
+
+@pytest.mark.parametrize("pooled", ["unpooled"], indirect=True)
+def test_a_request_that_never_ended_stops_counting_against_the_cap(pooled, monkeypatch):
+    """With no pool there is no hold and no pool reaper."""
+    for _ in range(3):
+        _reserve()
+    with pytest.raises(HTTPException):
+        _reserve()
+    later = time.time() + _pipeline._HOLD_TTL_SECONDS + 1
+    monkeypatch.setattr(kb.time, "time", lambda: later)
+    _reserve()
+    assert _used() == COST
