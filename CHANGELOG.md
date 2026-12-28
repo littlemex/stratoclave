@@ -36,6 +36,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
+- A 403 that refuses a model now carries `model` and a `message` saying what would change
+  it, instead of only a `reason` (#408).
 - `/v1/messages` no longer drops `role: "system"` entries in `messages`. Their text now
   reaches the model, as user text, and their `cache_control` marks are honoured (up to the
   four a request may carry), so prompt caching works for clients that send mid-conversation
