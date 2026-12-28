@@ -221,8 +221,10 @@ def create_user(
     # By default it is None to prevent leakage via access logs, HAR files, or browser devtools.
     # In the default case, admins should use the Cognito console to send a password-reset email
     # or retrieve the password by running bootstrap-admin.sh manually.
+    # A person only: an API key is never handed a sign-in credential.
     expose_temp_password = (
         os.getenv("EXPOSE_TEMPORARY_PASSWORD", "false").lower() == "true"
+        and actor.auth_kind != "api_key"
     )
     return CreateUserResponse(
         email=email,
