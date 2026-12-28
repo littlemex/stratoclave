@@ -1818,8 +1818,9 @@ async def _stream_messages(
     _routed_box: dict = {}          # filled by _invoke once routing commits
     _started_at_ms = int(_time.time() * 1000)
 
-    def _keep_the_key_reservation() -> None:
-        # #347: an attempt the router gave up on may still have been billed.
+    def _note_an_unobserved_attempt() -> None:
+        # An attempt the router gave up on may still have been billed.
+        tenants_repo.unobserved_attempt = True
         if getattr(tenants_repo, "key_budget_ids", None):
             tenants_repo.key_keeps_reservation = True
 
@@ -1844,7 +1845,7 @@ async def _stream_messages(
             group_id=(ctx.group_id if ctx else None),
             workflow_run_id=(ctx.workflow_run_id if ctx else None),
             fault_spec=fault_spec,
-            on_unknown_cost=_keep_the_key_reservation,
+            on_unknown_cost=_note_an_unobserved_attempt,
         )
 
         routed = await _route(req)

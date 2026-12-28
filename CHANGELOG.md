@@ -49,6 +49,9 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
+- A streamed `/v1/messages` request that fails after retrying or failing over is treated as
+  an unobserved outcome when an earlier attempt may have been billed, even if the last error
+  alone would have released the reservation. What a successful request is charged is unchanged.
 - On the OpenAI-compatible transport, a response that ends without reporting usage is
   treated as an unobserved outcome instead of a zero-token charge, and a streamed
   Responses call that fails after it was sent is no longer refunded as never sent.
