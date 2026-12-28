@@ -29,7 +29,10 @@ export function resolveIamGuardrails(
   return { permissionsBoundaryArn, rolePath };
 }
 
-/** Applies the guardrails to every IAM role under `scope`. */
+/**
+ * Applies the guardrails to every IAM role under `scope`, and the path to every
+ * managed policy (CDK creates one when a role's inline policies overflow).
+ */
 export function applyIamGuardrails(scope: IConstruct, guardrails: IamGuardrails): void {
   const { permissionsBoundaryArn, rolePath } = guardrails;
   if (!permissionsBoundaryArn && !rolePath) return;
@@ -37,9 +40,23 @@ export function applyIamGuardrails(scope: IConstruct, guardrails: IamGuardrails)
     visit(node: IConstruct): void {
       // By resource type, not class: custom resource providers declare their
       // roles as raw `CfnResource`s.
-      if (!cdk.CfnResource.isCfnResource(node) || node.cfnResourceType !== 'AWS::IAM::Role') return;
-      if (permissionsBoundaryArn) node.addPropertyOverride('PermissionsBoundary', permissionsBoundaryArn);
-      if (rolePath) node.addPropertyOverride('Path', rolePath);
+      if (!cdk.CfnResource.isCfnResource(node)) return;
+      if (node.cfnResourceType === 'AWS::IAM::Role') {
+        if (permissionsBoundaryArn) node.addPropertyOverride('PermissionsBoundary', permissionsBoundaryArn);
+        if (rolePath) node.addPropertyOverride('Path', rolePath);
+      } else if (node.cfnResourceType === 'AWS::IAM::ManagedPolicy' && rolePath) {
+        node.addPropertyOverride('Path', rolePath);
+      }
     },
   });
+}
+
+/**
+ * Synthesizes the app. CDK adds the roles that carry cross-region exports after
+ * Aspects have run, so with guardrails set a second pass visits them.
+ */
+export function synthWithIamGuardrails(app: cdk.App, guardrails: IamGuardrails) {
+  const assembly = app.synth();
+  if (!guardrails.permissionsBoundaryArn && !guardrails.rolePath) return assembly;
+  return app.synth({ force: true });
 }
