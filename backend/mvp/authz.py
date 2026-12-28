@@ -147,6 +147,22 @@ def _permission_matches(perms: Iterable[str], permission: str) -> bool:
     return any(_grants(p, permission) for p in perms)
 
 
+# #424: all a key with a model allow list may do, whatever scopes it inherited.
+# Anything that manages the deployment could be used to get round the list.
+_MODEL_LIMITED_PERMISSIONS = frozenset({
+    "messages:send", "responses:send", "usage:read-self", "apikeys:derive-self",
+    "apikeys:read-self", "apikeys:revoke-self", "apikeys:refresh-self",
+})
+
+
+def _key_grants(user: AuthenticatedUser, permission: str) -> bool:
+    """Whether an API key itself carries `permission`. A missing scope list
+    grants nothing."""
+    if user.key_models is not None and permission not in _MODEL_LIMITED_PERMISSIONS:
+        return False
+    return _permission_matches(user.key_scopes or [], permission)
+
+
 def user_has_permission(user: AuthenticatedUser, permission: str) -> bool:
     """Evaluate a permission uniformly for both JWT (Cognito) and API Key (sk-stratoclave) auth.
 
@@ -162,8 +178,7 @@ def user_has_permission(user: AuthenticatedUser, permission: str) -> bool:
         # empty scope set denies everything, the safe default for a bearer
         # credential whose capabilities we cannot determine. (Fable capability
         # audit: fail-open hardening)
-        key_scopes = user.key_scopes or []
-        if not _permission_matches(key_scopes, permission):
+        if not _key_grants(user, permission):
             return False
         # Also verify the owner's roles include the permission (AND semantics).
         return has_permission(user.roles, permission)
@@ -304,7 +319,7 @@ def ensure_key_scope(user: AuthenticatedUser, scope: str) -> None:
     A gate that tests roles or ownership cannot see a key's narrowing on its own,
     because a key carries its owner's roles. Every such gate that is not
     `require_permission` calls this first (contract C6.1)."""
-    if user.auth_kind == "api_key" and not _permission_matches(user.key_scopes or [], scope):
+    if user.auth_kind == "api_key" and not _key_grants(user, scope):
         raise HTTPException(status_code=403, detail=f"Missing permission: {scope}")
 
 

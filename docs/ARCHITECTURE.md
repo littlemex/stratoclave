@@ -531,6 +531,10 @@ parent's list, or no limit if the parent has none. A name the registry does not
 know is a 422, and a model outside the parent's list is a 403. The response's
 `models` echoes the list in canonical spellings (`null` = not limited).
 
+A key with a list can send inference requests, derive, and read, refresh and
+revoke itself and its own usage. Every other permission is refused to it,
+whatever scopes it inherited.
+
 ---
 
 ## Authorization (RBAC)
