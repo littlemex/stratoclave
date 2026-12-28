@@ -1195,11 +1195,14 @@ outbound connections.
 
 ### Request body size limit
 
-`MaxBodySizeASGIMiddleware` in `backend/main.py` enforces a 2 MiB cap on
+`MaxBodySizeASGIMiddleware` in `backend/main.py` caps
 `POST`/`PUT`/`PATCH` bodies at the ASGI layer — before Pydantic or any
 handler sees the payload. Both `Content-Length` fast-path and streaming
 chunked-transfer slow-path are covered. Oversized requests return HTTP 413.
-The limit is configurable via `REQUEST_MAX_BODY_BYTES`.
+The cap is 10 MiB on the three inference routes
+(`REQUEST_MAX_INFERENCE_BODY_BYTES`) and 2 MiB elsewhere
+(`REQUEST_MAX_BODY_BYTES`); see
+[DEPLOYMENT.md](./DEPLOYMENT.md#request-body-limit).
 
 ### Secrets management
 

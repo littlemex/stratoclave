@@ -1076,6 +1076,10 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     // followed. Its suggestion passes the SAME allowlist enforcement as a client
     // x-sc-model-pin.
     EXTERNAL_VSR_ENABLED: process.env.EXTERNAL_VSR_ENABLED || 'false',
+    // #416: inference request body cap (backend default: 10 MiB).
+    ...(process.env.REQUEST_MAX_INFERENCE_BODY_BYTES
+      ? { REQUEST_MAX_INFERENCE_BODY_BYTES: process.env.REQUEST_MAX_INFERENCE_BODY_BYTES }
+      : {}),
     ...(process.env.VSR_BASE_URL ? { VSR_BASE_URL: process.env.VSR_BASE_URL } : {}),
     ...(process.env.VSR_EXPECTED_CONTRACT
       ? { VSR_EXPECTED_CONTRACT: process.env.VSR_EXPECTED_CONTRACT }
