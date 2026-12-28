@@ -1100,7 +1100,10 @@ def derive_my_api_key(
         target_models = intersect_key_models([replacement_target.get("allowed_models")])
         if target_models is not None and (
             child_models is None
-            or intersect_key_models([child_models, target_models]) != child_models
+            # Both sides pass through the same function, which drops models
+            # that have left the registry.
+            or intersect_key_models([child_models, target_models])
+            != intersect_key_models([child_models, child_models])
         ):
             raise HTTPException(
                 status_code=403,
