@@ -293,3 +293,47 @@ def test_the_self_hosted_translation_invents_no_token_count(usage, reported):
                 {"choices": [], "usage": usage}, "[DONE]")
     events = list(_translate_sse(httpx.Response(200, text=text)))
     assert any("metadata" in e for e in events) is reported
+
+
+@pytest.mark.parametrize("steps, kept", [
+    (["server_error", "throttled", "throttled"], True),
+    (["throttled", "throttled"], False),
+])
+def test_the_router_reports_an_unobserved_attempt_to_the_hold(env, monkeypatch, steps, kept):
+    """Any key, capped or not: the pool's reservation follows the same rule."""
+    import mvp._money as money
+    import mvp.routing.infrarouter as router
+    from mvp.routing.types import Target
+
+    monkeypatch.setenv("STRATOCLAVE_UNOBSERVED_HOLDS", "1")
+    _, plain = _capped()
+    _install(env, monkeypatch, True, "ok")
+    remaining = list(steps)
+
+    def attempt(**_kwargs):
+        step = remaining.pop(0)
+        if step == "throttled":
+            raise _converse_error("ThrottlingException", 429)
+        raise _converse_error("InternalServerException", 500)
+
+    env.upstream.converse_stream.side_effect = attempt
+    real_chain = router.resolve_chain
+
+    def two_targets(*a, **kw):
+        chain = real_chain(*a, **kw)
+        first = chain.targets[0]
+        other = Target(**{**first.__dict__, "region": "us-east-2"})
+        return type(chain)(**{**chain.__dict__, "targets": type(chain.targets)([first, other])})
+
+    monkeypatch.setattr(router, "resolve_chain", two_targets)
+    monkeypatch.setattr(router, "_cooldowns", {})
+    held = []
+    real = money.Hold._keep_reservation
+    monkeypatch.setattr(money.Hold, "_keep_reservation",
+                        lambda self, state: (held.append(state), real(self, state))[1])
+
+    env.client.post("/v1/messages", headers=_auth(plain), json={
+        "model": "widget-a", "stream": True, "max_tokens": 4000,
+        "messages": [{"role": "user", "content": "hi"}]})
+
+    assert not remaining and bool(held) is kept

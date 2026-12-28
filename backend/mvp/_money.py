@@ -638,6 +638,11 @@ class Hold:
             # programming error, and consuming the hold's one ending on it would
             # leave the reservation with no terminal at all.
             raise ValueError(f"not an outcome state: {resolved!r}")
+        # The last attempt may be provably free while an earlier one of the same
+        # request is not; the reservation stands for both (C8.3).
+        if (getattr(self.tenants_repo, "unobserved_attempt", False) is True
+                and _outcome.refunds_immediately(resolved)):
+            resolved = _outcome.SUBMITTED_UNSETTLED
         if not self._claim(resolved):
             return None
         self._notify(status or self._status_for(resolved), observation or Usage())
