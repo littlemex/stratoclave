@@ -28,11 +28,11 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from typing import Any, AsyncGenerator, Optional
+from typing import Annotated, Any, AsyncGenerator, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, FailFast, Field
 
 from core.logging import get_logger
 
@@ -130,7 +130,8 @@ class ChatMessage(BaseModel):
     role: str
     content: Any = None
     name: Optional[str] = None
-    tool_calls: Optional[list[dict[str, Any]]] = None
+    # `FailFast` on every list: errors are built per bad item (#416).
+    tool_calls: Optional[Annotated[list[dict[str, Any]], FailFast()]] = None
     tool_call_id: Optional[str] = None
 
 
@@ -146,6 +147,8 @@ class StreamOptions(BaseModel):
 
 _MAX_CHAT_MESSAGES = 500
 _MAX_CHAT_CONTENT_CHARS = 200_000
+_MAX_STOP = 64
+_MAX_TOOLS = 10_000
 # One source for the output cap default: the request-model field default, the
 # reservation estimate and the Converse inferenceConfig all read it, and a second
 # copy would let them disagree about what the caller asked for.
@@ -155,7 +158,9 @@ _DEFAULT_MAX_OUTPUT_TOKENS = 4096
 class ChatCompletionsRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
     model: str = Field(min_length=1, max_length=256)
-    messages: list[ChatMessage] = Field(max_length=_MAX_CHAT_MESSAGES)
+    messages: Annotated[list[ChatMessage], FailFast()] = Field(
+        max_length=_MAX_CHAT_MESSAGES
+    )
     # #395: this bound is a pathological-input guard, not a per-model fact — see
     # `mvp.anthropic.AnthropicMessagesRequest.max_tokens`'s identical comment for
     # why and for the real per-model check this route makes further down against
@@ -166,9 +171,11 @@ class ChatCompletionsRequest(BaseModel):
     max_tokens: Optional[int] = Field(default=_DEFAULT_MAX_OUTPUT_TOKENS, ge=1, le=1_000_000)
     temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
     top_p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
-    stop: Optional[list[str]] = None
+    stop: Optional[Annotated[list[str], Field(max_length=_MAX_STOP), FailFast()]] = None
     stream: bool = False
-    tools: Optional[list[dict[str, Any]]] = None
+    tools: Optional[
+        Annotated[list[dict[str, Any]], Field(max_length=_MAX_TOOLS), FailFast()]
+    ] = None
     tool_choice: Optional[Any] = None
     n: Optional[int] = None
     logprobs: Optional[bool] = None

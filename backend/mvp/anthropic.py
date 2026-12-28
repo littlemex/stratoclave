@@ -417,9 +417,9 @@ class AnthropicMessagesRequest(BaseModel):
     temperature: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     top_p: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     top_k: Optional[int] = Field(default=None, ge=1, le=500)
-    stop_sequences: Optional[list[str]] = Field(
-        default=None, max_length=_MAX_STOP_SEQUENCES
-    )
+    stop_sequences: Optional[
+        Annotated[list[str], Field(max_length=_MAX_STOP_SEQUENCES), FailFast()]
+    ] = None
     system: Optional[Any] = None
     stream: bool = False
 

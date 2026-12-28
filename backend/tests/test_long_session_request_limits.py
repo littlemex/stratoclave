@@ -25,15 +25,16 @@ def client(monkeypatch):
     """The real app, authenticated, with model resolution refusing: a request that
     passes validation stops there (400 `invalid_model`), before any table, credit
     or provider work."""
-    from importlib import reload
-
     import main
     import mvp.anthropic
 
     # Other tests reload `main` with a tiny cap; start from the defaults.
     monkeypatch.delenv("REQUEST_MAX_BODY_BYTES", raising=False)
     monkeypatch.delenv("REQUEST_MAX_INFERENCE_BODY_BYTES", raising=False)
-    app = reload(main).app
+    # No `reload(main)`: it re-runs logging setup under other tests' loggers.
+    monkeypatch.setattr(main, "MAX_BODY_BYTES", 2 * 1024 * 1024)
+    monkeypatch.setattr(main, "MAX_INFERENCE_BODY_BYTES", 10 * 1024 * 1024)
+    app = main.app
     from mvp.deps import get_current_user
     from mvp.anthropic import router
 

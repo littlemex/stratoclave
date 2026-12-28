@@ -285,6 +285,32 @@ _REASONING_MULTIPLIERS: dict[str, int] = {
 }
 
 
+def _input_text_chars(value: Any) -> int:
+    """Characters of text in a Responses `input`, wherever an item keeps it:
+    `content` blocks of any text type, a `function_call`'s `arguments`, a custom
+    tool call's `input`, a tool call's `output`, a reasoning item's `summary`.
+    `encrypted_content` is opaque and not counted.
+
+    Walked with a list rather than by recursion: the nesting is the caller's."""
+    total = 0
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            total += len(item)
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            pending.extend(
+                item.get(key)
+                for key in (
+                    "content", "text", "refusal", "arguments", "input", "output",
+                    "summary",
+                )
+            )
+    return total
+
+
 def _estimate_reservation_tokens(body: OpenAIResponsesRequest) -> int:
     """Estimate the upfront credit debit for a Responses request.
 
@@ -295,21 +321,13 @@ def _estimate_reservation_tokens(body: OpenAIResponsesRequest) -> int:
     from racing through the floor and leaving credit unreserved on a
     runaway reasoning trace.
     """
-    chars = 0
-    if isinstance(body.input, str):
-        chars = len(body.input)
-    elif isinstance(body.input, list):
-        for item in body.input:
-            if isinstance(item, dict):
-                content = item.get("content", item)
-                blocks = content if isinstance(content, list) else [content]
-                for block in blocks:
-                    if isinstance(block, dict) and block.get("type") == "input_text":
-                        text = block.get("text", "")
-                        if isinstance(text, str):
-                            chars += len(text)
-                    elif isinstance(block, str):
-                        chars += len(block)
+    chars = _input_text_chars(body.input)
+    instructions = getattr(body, "instructions", None)
+    if isinstance(instructions, str):
+        chars += len(instructions)
+    tools = getattr(body, "tools", None)
+    if tools:
+        chars += len(json.dumps(tools, ensure_ascii=False))
 
     multiplier = _reasoning_multiplier(body)
 
