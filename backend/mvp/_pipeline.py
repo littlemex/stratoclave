@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 
 from core.logging import get_logger
 from dynamo import UsageLogsRepository, UserTenantsRepository
+from .routing import key_budget as _key_budget
 from .task_tag import SENTINEL as _TASK_TAG_SENTINEL
 from .task_tag import Source as _TaskTagSource
 from dynamo.tenant_budgets import (
@@ -583,6 +584,13 @@ class ReservationContext:
     uq_reserved_amount: int = 0
     uq_user_id: Optional[str] = None
     uq_period: Optional[str] = None
+    # #347: the key's own dollar caps (its own and its ancestors') this
+    # reservation is open against, and the name it is open under there.
+    key_budget_ids: tuple = ()
+    key_reserved_microusd: int = 0
+    key_reservation_id: Optional[str] = None
+    # Set when the call was cut off with its cost unknown: the caps keep it all.
+    key_keeps_reservation: bool = False
     # Hard-ceiling reservation bound (docs/design/hard-ceiling.md item 4): the
     # inputs the pool debit's `cost_microusd` was actually computed from, kept
     # so the SETTLE ledger terminal can carry a RECOMPUTABLE reservation rather
@@ -1118,8 +1126,15 @@ def resolve_retained_hold(
     )
     _exposure().emit_exposure(
         budgets, tenant_id, period, reason="resolved_settle", force=True)
-    return _resolution_outcome(ledger, tenant_id, period, hold_id,
-                               expected="SETTLE", expected_amount=actual)
+    outcome = _resolution_outcome(ledger, tenant_id, period, hold_id,
+                                  expected="SETTLE", expected_amount=actual)
+    # #347: the key's caps were left charged with the reservation by the
+    # retention; they now learn the figure too. Only once it is the recorded one.
+    for budget_id in hold.get("key_budget_ids") or []:
+        _key_budget.settle(
+            str(budget_id), hold_id, reserved=int(hold.get("key_amount", 0)),
+            actual=actual)
+    return outcome
 
 
 def _resolution_outcome(ledger, tenant_id: str, period: str, hold_id: str, *,
@@ -1360,6 +1375,9 @@ def _reverse_retained_hold_counters_best_effort(
     means) but so, until this runs, does everything else this reservation
     touched. Best-effort and logged, never raised — the pool side is already
     confirmed landed by the caller before this is reached."""
+    for budget_id in hold.get("key_budget_ids") or []:
+        _key_budget.settle(
+            str(budget_id), hold_id, reserved=int(hold.get("key_amount", 0)), actual=0)
     items = _hold_counter_reversal_items(
         hold, tenant_id=tenant_id, period=period, hold_id=hold_id)
     if not items:
@@ -1707,6 +1725,13 @@ def _sweep_one_period(budgets, tenant_id: str, period: str, cap: int) -> int:
                     ClientRequestToken=_fresh_idempotency_token(),
                 )
             reclaimed += 1
+            # #347: after the commit, not in it, so that a key counter can never
+            # block the pool from healing. A crash here leaves the key charged.
+            # A call that left may have been billed: the key keeps the charge.
+            _returnable = not hold.get("provider_invoked_at")
+            for _budget_id in (hold.get("key_budget_ids") or []) if _returnable else []:
+                _key_budget.give_back(
+                    str(_budget_id), hold_id, reserved=int(hold.get("key_amount", 0)))
             # PENDING protocol (PR-1): the reclaim above returned this ACTIVE hold's
             # headroom atomically; settle its separate marker as cleanup (best-effort,
             # money-neutral — an EXPIRED hold is never EXPIRED_UNCREDITED).
@@ -3765,6 +3790,12 @@ def reserve_credit(
                 user.org_id, user.user_id, period)
     _uq_configured = _uq.configured_when(_uq_base)
 
+    # #347: every cap the calling key is under. A cap is in dollars, so a request
+    # that cannot be priced cannot be admitted under one.
+    _key_ids = tuple(getattr(user, "key_budget_ids", None) or ())
+    if _key_ids and cost_microusd is None:
+        raise _err_503("pricing_unavailable")
+
     budgets = TenantBudgetsRepository()
     pool = budgets.get(user.org_id, period) if cost_microusd is not None else None
 
@@ -3812,7 +3843,8 @@ def reserve_credit(
 
     # No pool budget AND no per-model quota AND no per-user money ceiling to
     # enforce → original single-table fast path (fully backward compat).
-    if (pool is None or cost_microusd is None) and not quota_lines and not _uq_configured:
+    if ((pool is None or cost_microusd is None) and not quota_lines
+            and not _uq_configured and not _key_ids):
         try:
             repo.reserve(
                 user_id=user.user_id,
@@ -3865,6 +3897,7 @@ def reserve_credit(
             quota_reserved_amount=int(cost_microusd or 0),
             bound_microusd=bound_microusd,
             uq_base=_uq_base, uq_granted=_uq_granted,
+            key_budget_ids=_key_ids,
         )
 
     # Pool budget present → atomic two-table reservation. Both the per-user
@@ -4127,6 +4160,8 @@ def reserve_credit(
             quota_user_scope=(_quota_scopes["user"] if _quota_scopes else None),
             uq_period=period if uq_item else None,
             uq_amount=cost if uq_item else None,
+            key_budget_ids=list(_key_ids) or None,
+            key_amount=cost if _key_ids else None,
         )
         txn_items = [user_txn, pool_txn, hold_txn]
         _quota_start = len(txn_items)
@@ -4140,6 +4175,9 @@ def reserve_credit(
         _uq_start = len(txn_items)
         if uq_item:
             txn_items.extend(uq_item)
+        _key_start = len(txn_items)
+        txn_items.extend(_key_budget.build_reserve_txn_items(
+            budget_ids=list(_key_ids), amount=cost, reservation_id=hold_id))
         # RESERVE ledger event LAST, so the fixed pool/user/hold/quota/uq indices
         # the cancellation parsing relies on are unchanged. Its attribute_not_exists
         # can only CCF on a hold_id collision (uuid → never in practice), and the
@@ -4251,6 +4289,7 @@ def reserve_credit(
                 )
                 raise _err_402(
                     "user_dollar_quota_exhausted", wall="user_dollar_quota")
+            _refuse_if_a_key_cap_did(reasons, _key_start, len(_key_ids), user)
             if codes & {
                 "ThrottlingError",
                 "ProvisionedThroughputExceeded",
@@ -4283,6 +4322,9 @@ def reserve_credit(
             uq_reserved_amount=cost if uq_item else 0,
             uq_user_id=user.user_id if uq_item else None,
             uq_period=period if uq_item else None,
+            key_budget_ids=_key_ids,
+            key_reserved_microusd=cost if _key_ids else 0,
+            key_reservation_id=hold_id if _key_ids else None,
             measured_bound_microusd=_measured_bound_microusd,
         )
 
@@ -4292,7 +4334,7 @@ def reserve_credit(
         # per-model quota and/or the per-user money ceiling still applies.
         # Route through the same quota-only path so both are enforced and
         # `selected_model` is set (Fable F-3; P3.1 extends the same rule).
-        if quota_lines or _uq_configured:
+        if quota_lines or _uq_configured or _key_ids:
             return _reserve_quota_without_pool(
                 user, reservation_tokens, repo=repo, period=period,
                 pricing_key=pricing_key, quota_lines=quota_lines,
@@ -4301,6 +4343,7 @@ def reserve_credit(
                 quota_reserved_amount=int(cost_microusd or 0),
                 bound_microusd=bound_microusd,
                 uq_base=_uq_base, uq_granted=_uq_granted,
+                key_budget_ids=_key_ids,
             )
         try:
             repo.reserve(
@@ -5416,6 +5459,7 @@ def _reserve_quota_without_pool(
     bound_microusd: Optional[int] = None,
     uq_base: Optional[int] = None,
     uq_granted: int = 0,
+    key_budget_ids: tuple = (),
 ) -> ReservationContext:
     """Reserve per-user tokens, a per-model quota, and/or the per-user money
     ceiling atomically, with NO pool.
@@ -5455,6 +5499,11 @@ def _reserve_quota_without_pool(
     )
     client = _low_level_client()
     saw_throttle = False
+    # No pool means no HOLD row, so the reservation needs a name of its own.
+    key_reservation_id = str(uuid.uuid4()) if key_budget_ids else None
+    key_items = _key_budget.build_reserve_txn_items(
+        budget_ids=list(key_budget_ids), amount=quota_reserved_amount,
+        reservation_id=key_reservation_id)
     for _attempt in range(_RESERVE_MAX_RETRIES):
         if _attempt:
             time.sleep(_contention_backoff(_attempt))
@@ -5474,7 +5523,8 @@ def _reserve_quota_without_pool(
         )
         _quota_start = 1
         _uq_start = _quota_start + len(quota_lines)
-        txn_items = [user_txn, *quota_lines, *uq_item]
+        _key_start = _uq_start + len(uq_item)
+        txn_items = [user_txn, *quota_lines, *uq_item, *key_items]
         try:
             client.transact_write_items(
                 TransactItems=txn_items,
@@ -5510,6 +5560,7 @@ def _reserve_quota_without_pool(
                             user_id=user.user_id, period=period)
                 raise _err_402(
                     "user_dollar_quota_exhausted", wall="user_dollar_quota")
+            _refuse_if_a_key_cap_did(reasons, _key_start, len(key_budget_ids), user)
             codes = {r.get("Code", "") for r in reasons}
             if codes & {"ThrottlingError", "ProvisionedThroughputExceeded",
                         "TransactionConflict", "RequestLimitExceeded"}:
@@ -5537,6 +5588,9 @@ def _reserve_quota_without_pool(
             uq_reserved_amount=quota_reserved_amount if uq_item else 0,
             uq_user_id=user.user_id if uq_item else None,
             uq_period=period if uq_item else None,
+            key_budget_ids=key_budget_ids,
+            key_reserved_microusd=quota_reserved_amount if key_budget_ids else 0,
+            key_reservation_id=key_reservation_id,
             measured_bound_microusd=(
                 int(bound_microusd) if bound_microusd is not None
                 else (int(quota_reserved_amount) if quota_reserved_amount else None)
@@ -5729,7 +5783,28 @@ def _release_or_settle_quota_and_uq(
             logger.warning(log_event, model=model, exc_info=True)
 
 
+def _refuse_if_a_key_cap_did(reasons: list, start: int, count: int, user) -> None:
+    if any(r.get("Code", "") == "ConditionalCheckFailed"
+           for r in reasons[start:start + count]):
+        logger.info("key_budget_exhausted", tenant_id=user.org_id, user_id=user.user_id)
+        raise _err_402("key_budget_exhausted", wall="key_dollar_quota")
+
+
+def _end_key_reservation(context, actual_microusd: int) -> None:
+    """Charge the key's caps `actual_microusd` for this reservation (0 releases it)."""
+    ids = tuple(getattr(context, "key_budget_ids", None) or ())
+    if ids and getattr(context, "key_keeps_reservation", False):
+        actual_microusd = max(int(actual_microusd), int(context.key_reserved_microusd))
+    for budget_id in ids:
+        _key_budget.settle(
+            budget_id, context.key_reservation_id,
+            reserved=int(context.key_reserved_microusd), actual=int(actual_microusd))
+    if ids:
+        context.key_budget_ids = ()
+
+
 def _release_quota_for(context) -> None:
+    _end_key_reservation(context, 0)
     amt = int(getattr(context, "quota_reserved_amount", 0) or 0)
     uq_amt = int(getattr(context, "uq_reserved_amount", 0) or 0)
     if amt <= 0 and uq_amt <= 0:
@@ -5749,6 +5824,7 @@ def _release_quota_for(context) -> None:
 
 
 def _settle_quota_for(context, actual_microusd: int) -> None:
+    _end_key_reservation(context, int(actual_microusd))
     reserved = int(getattr(context, "quota_reserved_amount", 0) or 0)
     uq_reserved = int(getattr(context, "uq_reserved_amount", 0) or 0)
     if reserved <= 0 and uq_reserved <= 0:

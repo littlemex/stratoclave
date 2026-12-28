@@ -158,7 +158,9 @@ _MODEL_LIMITED_PERMISSIONS = frozenset({
 def _key_grants(user: AuthenticatedUser, permission: str) -> bool:
     """Whether an API key itself carries `permission`. A missing scope list
     grants nothing."""
-    if user.key_models is not None and permission not in _MODEL_LIMITED_PERMISSIONS:
+    # #347: a capped key likewise: it must not mint, or manage, its way past it.
+    limited = user.key_models is not None or bool(user.key_budget_ids)
+    if limited and permission not in _MODEL_LIMITED_PERMISSIONS:
         return False
     return _permission_matches(user.key_scopes or [], permission)
 

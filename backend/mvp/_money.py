@@ -659,6 +659,8 @@ class Hold:
                     extra={"hold_id": self.hold_id, "outcome_state": resolved,
                            "route": self.route},
                 )
+            if not never_left and not _outcome.refunds_immediately(resolved):
+                self._key_keeps_reservation()
             if returnable:
                 self._return_reservation()
             else:
@@ -739,6 +741,13 @@ class Hold:
         observed = any(
             int(v or 0) > 0 for v in _snapshot_tokens(observation).values()
         )
+        refused = not provider_responded and exc is not None and _outcome.refunds_immediately(
+            self._resolve_state(exc=exc, status_code=None, state=None))
+        if not observed and not refused:
+            # #347: the call left and its cost is unknown. Whatever the pool is
+            # told, a key's own cap keeps the reservation: hanging up must not
+            # be a way to get it back.
+            self._key_keeps_reservation()
         if observed:
             # E10 does not apply here (see `claim_settle`'s `_clean_completion`):
             # this is a settle reached because the stream was cut, not because
@@ -895,6 +904,13 @@ class Hold:
                 )
             except Exception:
                 pass
+
+    def _key_keeps_reservation(self) -> None:
+        """#347: the call left and its cost is unknown. Whatever the pool is told,
+        a key's own cap keeps the reservation: hanging up must not be a way to
+        get it back."""
+        if getattr(self.tenants_repo, "key_budget_ids", None):
+            self.tenants_repo.key_keeps_reservation = True
 
     def _keep_reservation(self, state: str) -> None:
         """Leave the reservation with the pool, and record WHY on the hold itself.

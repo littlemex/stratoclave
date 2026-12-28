@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator
 from core.logging import get_logger
 
 from .._bedrock_clients import READ_TIMEOUT_SECONDS as _BEDROCK_READ_TIMEOUT_S
+from .. import provider_outcome as _outcome
 from .chains import resolve_chain
 from .classify import classify
 from .clients import bedrock_client
@@ -350,6 +351,9 @@ async def route_stream(req: RouteRequest) -> RoutedStream:
             except Exception as e:
                 latency = int((time.monotonic() - t0) * 1000)
                 disposition = classify(e, target)
+                if req.on_unknown_cost and not _outcome.refunds_immediately(
+                        _outcome.classify_exception(e)):
+                    req.on_unknown_cost()
                 attempts.append(AttemptRecord(
                     target=target,
                     outcome=disposition.value,

@@ -651,6 +651,17 @@ def extract_cache_usage(usage: Any) -> tuple[Optional[int], Optional[int]]:
     return cached, None
 
 
+def usage_was_reported(usage: Any) -> bool:
+    """True when the block states both token counts. `extract_usage` answers
+    `(0, 0)` for a block nobody sent, which a settle must not read as free."""
+    if not isinstance(usage, dict):
+        return False
+    return all(
+        any(type(usage.get(name)) is int and usage[name] >= 0 for name in leg)
+        for leg in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"))
+    )
+
+
 def extract_usage(usage: Any) -> tuple[int, int]:
     """Return `(input_tokens, output_tokens)` from a the OpenAI-compatible endpoint usage block.
 
