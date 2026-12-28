@@ -36,6 +36,9 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
+- `/v1/messages` no longer drops `role: "system"` entries in `messages`. Their text now
+  reaches the model and their `cache_control` marks are honoured, so prompt caching works
+  for clients that send mid-conversation system messages (#433).
 - **Long agent sessions are no longer refused (#416).** `/v1/messages` accepts up to
   100,000 messages (was 500), the Anthropic Messages API's own limit, and a request that
   fails validation there is a `400 invalid_request_error` rather than a `422` that echoes

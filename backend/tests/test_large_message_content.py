@@ -179,9 +179,8 @@ def test_reservation_ignores_blocks_that_are_not_forwarded(content, extra):
     [
         {"type": "image", "source": {"type": "url", "url": "http://x"}},
         {"type": "redacted_thinking", "data": "!!"},
-        {"type": "text", "text": "x" * 90_000},
     ],
-    ids=["url-image", "bad-redacted", "text"],
+    ids=["url-image", "bad-redacted"],
 )
 def test_reservation_skips_messages_that_are_not_forwarded(block):
     body = AnthropicMessagesRequest(

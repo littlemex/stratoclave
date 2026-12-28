@@ -839,19 +839,43 @@ def _reject_invalid_tool_names(tools: Any, messages: Any = None) -> None:
     )
 
 
+def _convert_messages(entries: list) -> list[dict[str, Any]]:
+    """The Converse `messages` for an Anthropic `messages` list.
+
+    Converse has only user and assistant turns. A `system` entry mid-conversation
+    (#433) keeps its place by joining the user turn before it, cache marks and
+    all, so the cached prefix does not move as the conversation grows. With no
+    user turn before it, it follows the next one's blocks (a `tool_result` must
+    stay first), or stands as a user turn of its own at the end.
+    """
+    messages: list[dict[str, Any]] = []
+    held: list[dict[str, Any]] = []
+    for msg in entries:
+        if msg.role == "system":
+            # Text only, as the Messages API allows; other blocks stay dropped.
+            content = msg.content
+            if isinstance(content, list):
+                content = [b for b in content if isinstance(b, dict)
+                           and b.get("type") == "text" and b.get("text")]
+            blocks = _convert_content_blocks(content) if content else []
+            if messages and messages[-1]["role"] == "user":
+                messages[-1]["content"].extend(blocks)
+            else:
+                held.extend(blocks)
+        elif msg.role in ("user", "assistant"):
+            content = _convert_content_blocks(msg.content)
+            if held and msg.role == "user":
+                content, held = content + held, []
+            messages.append({"role": msg.role, "content": content})
+    if held:
+        messages.append({"role": "user", "content": held})
+    return messages
+
+
 def _build_bedrock_kwargs(
     body: AnthropicMessagesRequest, model_id: str
 ) -> dict[str, Any]:
-    messages: list[dict[str, Any]] = []
-    for msg in body.messages:
-        if msg.role not in ("user", "assistant"):
-            continue
-        messages.append(
-            {
-                "role": msg.role,
-                "content": _convert_content_blocks(msg.content),
-            }
-        )
+    messages = _convert_messages(body.messages)
 
     inference_config: dict[str, Any] = {"maxTokens": body.max_tokens}
     if body.temperature is not None:
@@ -1001,9 +1025,8 @@ def _estimate_reservation_tokens(body: AnthropicMessagesRequest) -> int:
     under-estimate against the actual Bedrock-reported usage.
     """
     char_count = 0
-    for msg in body.messages:
-        if msg.role in ("user", "assistant"):  # others are not forwarded
-            char_count += _content_text_chars(_convert_content_blocks(msg.content))
+    for msg in _convert_messages(body.messages):  # what is actually forwarded
+        char_count += _content_text_chars(msg["content"])
     char_count += _content_text_chars(_convert_system(body.system) or [])
 
     char_count += _tool_definition_chars(getattr(body, "tools", None))
