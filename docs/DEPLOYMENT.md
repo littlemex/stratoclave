@@ -67,6 +67,17 @@ python3 --version   # must print 3.11 or newer
 docker --version
 ```
 
+### Accounts that restrict role creation
+
+Some accounts let a deployer create IAM roles only with a permissions boundary and under a given path. Set both before synth or deploy; unset, the templates are unchanged.
+
+| Variable | Example |
+|---|---|
+| `STRATOCLAVE_IAM_PERMISSIONS_BOUNDARY_ARN` | `arn:aws:iam::123456789012:policy/team-boundary` |
+| `STRATOCLAVE_IAM_ROLE_PATH` | `/team/created/` (begins and ends with `/`) |
+
+They apply to every role the stacks create, including those of CDK custom resources. Changing the path on an existing deployment replaces its roles, so choose it at the first deploy. CDK's own bootstrap roles are outside these stacks: if the account restricts them too, bootstrap with your own template (`cdk bootstrap --show-template`, then `--template`) and qualifier (`--qualifier`, and `-c @aws-cdk/core:bootstrapQualifier=<qualifier>` on deploy).
+
 ### Repository
 
 ```bash

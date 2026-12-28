@@ -430,9 +430,13 @@ def _decode_image_source(source: dict[str, Any]) -> dict[str, Any]:
     import base64 as _b64
     import binascii
 
+    if not isinstance(source, dict):
+        raise ValueError("an image block's `source` must be an object")
     src_type = source.get("type", "")
     if src_type == "base64":
         media = source.get("media_type", "image/png")
+        if not isinstance(media, str) or not isinstance(source.get("data", ""), str):
+            raise ValueError("an image source's `media_type` and `data` must be strings")
         fmt = media.split("/", 1)[-1] if "/" in media else media
         try:
             raw = _b64.b64decode(source.get("data", ""))
