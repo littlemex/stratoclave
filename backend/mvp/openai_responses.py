@@ -43,6 +43,7 @@ from core.error_handler import sanitize_exception_message
 from core.logging import get_logger
 from dynamo import UserTenantsRepository
 
+from .anthropic import _utf8_len
 from . import _money, _openai_transport
 from . import _responses_wire as _wire
 from ._responses_wire import (  # re-exported: this module's own tests name them
@@ -283,7 +284,7 @@ def _binary_part_chars(kind: str, item: dict) -> int:
 
 
 def _input_text_chars(value: Any) -> int:
-    """Characters of every string in a Responses `input`: items keep text under
+    """UTF-8 bytes of every string in a Responses `input`: items keep text under
     many keys, so all are counted. `encrypted_content` is opaque and is not, and
     an encoded part counts `_binary_part_chars`.
 
@@ -293,7 +294,7 @@ def _input_text_chars(value: Any) -> int:
     while pending:
         item = pending.pop()
         if isinstance(item, str):
-            total += len(item)
+            total += _utf8_len(item)
         elif isinstance(item, list):
             pending.extend(item)
         elif isinstance(item, dict):
@@ -311,7 +312,7 @@ def _input_text_chars(value: Any) -> int:
 def _estimate_reservation_tokens(body: OpenAIResponsesRequest) -> int:
     """Estimate the upfront credit debit for a Responses request.
 
-    Uses the same `chars // 3` heuristic as the Anthropic route for input
+    Uses the same `UTF-8 bytes // 3` heuristic as the Anthropic route for input
     tokens (BPE-free, deliberately conservative for mixed JP/EN text).
     Output budget is `max_output_tokens × reasoning_multiplier`, floored
     at `_MIN_RESERVATION_TOKENS_OPENAI = 8192` to keep tiny requests
@@ -321,10 +322,10 @@ def _estimate_reservation_tokens(body: OpenAIResponsesRequest) -> int:
     chars = _input_text_chars(body.input)
     instructions = getattr(body, "instructions", None)
     if isinstance(instructions, str):
-        chars += len(instructions)
+        chars += _utf8_len(instructions)
     tools = getattr(body, "tools", None)
     if tools:
-        chars += len(json.dumps(tools, ensure_ascii=False))
+        chars += _utf8_len(json.dumps(tools, ensure_ascii=False))
 
     multiplier = _reasoning_multiplier(body)
 

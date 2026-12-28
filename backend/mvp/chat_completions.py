@@ -46,7 +46,7 @@ from . import provider_outcome as _provider_outcome
 from .task_tag import asserted as _asserted_task_tag
 from ._bedrock_clients import deployment_client
 from ._timing import RequestTiming, phase as _timed_phase
-from .anthropic import _selected_bedrock_model
+from .anthropic import _utf8_len, _selected_bedrock_model
 from ._pipeline import (
     NoChainCapabilityRejection,
     release_pool as _release_pool,
@@ -249,28 +249,34 @@ def _refuse_non_object_functions(body) -> None:
 
 
 def _chat_input_chars(body) -> int:
-    """Characters of input text the reservation is sized from."""
+    """UTF-8 bytes of input text the reservation is sized from, the unit
+    `/v1/messages` counts in."""
     char_count = 0
     for m in body.messages:
         if isinstance(m.content, str):
-            char_count += len(m.content)
+            char_count += _utf8_len(m.content)
         elif m.role == "tool" and m.content is not None:
-            char_count += len(json.dumps(m.content))  # forwarded as its JSON
+            char_count += _utf8_len(json.dumps(m.content))  # forwarded as its JSON
         elif isinstance(m.content, list):
             for part in m.content:
                 if isinstance(part, dict):
                     text = part.get("text", "")
                     if isinstance(text, str):
-                        char_count += len(text)
+                        char_count += _utf8_len(text)
         if m.tool_calls:
             for tc in m.tool_calls:
                 fn = tc.get("function", {}) if isinstance(tc, dict) else {}
                 if not isinstance(fn, dict):
                     continue  # refused further down, with a 400
                 args = fn.get("arguments", "")
-                char_count += len(args if isinstance(args, str) else json.dumps(args))
+                name = fn.get("name", "")
+                if isinstance(name, str):
+                    char_count += _utf8_len(name)
+                char_count += _utf8_len(args if isinstance(args, str) else json.dumps(args))
     if body.tools:
-        char_count += sum(len(json.dumps(t)) for t in body.tools)
+        char_count += sum(
+            _utf8_len(json.dumps(t, ensure_ascii=False)) for t in body.tools
+        )
     return char_count
 
 
