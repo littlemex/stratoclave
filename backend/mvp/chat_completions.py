@@ -222,6 +222,13 @@ def _shadow_tenant_pref(org_id: str):
     return tenant_shadow_pref(org_id)
 
 
+def _part_text(part: dict) -> str:
+    text = part.get("text", "")
+    if not isinstance(text, str):
+        raise ValueError("a content part's `text` must be a string")
+    return text
+
+
 def _convert_chat_messages(
     messages: list[ChatMessage],
 ) -> tuple[list[dict[str, Any]], Optional[list[dict[str, str]]]]:
@@ -236,7 +243,7 @@ def _convert_chat_messages(
             elif isinstance(msg.content, list):
                 for part in msg.content:
                     if isinstance(part, dict) and part.get("type") == "text":
-                        system_texts.append(part.get("text", ""))
+                        system_texts.append(_part_text(part))
             continue
 
         if msg.role == "tool":
@@ -263,7 +270,7 @@ def _convert_chat_messages(
                 for part in msg.content:
                     if isinstance(part, dict):
                         if part.get("type") == "text":
-                            content_blocks.append({"text": part.get("text", "")})
+                            content_blocks.append({"text": _part_text(part)})
                         elif part.get("type") == "image_url":
                             raise ValueError("image_url content parts are not supported; use the Anthropic /v1/messages endpoint with base64 images")
 

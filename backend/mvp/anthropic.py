@@ -438,7 +438,7 @@ def _decode_image_source(source: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"invalid base64 image data: {e}") from e
         return {"image": {"format": fmt, "source": {"bytes": raw}}}
     raise ValueError(
-        f"unsupported image source type '{src_type}'; only base64 data: URIs are accepted"
+        f"unsupported image source type '{str(src_type)[:64]}'; only base64 data: URIs are accepted"
     )
 
 
@@ -481,6 +481,15 @@ def _render_reasoning_block(legs: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _text_of(block: dict, key: str = "text") -> str:
+    """A block's text. Anything but a string is refused here: the SDK below would
+    refuse it too, quoting the value."""
+    value = block.get(key, "")
+    if not isinstance(value, str):
+        raise ValueError(f"a content block's `{key}` must be a string")
+    return value
+
+
 def _convert_content_blocks(content: Any) -> list[dict[str, Any]]:
     """Convert Anthropic-shaped content (str or list[dict]) into Bedrock Converse content."""
     if isinstance(content, str):
@@ -492,7 +501,7 @@ def _convert_content_blocks(content: Any) -> list[dict[str, Any]]:
                 continue
             btype = block.get("type")
             if btype == "text":
-                out.append({"text": block.get("text", "")})
+                out.append({"text": _text_of(block)})
             elif btype == "image":
                 source = block.get("source", {})
                 out.append(_decode_image_source(source))
@@ -515,7 +524,7 @@ def _convert_content_blocks(content: Any) -> list[dict[str, Any]]:
                             tr_content.append({"text": sub})
                         elif isinstance(sub, dict):
                             if sub.get("type") == "text":
-                                tr_content.append({"text": sub.get("text", "")})
+                                tr_content.append({"text": _text_of(sub)})
                             elif sub.get("type") == "image":
                                 tr_content.append(_decode_image_source(sub.get("source", {})))
                 tr_entry: dict[str, Any] = {
@@ -526,7 +535,7 @@ def _convert_content_blocks(content: Any) -> list[dict[str, Any]]:
                     tr_entry["status"] = "error"
                 out.append({"toolResult": tr_entry})
             elif btype == "thinking":
-                entry: dict[str, Any] = {"text": block.get("thinking", "")}
+                entry: dict[str, Any] = {"text": _text_of(block, "thinking")}
                 sig = block.get("signature")
                 if sig:
                     entry["signature"] = sig
@@ -587,7 +596,7 @@ def _convert_system(system: Any) -> Optional[list[dict[str, Any]]]:
         out: list[dict[str, Any]] = []
         for block in system:
             if isinstance(block, dict) and block.get("type") == "text":
-                text = block.get("text", "")
+                text = _text_of(block)
                 if text:
                     out.append({"text": text})
                     # Nested inside `if text`, not a sibling check: a
@@ -647,11 +656,11 @@ def _reject_server_side_tools(tools: Any) -> None:
         status_code=400,
         detail={
             "type": "unsupported_tool",
-            "tools": sorted(set(unsupported)),
+            "tools": [_quoted(t) for t in sorted(set(unsupported))[:_MAX_NAMED]],
             "message": (
                 "This route proxies Bedrock's Converse API, which executes only "
                 "client-side tools. Anthropic's server-side tools "
-                f"({', '.join(sorted(set(unsupported)))}) cannot run here — disable "
+                f"({', '.join([_quoted(t) for t in sorted(set(unsupported))[:_MAX_NAMED]])}) cannot run here — disable "
                 "them in your client (for Claude Code: deny the WebSearch tool) and "
                 "retry."
             ),
@@ -676,6 +685,15 @@ def _reject_server_side_tools(tools: Any) -> None:
 # actually carry.
 _BEDROCK_TOOL_NAME_MAX_LEN = 64
 _BEDROCK_TOOL_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
+# A refusal names the offending values, not all of them in full.
+_MAX_NAMED = 10
+_MAX_NAMED_CHARS = 128
+
+
+def _quoted(value: str) -> str:
+    return value if len(value) <= _MAX_NAMED_CHARS else value[:_MAX_NAMED_CHARS] + "..."
 
 
 def _tool_use_names_in_messages(messages: Any) -> list[str]:
@@ -770,12 +788,12 @@ def _reject_invalid_tool_names(tools: Any, messages: Any = None) -> None:
     if too_long:
         parts.append(
             f"over {_BEDROCK_TOOL_NAME_MAX_LEN} characters: "
-            f"{', '.join(f'{n!r} ({len(n)} chars)' for n in too_long)}"
+            f"{', '.join(f'{_quoted(n)!r} ({len(n)} chars)' for n in too_long[:_MAX_NAMED])}"
         )
     if invalid_chars:
         parts.append(
             f"containing a character outside [a-zA-Z0-9_-]: "
-            f"{', '.join(repr(n) for n in invalid_chars)}"
+            f"{', '.join(repr(_quoted(n)) for n in invalid_chars[:_MAX_NAMED])}"
         )
     flagged = too_long + invalid_chars
     history_only_flagged = [n for n in flagged if n in history_only_names]
@@ -788,14 +806,14 @@ def _reject_invalid_tool_names(tools: Any, messages: Any = None) -> None:
         parts.append(
             "found only in earlier conversation history (a prior `tool_use` "
             f"block), not in this request's current `tools` list: "
-            f"{', '.join(repr(n) for n in history_only_flagged)} — renaming the "
+            f"{', '.join(repr(_quoted(n)) for n in history_only_flagged[:_MAX_NAMED])} — renaming the "
             "tool now will not fix this; start a new session instead"
         )
     raise HTTPException(
         status_code=400,
         detail={
             "type": "tool_name_too_long" if too_long and not invalid_chars else "invalid_tool_name",
-            "tools": too_long + invalid_chars,
+            "tools": [_quoted(n) for n in (too_long + invalid_chars)[:_MAX_NAMED]],
             "max_length": _BEDROCK_TOOL_NAME_MAX_LEN,
             "message": (
                 "This route proxies Bedrock's Converse API, which refuses a "
@@ -921,26 +939,38 @@ def _build_bedrock_kwargs(
 _MIN_RESERVATION_TOKENS = 1024
 
 
+# What an image reserves, in the same unit as text: about 1,600 tokens.
+_IMAGE_BYTES = 4800
+
+
+def _utf8_len(text: str) -> int:
+    """A CJK character is about a token and three bytes, so bytes / 3 holds for
+    it as characters / 3 does not."""
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
 def _content_text_chars(blocks: list[dict[str, Any]]) -> int:
-    """Characters of text the model will read in converted Converse blocks.
+    """UTF-8 bytes of input the model will read in converted Converse blocks.
 
     Reads the converter's output, not the client's request, so that a block is
     counted as it is forwarded: an unlisted one as its JSON, a dropped one not
-    at all. Image bytes and redacted reasoning are not text.
+    at all. An image counts a fixed figure; redacted reasoning counts nothing.
     """
     total = 0
     for block in blocks:
         text = block.get("text")
         if isinstance(text, str):
-            total += len(text)
+            total += _utf8_len(text)
+        elif "image" in block:
+            total += _IMAGE_BYTES
         elif "toolResult" in block:
             total += _content_text_chars(block["toolResult"]["content"])
         elif "toolUse" in block:
-            total += len(json.dumps(block["toolUse"]["input"], ensure_ascii=False, default=str))
+            total += _utf8_len(json.dumps(block["toolUse"]["input"], ensure_ascii=False, default=str))
         elif "reasoningContent" in block:
             reasoning = block["reasoningContent"].get("reasoningText", {}).get("text")
             if isinstance(reasoning, str):
-                total += len(reasoning)
+                total += _utf8_len(reasoning)
     return total
 
 
@@ -950,7 +980,7 @@ def _tool_definition_chars(tools: Any) -> int:
     if not isinstance(tools, list):
         return 0
     return sum(
-        len(json.dumps(
+        _utf8_len(json.dumps(
             [t.get("name"), t.get("description"), t.get("input_schema")],
             ensure_ascii=False,
         ))
