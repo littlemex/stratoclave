@@ -154,6 +154,25 @@ describe('NetworkStack: apigw NLB security group and ecsEgressMode', () => {
       expect(Object.keys(gatewayEndpoints)).toHaveLength(2);
     });
 
+    test.each([
+      ['us-east-1', 11],
+      ['eu-central-1', 11],
+      ['ap-south-1', 11],
+      ['us-west-2', 10],
+      ['ap-northeast-1', 10],
+    ])('"isolated" in %s: a pricing.api endpoint only where that service exists', (region, count) => {
+      const app = new cdk.App();
+      const stack = new NetworkStack(app, 'TestNetworkStack', {
+        env: { account: '123456789012', region },
+        prefix: 'stratoclave',
+        ecsEgressMode: 'isolated',
+      });
+      const endpoints = Template.fromStack(stack).findResources('AWS::EC2::VPCEndpoint', {
+        Properties: Match.objectLike({ VpcEndpointType: 'Interface' }),
+      });
+      expect(Object.keys(endpoints)).toHaveLength(count);
+    });
+
     test('"isolated": a NAT Gateway dedicated to Cognito exists per AZ, with a 0.0.0.0/0 route from the isolated subnets to it (real-hardware fix: PrivateLink refuses this pool\'s IDP API once it has a Hosted UI domain, every other service stays endpoint-only)', () => {
       const { template } = synth({ ecsEgressMode: 'isolated' });
       template.resourceCountIs('AWS::EC2::NatGateway', 2);

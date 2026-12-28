@@ -8,6 +8,9 @@ import { hasCloudFrontLeg, hasPrivateLinkLeg, usesApiGatewayIngress } from './en
 import type { CloudfrontOriginMode } from './entry-config';
 import type { EcsEgressMode } from './egress-config';
 
+/** Regions that host the AWS Price List API's `pricing.api` endpoint. */
+const PRICE_LIST_API_REGIONS = ['us-east-1', 'eu-central-1', 'ap-south-1'];
+
 export interface NetworkStackProps extends cdk.StackProps {
   /** Prefix applied to all resource names */
   prefix: string;
@@ -653,11 +656,8 @@ export class NetworkStack extends cdk.Stack {
       // `enableExecuteCommand: true` (lib/ecs-stack.ts), which needs all
       // three to open an `ecs execute-command` session without the
       // internet gateway either; harmless (and unused) when that flag is
-      // off. `pricing.api`'s regional availability is not guaranteed — this
-      // loop still creates it and lets `cdk deploy` surface the service's
-      // own "not supported in this region" error loudly rather than
-      // silently degrading a cost-calculation feature that is not on the
-      // request hot path.
+      // off. `pricing.api` exists in a few regions only, and creating it
+      // elsewhere fails the whole stack, so it is added just below.
       // `cognito-idp` is deliberately NOT in this map. Confirmed on real
       // hardware (`scbpav1`, 2026-12-22): once a user pool has ANY Hosted
       // UI domain attached — which `lib/cognito-stack.ts` always creates,
@@ -683,8 +683,11 @@ export class NetworkStack extends cdk.Stack {
         SsmMessages: ec2.InterfaceVpcEndpointAwsService.SSM_MESSAGES,
         Ec2Messages: ec2.InterfaceVpcEndpointAwsService.EC2_MESSAGES,
         SecretsManager: ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER,
-        PricingApi: new ec2.InterfaceVpcEndpointAwsService('pricing.api'),
       };
+      const endpointRegion = cdk.Stack.of(this).region;
+      if (cdk.Token.isUnresolved(endpointRegion) || PRICE_LIST_API_REGIONS.includes(endpointRegion)) {
+        interfaceServices.PricingApi = new ec2.InterfaceVpcEndpointAwsService('pricing.api');
+      }
       for (const [id, service] of Object.entries(interfaceServices)) {
         this.vpc.addInterfaceEndpoint(`${id}Endpoint`, {
           service,
