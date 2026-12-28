@@ -591,6 +591,8 @@ class ReservationContext:
     key_reservation_id: Optional[str] = None
     # Set when the call was cut off with its cost unknown: the caps keep it all.
     key_keeps_reservation: bool = False
+    # Set when an attempt the router moved on from may have been billed.
+    unobserved_attempt: bool = False
     # Hard-ceiling reservation bound (docs/design/hard-ceiling.md item 4): the
     # inputs the pool debit's `cost_microusd` was actually computed from, kept
     # so the SETTLE ledger terminal can carry a RECOMPUTABLE reservation rather
