@@ -967,7 +967,9 @@ def survey_and_hash_openai_chat_payload(payload: dict) -> tuple["ContentSurvey",
         for tc in msg.get("tool_calls") or []:
             if not isinstance(tc, dict):
                 continue
-            fn = tc.get("function") or {}
+            fn = tc.get("function")
+            if not isinstance(fn, dict):
+                fn = {}  # the route refuses it; a survey must not raise
             args = fn.get("arguments", "")
             if not isinstance(args, str):
                 args = json.dumps(args, sort_keys=True)

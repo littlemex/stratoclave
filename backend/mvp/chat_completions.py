@@ -238,6 +238,15 @@ def _function_of(entry: dict) -> dict:
     return function
 
 
+def _refuse_non_object_functions(body) -> None:
+    """For the transport that is sent the request whole, so that no converter
+    looks at it first. A `null` is left to the upstream to judge."""
+    calls = [tc for m in body.messages for tc in (m.tool_calls or [])]
+    for entry in [*calls, *(body.tools or []), getattr(body, "tool_choice", None)]:
+        if isinstance(entry, dict) and entry.get("function") is not None:
+            _function_of(entry)
+
+
 def _convert_chat_messages(
     messages: list[ChatMessage],
 ) -> tuple[list[dict[str, Any]], Optional[list[dict[str, str]]]]:
@@ -683,7 +692,7 @@ def chat_completions(
             for tc in m.tool_calls:
                 fn = tc.get("function", {}) if isinstance(tc, dict) else {}
                 if not isinstance(fn, dict):
-                    continue  # the converter refuses it below
+                    continue  # refused further down, with a 400
                 args = fn.get("arguments", "")
                 char_count += len(args) if isinstance(args, str) else 0
     if body.tools:
@@ -734,6 +743,10 @@ def chat_completions(
         # `_openai_chat_completion` — same reasoning as the Converse `kwargs`
         # above: one payload, surveyed and then sent, not two independently
         # built copies.
+        try:
+            _refuse_non_object_functions(body)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail={"error": {"message": str(e), "type": "invalid_request_error", "code": "unsupported_content"}})
         openai_payload, injected_usage = _build_openai_chat_payload(
             body, entry, getattr(user, "org_id", None), user_id=getattr(user, "user_id", None),
             asserted_task_tag=_asserted_task_tag(ctx))
