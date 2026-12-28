@@ -29,6 +29,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.datastructures import Headers
 
@@ -587,7 +588,7 @@ __all__ = ["app", "_validate_cors_origins"]
 # ---------------------------------------------------------------------------
 
 # MVP / Phase 2 routers
-app.add_exception_handler(HTTPException, http_error_handler)
+app.add_exception_handler(StarletteHTTPException, http_error_handler)
 app.include_router(mvp_anthropic_router)         # POST /v1/messages
 app.include_router(mvp_chat_completions_router)  # POST /v1/chat/completions
 app.include_router(mvp_openai_responses_router)  # POST /openai/v1/responses, GET /openai/v1/models

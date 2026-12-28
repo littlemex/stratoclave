@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import json
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
 
 _ANTHROPIC_PATHS = frozenset({"/v1/messages"})
 _TYPES = {
@@ -19,6 +20,7 @@ _TYPES = {
     404: "not_found_error",
     413: "request_too_large",
     429: "rate_limit_error",
+    504: "timeout_error",
     529: "overloaded_error",
 }
 
@@ -28,7 +30,8 @@ async def http_error_handler(request: Request, exc: HTTPException):
         return await http_exception_handler(request, exc)
     detail = exc.detail
     named = detail if isinstance(detail, dict) else {}
-    kind = named.get("type") or _TYPES.get(
+    # From the status: `detail["type"]` holds internal names no SDK knows.
+    kind = _TYPES.get(
         exc.status_code, "api_error" if exc.status_code >= 500 else "invalid_request_error"
     )
     message = named.get("message") or (
