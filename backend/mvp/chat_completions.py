@@ -230,6 +230,23 @@ def _part_text(part: dict) -> str:
     return text
 
 
+def _function_of(entry: dict) -> dict:
+    """The `function` object of a tool, tool call or tool choice."""
+    function = entry.get("function", {})
+    if not isinstance(function, dict):
+        raise ValueError("`function` must be an object")
+    return function
+
+
+def _refuse_non_object_functions(body) -> None:
+    """For the transport that is sent the request whole, so that no converter
+    looks at it first. A `null` is left to the upstream to judge."""
+    calls = [tc for m in body.messages for tc in (m.tool_calls or [])]
+    for entry in [*calls, *(body.tools or []), getattr(body, "tool_choice", None)]:
+        if isinstance(entry, dict) and entry.get("function") is not None:
+            _function_of(entry)
+
+
 def _convert_chat_messages(
     messages: list[ChatMessage],
 ) -> tuple[list[dict[str, Any]], Optional[list[dict[str, str]]]]:
@@ -277,7 +294,7 @@ def _convert_chat_messages(
 
         if msg.tool_calls:
             for tc in msg.tool_calls:
-                fn = tc.get("function", {})
+                fn = _function_of(tc)
                 args = fn.get("arguments", "{}")
                 try:
                     parsed_args = json.loads(args) if isinstance(args, str) else args
@@ -308,7 +325,7 @@ def _convert_chat_tools(tools: Optional[list[dict[str, Any]]]) -> Optional[dict[
     for t in tools:
         if t.get("type") != "function":
             continue
-        fn = t.get("function", {})
+        fn = _function_of(t)
         converse_tools.append({
             "toolSpec": {
                 "name": fn.get("name", ""),
@@ -350,7 +367,7 @@ def _build_chat_bedrock_kwargs(
             if tc == "required" or (isinstance(tc, dict) and tc.get("type") == "required"):
                 tool_config["toolChoice"] = {"any": {}}
             elif isinstance(tc, dict) and tc.get("type") == "function":
-                tool_config["toolChoice"] = {"tool": {"name": tc.get("function", {}).get("name", "")}}
+                tool_config["toolChoice"] = {"tool": {"name": _function_of(tc).get("name", "")}}
             else:
                 tool_config["toolChoice"] = {"auto": {}}
         kwargs["toolConfig"] = tool_config
@@ -674,6 +691,8 @@ def chat_completions(
         if m.tool_calls:
             for tc in m.tool_calls:
                 fn = tc.get("function", {}) if isinstance(tc, dict) else {}
+                if not isinstance(fn, dict):
+                    continue  # refused further down, with a 400
                 args = fn.get("arguments", "")
                 char_count += len(args) if isinstance(args, str) else 0
     if body.tools:
@@ -724,6 +743,10 @@ def chat_completions(
         # `_openai_chat_completion` — same reasoning as the Converse `kwargs`
         # above: one payload, surveyed and then sent, not two independently
         # built copies.
+        try:
+            _refuse_non_object_functions(body)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail={"error": {"message": str(e), "type": "invalid_request_error", "code": "unsupported_content"}})
         openai_payload, injected_usage = _build_openai_chat_payload(
             body, entry, getattr(user, "org_id", None), user_id=getattr(user, "user_id", None),
             asserted_task_tag=_asserted_task_tag(ctx))
