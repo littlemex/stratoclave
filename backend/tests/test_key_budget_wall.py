@@ -140,3 +140,18 @@ def test_the_counter_item_does_not_grow_with_reservations(dynamodb_mock):
     assert set(_row()) == before
     reaped = kb.table().get_item(Key=kb.reservation_key("b1", "r0"))["Item"]
     assert reaped["expires_at"] > 0  # DynamoDB removes it later
+
+
+@pytest.mark.parametrize("actual, charged", [(0, 100), (40, 100), (170, 170)])
+def test_a_kept_reservation_never_charges_less_than_the_actual(monkeypatch, actual, charged):
+    from types import SimpleNamespace
+
+    from mvp import _pipeline
+
+    seen = []
+    monkeypatch.setattr(_pipeline._key_budget, "settle",
+                        lambda b, r, *, reserved, actual: seen.append(actual))
+    _pipeline._end_key_reservation(SimpleNamespace(
+        key_budget_ids=("b1",), key_keeps_reservation=True,
+        key_reserved_microusd=100, key_reservation_id="r"), actual)
+    assert seen == [charged]

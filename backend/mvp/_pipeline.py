@@ -5779,7 +5779,7 @@ def _end_key_reservation(context, actual_microusd: int) -> None:
     """Charge the key's caps `actual_microusd` for this reservation (0 releases it)."""
     ids = tuple(getattr(context, "key_budget_ids", None) or ())
     if ids and getattr(context, "key_keeps_reservation", False):
-        actual_microusd = context.key_reserved_microusd
+        actual_microusd = max(int(actual_microusd), int(context.key_reserved_microusd))
     for budget_id in ids:
         _key_budget.settle(
             budget_id, context.key_reservation_id,
