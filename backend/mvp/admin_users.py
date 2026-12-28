@@ -104,6 +104,9 @@ def create_user(
     body: CreateUserRequest,
     actor: AuthenticatedUser = Depends(require_permission("users:create")),
 ) -> CreateUserResponse:
+    # The same rule as a role change: a key creates plain users only.
+    if body.role != "user" and actor.auth_kind == "api_key":
+        raise HTTPException(status_code=403, detail=f"Creating a user with role {body.role} requires an interactive session, not an API key")
     # Admin creation gate (Critical C-D, P1-A time-bounded in production).
     if body.role == "admin":
         if not admin_creation_allowed():
@@ -614,6 +617,11 @@ def _set_user_role(
             after={"roles": [new_role]},
         )
         return existing
+
+    # Changing a role takes a person, whichever route asked: checked here, at
+    # the one place a role changes.
+    if actor.auth_kind == "api_key":
+        raise HTTPException(status_code=403, detail="Role changes require an interactive session, not an API key")
 
     # Last-admin protection: a demotion (admin -> non-admin) must not drop the
     # active admin count to zero. NOTE: _count_active_admins() is a scan, so

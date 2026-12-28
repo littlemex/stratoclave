@@ -425,10 +425,15 @@ def _translate_sse(resp: httpx.Response) -> Iterator[dict]:
                 # malformed usage chunk as a broken stream (ConnectionError ->
                 # FAILOVER), symmetric with the malformed-SSE-frame branch above.
                 try:
-                    in_tok = int(usage.get("prompt_tokens", 0))
-                    out_tok = int(usage.get("completion_tokens", 0))
+                    # A missing count is not zero: without both, no usage is
+                    # reported and the outcome stays unobserved.
+                    in_tok, out_tok = (
+                        None if usage.get(name) is None else int(usage[name])
+                        for name in ("prompt_tokens", "completion_tokens"))
                 except (ValueError, TypeError) as e:
                     raise ConnectionError(f"vllm malformed usage chunk: {e}") from e
+                if in_tok is None or out_tok is None:
+                    continue
                 usage_event = {
                     "metadata": {
                         "usage": {

@@ -34,8 +34,24 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ## [Unreleased]
 
+### Added
+
+- `budget_microusd` on `POST /api/mvp/me/api-keys` and `/derive`: a lifetime dollar cap on a
+  key, refused with 402 `key_budget_exhausted`. Derived keys also spend their parents' caps.
+  A capped key gets inference and self-service permissions only.
+  On the Responses route, and on Chat Completions for the same models, it cannot use
+  `previous_response_id`, `conversation`, `prompt`, `item_reference` (or a reasoning item
+  without its content), remote files or images, audio references, `web_search_options`,
+  hosted tools, `background`, or a non-default `service_tier`, whose cost the gateway cannot size. A call cut off before its usage arrives stays charged in full.
+  `GET /api/mvp/me/api-keys/by-key-id/{key_id}` reports the cap and the amount charged, also
+  after revocation (until 7 days past the key's expiry). A signed-in user sees these for any
+  of their keys; an API key only for itself and the keys it derived.
+
 ### Fixed
 
+- On the OpenAI-compatible transport, a response that ends without reporting usage is
+  treated as an unobserved outcome instead of a zero-token charge, and a streamed
+  Responses call that fails after it was sent is no longer refunded as never sent.
 - A chat `image_url` that is not an object no longer returns 500.
 - `/v1/messages` no longer drops `role: "system"` entries in `messages`. Their text now
   reaches the model, as user text, and their `cache_control` marks are honoured (up to the
@@ -43,6 +59,12 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   system messages (#433).
 - A malformed `image` source on `/v1/messages`, or a `function` that is not an object on
   `/v1/chat/completions`, is a 400 instead of a 500.
+- Creating an admin user now requires an interactive session, as changing a role already
+  does. An API key is refused with 403.
+- An API key can no longer create an admin or team_lead user or change a user's role through
+  the user routes, and can no longer create, change or delete SSO invites or trusted accounts
+  (403). It can still create plain users. Review existing invites and trusted accounts after
+  upgrading.
 - **Long agent sessions are no longer refused (#416).** `/v1/messages` accepts up to
   100,000 messages (was 500), the Anthropic Messages API's own limit, and a request that
   fails validation there is a `400 invalid_request_error` rather than a `422` that echoes

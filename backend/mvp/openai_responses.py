@@ -484,6 +484,48 @@ def _extract_usage(usage: dict[str, Any]) -> tuple[int, int]:
     return _openai_transport.extract_usage(usage)
 
 
+def _unsized_context(payload: dict) -> Optional[str]:
+    """What in this request would make the provider bill input that is not in
+    it, or `None`."""
+    for name in ("previous_response_id", "conversation", "prompt"):
+        if payload.get(name) is not None:
+            return name
+    if payload.get("service_tier") not in (None, "default"):
+        return "service_tier"  # priced differently from what the cap charges
+    if payload.get("background"):
+        return "background"  # answered before its cost exists
+    for tool in payload.get("tools") or []:
+        # Hosted tools put their own results into the context.
+        if not isinstance(tool, dict) or tool.get("type") not in ("function", "custom"):
+            return "tools other than function tools"
+    items = payload.get("input")
+    for item in items if isinstance(items, list) else []:
+        # An item that names an id and says nothing else is a reference.
+        if isinstance(item, dict) and "id" in item and not (
+                item.get("type") or item.get("role") or item.get("content")):
+            return "item_reference"
+        # So does a reasoning item that does not carry its reasoning.
+        if isinstance(item, dict) and item.get("type") == "reasoning" and "id" in item \
+                and not (item.get("content") or item.get("encrypted_content")):
+            return "item_reference"
+    pending = [items]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, dict):
+            if value.get("type") == "item_reference":
+                return "item_reference"
+            if value.get("file_url") or value.get("file_id"):
+                return "file_url or file_id"
+            url = value.get("image_url")
+            url = url.get("url") if isinstance(url, dict) else url
+            if isinstance(url, str) and not url.startswith("data:"):
+                return "a remote image_url"
+            pending.extend(value.values())
+    return None
+
+
 def _previous_response_id(body: OpenAIResponsesRequest) -> Optional[str]:
     """The `previous_response_id` this request references, if any. The Responses
     request model allows extra fields, so the continuation id (non-portable
@@ -705,6 +747,13 @@ async def create_response(
     saar_hard = None
     saar_prefer = None
     prev_response_id = _previous_response_id(body)
+    # #347: context the gateway cannot size is billed as input all the same, so
+    # a dollar cap could not hold against it.
+    if user.key_budget_ids:
+        unsized = _unsized_context(body.model_dump(exclude_none=True))
+        if unsized:
+            raise HTTPException(status_code=400, detail=(
+                f"a capped key cannot use {unsized}; send all input in the request"))
     try:
         from .routing import saar as _saar
 
@@ -1084,6 +1133,8 @@ async def _stream_response(
         try:
             auth = await _openai_auth(entry.bedrock_region)
             sent = True
+            # About to reach the provider transport; see the non-streaming path.
+            hold.provider_call_starting()
             async with client.stream(
                 "POST", "/responses", json=payload, headers=auth,
             ) as resp:

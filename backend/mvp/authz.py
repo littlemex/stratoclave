@@ -19,7 +19,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Optional
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 
 from dynamo import PermissionsRepository, TenantsRepository
 from dynamo.usage_logs import hash_user_email
@@ -158,7 +158,9 @@ _MODEL_LIMITED_PERMISSIONS = frozenset({
 def _key_grants(user: AuthenticatedUser, permission: str) -> bool:
     """Whether an API key itself carries `permission`. A missing scope list
     grants nothing."""
-    if user.key_models is not None and permission not in _MODEL_LIMITED_PERMISSIONS:
+    # #347: a capped key likewise: it must not mint, or manage, its way past it.
+    limited = user.key_models is not None or bool(user.key_budget_ids)
+    if limited and permission not in _MODEL_LIMITED_PERMISSIONS:
         return False
     return _permission_matches(user.key_scopes or [], permission)
 
@@ -609,3 +611,15 @@ def log_audit_event(
     # dict before serialisation would miss.
     scrubbed = _EMAIL_RE.sub(lambda m: hash_user_email(m.group(0)), serialized)
     _audit_logger.info(scrubbed)
+
+
+def refuse_api_key_writes(
+    request: Request, actor: AuthenticatedUser = Depends(get_current_user)
+) -> None:
+    """A router-level dependency for records that decide who someone becomes at a
+    later sign-in: reading them is a permission, writing them takes a person."""
+    if request.method not in ("GET", "HEAD", "OPTIONS") and actor.auth_kind == "api_key":
+        raise HTTPException(
+            status_code=403,
+            detail="This change requires an interactive session, not an API key",
+        )

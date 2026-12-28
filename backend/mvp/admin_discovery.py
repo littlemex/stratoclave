@@ -585,7 +585,8 @@ def probe_promotion_candidate(
     """
     # #424: a probe calls a candidate that is in no registry, past the
     # reservation pipeline, so no key's model list can name it.
-    if getattr(actor, "key_models", None) is not None:
+    if (getattr(actor, "key_models", None) is not None
+            or getattr(actor, "key_budget_ids", None)):
         raise HTTPException(
             status_code=403,
             detail={"type": MODEL_NOT_ALLOWED,

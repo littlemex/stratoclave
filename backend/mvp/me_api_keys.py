@@ -78,6 +78,7 @@ from dynamo import (
 from .authz import ALL_SCOPES, has_permission, log_audit_event, require_permission
 from .deps import AuthenticatedUser
 from .eligibility import intersect_key_models, key_allows
+from .routing import key_budget
 from .models import canonical_model_id, resolve_model
 
 
@@ -151,6 +152,11 @@ class ApiKeySummary(BaseModel):
     # this model ever carrying `parent_key_hash`/`ancestor_hashes`
     # themselves (raw key_hash enumeration risk -- P0-2').
     derivations_remaining: int = 0
+    # #347: this key's own dollar cap and what has been charged to it, including
+    # requests still in flight. Filled by the single-key read only; `None` for a
+    # key without a cap. Replacements and rotations of a key share one figure.
+    budget_microusd: Optional[int] = None
+    budget_used_microusd: Optional[int] = None
 
 
 class ApiKeyList(BaseModel):
@@ -190,6 +196,9 @@ class CreateApiKeyRequest(BaseModel):
     # one is `dynamo.max_derivation_depth()`, checked in the handler because
     # it can change at runtime via an env var this static Field cannot read.
     derivations_remaining: int = Field(default=0, ge=0, le=MAX_DERIVATION_DEPTH_CEILING)
+    # #347: this key's lifetime dollar cap, in micro-USD. Omitted = none of
+    # its own; 0 refuses every request.
+    budget_microusd: Optional[int] = Field(default=None, ge=0, le=10**12)
 
     @model_validator(mode="after")
     def _idle_timeout_requires_an_absolute_expiry(self) -> "CreateApiKeyRequest":
@@ -219,6 +228,7 @@ class CreateApiKeyResponse(BaseModel):
     scopes: list[str]
     expires_at: Optional[str] = None
     created_at: str
+    budget_microusd: Optional[int] = None
 
 
 class RefreshApiKeyRequest(BaseModel):
@@ -310,6 +320,9 @@ class DeriveApiKeyRequest(BaseModel):
     models: Optional[
         list[Annotated[str, StringConstraints(min_length=1, max_length=256)]]
     ] = Field(default=None, min_length=1, max_length=128)
+    # #347: this key's lifetime dollar cap, in micro-USD. Omitted = none of
+    # its own; 0 refuses every request.
+    budget_microusd: Optional[int] = Field(default=None, ge=0, le=10**12)
 
     @model_validator(mode="after")
     def _exactly_one_expiry_unit(self) -> "DeriveApiKeyRequest":
@@ -365,6 +378,7 @@ class DeriveApiKeyResponse(BaseModel):
     # which of its own several keys (if it holds more than one) it was
     # derived from, without this response ever carrying a raw key_hash.
     parent_key_id: str
+    budget_microusd: Optional[int] = None
 
 
 # ---------------------------------------------------------------
@@ -561,6 +575,7 @@ def create_my_api_key(
             rotation_ttl_days=rotation_ttl_days,
             idle_timeout_minutes=body.idle_timeout_minutes,
             derivations_remaining=body.derivations_remaining,
+            budget_microusd=body.budget_microusd,
         )
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
@@ -586,6 +601,7 @@ def create_my_api_key(
         },
     )
     return CreateApiKeyResponse(
+        budget_microusd=body.budget_microusd,
         key_id=item["key_id"],
         plaintext_key=plaintext,
         name=item.get("name") or "",
@@ -616,7 +632,15 @@ def get_my_api_key_by_key_id(
     if not item:
         # Unify with 404 for non-owners (enumeration defense).
         raise HTTPException(status_code=404, detail="api key not found")
-    return ApiKeySummary(**api_key_to_public_dict(item))
+    summary = ApiKeySummary(**api_key_to_public_dict(item))
+    # A key sees spend only for itself and the keys it derived.
+    own = user.auth_kind != "api_key" or user.api_key_hash in (
+        item.get("key_hash"), *(item.get("ancestor_hashes") or []))
+    if item.get("budget_id") and own:
+        figures = key_budget.read_figures(str(item["budget_id"]))
+        if figures is not None:
+            summary.budget_microusd, summary.budget_used_microusd = figures
+    return summary
 
 
 @router.delete("/by-key-id/{key_id:path}")
@@ -1108,6 +1132,27 @@ def derive_my_api_key(
                 "replaced; a replacement must be no wider than what it replaces",
             )
 
+    # #347: a child may not ask for more than any cap above it. It draws on those
+    # caps as well as its own, so this is about what it is told it has.
+    if body.budget_microusd is not None:
+        for budget_id in user.key_budget_ids:
+            limit = key_budget.read_limit_microusd(budget_id)
+            if limit is None or body.budget_microusd > limit:
+                raise HTTPException(
+                    status_code=422,
+                    detail="budget_microusd must not exceed the parent key's own cap",
+                )
+    carried_budget_id = None
+    if replacement_target is not None and replacement_target.get("budget_id"):
+        # A new cap here would reset what the replaced key has spent.
+        if body.budget_microusd is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="a replacement keeps the replaced key's budget; omit "
+                "budget_microusd",
+            )
+        carried_budget_id = str(replacement_target["budget_id"])
+
     if body.expires_in_minutes is not None:
         expires_at = (
             datetime.now(timezone.utc) + timedelta(minutes=body.expires_in_minutes)
@@ -1134,6 +1179,8 @@ def derive_my_api_key(
             ephemeral=body.ephemeral,
             replacement_chain_id=replacement_chain_id,
             allowed_models=child_models,
+            budget_microusd=body.budget_microusd,
+            budget_id=carried_budget_id,
         )
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
@@ -1188,6 +1235,10 @@ def derive_my_api_key(
         created_at=item["created_at"],
         derivations_remaining=body.derivations_remaining,
         models=child_models,
+        budget_microusd=(
+            body.budget_microusd if carried_budget_id is None
+            else key_budget.read_limit_microusd(carried_budget_id)
+        ),
         parent_key_id=str(parent.get("key_id") or ""),
     )
 
