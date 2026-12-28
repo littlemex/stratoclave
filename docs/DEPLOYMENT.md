@@ -135,6 +135,8 @@ A request with no `Authorization` or `x-api-key` header gets the 2 MiB cap on ev
 
 A deployment that sets `REQUEST_MAX_BODY_BYTES` and not `REQUEST_MAX_INFERENCE_BODY_BYTES` keeps the one value for every route. On the inference routes the `413` is a `request_too_large` error that names the limit.
 
+Behind the API Gateway origin (the default for CloudFront entry), API Gateway refuses a payload over 10 MB itself, with its own `413` text, before the request reaches the backend. Raising `REQUEST_MAX_INFERENCE_BODY_BYTES` has no effect there.
+
 The API Gateway REST API in the `apigw` topology has its own 10 MB request payload limit, which AWS does not let you raise, so a larger value only helps deployments that do not put API Gateway in the path.
 
 `/v1/messages` accepts up to 100,000 messages, the Anthropic Messages API's own limit. A request that fails validation there is answered with `400 invalid_request_error`.
