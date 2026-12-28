@@ -1832,3 +1832,51 @@ def test_authentication_right_after_promotion_does_not_trust_a_stale_row(
     monkeypatch.setattr(ApiKeysRepository, "get_by_hash", lagging_get)
     _promote(plain)
     _promote(plain)
+
+
+def test_a_concurrent_first_use_is_not_judged_abandoned(
+    api_keys_repo, users_repo, monkeypatch
+):
+    """Another request promotes the candidate between this one's row read and
+    its pointer read."""
+    from dynamo import ApiKeysRepository
+
+    item, _ = _mint(api_keys_repo, users_repo)
+    _old, _new, plain = api_keys_repo.rotate(item["key_hash"])
+    real_pointer = ApiKeysRepository.get_lineage_pointer
+    raced: list = []
+
+    def pointer_after_the_other_request(self, lineage_id):
+        if not raced:
+            raced.append(True)
+            _promote(plain)
+        return real_pointer(self, lineage_id)
+
+    monkeypatch.setattr(
+        ApiKeysRepository, "get_lineage_pointer", pointer_after_the_other_request
+    )
+    _promote(plain)
+    _promote(plain)
+
+
+def test_authentication_reads_keys_consistently(api_keys_repo, users_repo, monkeypatch):
+    """Revocation decisions, including the old key's look at the new tip, must not
+    rest on a lagging replica."""
+    from fastapi import HTTPException
+
+    from dynamo import ApiKeysRepository
+
+    item, old_plain = _mint(api_keys_repo, users_repo)
+    _old, _new, plain = api_keys_repo.rotate(item["key_hash"])
+    _promote(plain)
+    real_get = ApiKeysRepository.get_by_hash
+    reads: list = []
+
+    def recording_get(self, key_hash, *, consistent=False):
+        reads.append(consistent)
+        return real_get(self, key_hash, consistent=consistent)
+
+    monkeypatch.setattr(ApiKeysRepository, "get_by_hash", recording_get)
+    with pytest.raises(HTTPException):
+        _promote(old_plain)  # within the reuse leeway: reads its row and the tip
+    assert len(reads) == 2 and all(reads)

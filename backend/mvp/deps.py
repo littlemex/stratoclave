@@ -359,7 +359,9 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
     """
     repo = ApiKeysRepository()
     key_hash = hash_api_key(plain_key)
-    item = repo.get_by_hash(key_hash)
+    # Consistent: revocation is decided from this row and its lineage, and a
+    # lagging replica can make a just-promoted key look abandoned.
+    item = repo.get_by_hash(key_hash, consistent=True)
 
     # A-04-authn: every API-key 401 path MUST surface the same opaque
     # message to the caller so an attacker cannot enumerate which
@@ -369,10 +371,6 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         _log.info("api_key_rejected", extra={"reason": reason})
         return HTTPException(status_code=401, detail="Invalid API key")
 
-    if item and item.get("state") == "pending":
-        # A stale row would still say `pending` for a key just promoted, which
-        # the check below reads as abandoned and answers by killing the lineage.
-        item = repo.get_by_hash(key_hash, consistent=True)
     if not item:
         raise _reject("not_found")
     if item.get("revoked_at"):
@@ -421,7 +419,9 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
                 if time_ok:
                     pointer = repo.get_lineage_pointer(lineage_id)
                     tip_hash = (pointer or {}).get("current_key_hash")
-                    tip_item = repo.get_by_hash(tip_hash) if tip_hash else None
+                    tip_item = (
+                        repo.get_by_hash(tip_hash, consistent=True) if tip_hash else None
+                    )
                     within_leeway = bool(tip_item) and tip_item.get(
                         "rotated_from"
                     ) == item.get("key_hash")
@@ -583,7 +583,10 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         pending_hash = str((pointer or {}).get("pending_key_hash") or "")
         pending_expires_at = (pointer or {}).get("pending_expires_at")
         now_iso = datetime.now(timezone.utc).isoformat()
-        abandoned = pending_hash != key_hash
+        # A concurrent first use may have promoted this key since its row was
+        # read; that makes it the tip, not abandoned.
+        promoted = (pointer or {}).get("current_key_hash") == key_hash
+        abandoned = pending_hash != key_hash and not promoted
         timed_out = bool(pending_expires_at) and str(pending_expires_at) <= now_iso
         if abandoned or timed_out:
             if _parent_still_tip(repo, item):
