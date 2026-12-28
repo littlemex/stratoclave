@@ -335,35 +335,56 @@ class TestExtraAllowPassthroughSafety:
         }
 
     def test_reservation_is_invariant_under_unknown_field_bloat(self):
-        """A 190 KB ``tools`` blob must not affect the reservation —
-        that content never reaches Bedrock, so the user must not be
-        billed for it. Also guards against the inverse: an attacker
-        tries to UNDER-reserve by hiding content in ``tools``.
+        """Fields that never reach Bedrock must not affect the reservation:
+        the user must not be billed for them.
         """
         from mvp.anthropic import (
             AnthropicMessagesRequest,
             _estimate_reservation_tokens,
         )
 
+        tool = {"name": "f", "description": "d", "input_schema": {}}
         baseline = AnthropicMessagesRequest.model_validate(
             {
                 "model": "x",
                 "messages": [{"role": "user", "content": "hi"}],
-                "max_tokens": 256,
+                "max_tokens": 2048,
+                "tools": [tool],
             }
         )
         bloated = AnthropicMessagesRequest.model_validate(
             {
                 "model": "x",
                 "messages": [{"role": "user", "content": "hi"}],
-                "max_tokens": 256,
-                "tools": [{"name": "f", "description": "A" * 190_000}],
+                "max_tokens": 2048,
+                "tools": [{**tool, "unforwarded": "A" * 190_000}],
                 "metadata": {"padding": "B" * 5_000},
             }
         )
         assert _estimate_reservation_tokens(bloated) == _estimate_reservation_tokens(
             baseline
         )
+
+    @pytest.mark.parametrize("field", ["description", "input_schema"])
+    def test_reservation_counts_forwarded_tool_definitions(self, field):
+        """They are sent to Bedrock as `toolConfig` and billed as input."""
+        from mvp.anthropic import (
+            AnthropicMessagesRequest,
+            _estimate_reservation_tokens,
+        )
+
+        value = "A" * 90_000
+        tool = {"name": "f", "input_schema": {}}
+        tool[field] = value if field == "description" else {"description": value}
+        body = AnthropicMessagesRequest.model_validate(
+            {
+                "model": "x",
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 256,
+                "tools": [tool],
+            }
+        )
+        assert _estimate_reservation_tokens(body) >= 256 + 90_000 // 3
 
     def test_smuggled_system_role_is_dropped(self):
         """Even if a caller sneaks a ``system``-roled entry into the

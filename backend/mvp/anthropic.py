@@ -944,6 +944,21 @@ def _content_text_chars(blocks: list[dict[str, Any]]) -> int:
     return total
 
 
+def _tool_definition_chars(tools: Any) -> int:
+    """Characters of the tool definitions that are forwarded as `toolConfig`:
+    name, description and input schema. Other keys on a tool are not sent."""
+    if not isinstance(tools, list):
+        return 0
+    return sum(
+        len(json.dumps(
+            [t.get("name"), t.get("description"), t.get("input_schema")],
+            ensure_ascii=False,
+        ))
+        for t in tools
+        if isinstance(t, dict)
+    )
+
+
 def _estimate_reservation_tokens(body: AnthropicMessagesRequest) -> int:
     """Estimate how many tokens to pre-reserve before calling Bedrock.
 
@@ -957,6 +972,8 @@ def _estimate_reservation_tokens(body: AnthropicMessagesRequest) -> int:
         if msg.role in ("user", "assistant"):  # others are not forwarded
             char_count += _content_text_chars(_convert_content_blocks(msg.content))
     char_count += _content_text_chars(_convert_system(body.system) or [])
+
+    char_count += _tool_definition_chars(getattr(body, "tools", None))
 
     # Rough heuristic: 3 chars per token (conservative for mixed JP/EN text).
     input_estimate = max(char_count // 3, 0)
