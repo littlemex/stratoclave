@@ -170,8 +170,9 @@ async def keep_alive(
         if pull is not None:
             pull.cancel()
             await asyncio.wait({pull})
-            if not pull.cancelled():
-                pull.exception()  # retrieved, so it is not reported as lost
+            error = None if pull.cancelled() else pull.exception()
+            if error is not None and not isinstance(error, StopAsyncIteration):
+                logger.error("stream_source_close_failed", exc_info=error)
             pull = None
         await frames.aclose()
 
@@ -195,7 +196,7 @@ async def keep_alive(
             return False
         if not even_if_ending:
             # A response that has finished, even if not yet delivered, is not cut.
-            if ending or (pull is not None and pull.done()
+            if ending or (pull is not None and pull.done() and not pull.cancelled()
                           and not _is_mid_response(pull, wire)):
                 return False
         logger.warning("stream_max_seconds_reached", limit_seconds=limit)

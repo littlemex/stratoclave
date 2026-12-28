@@ -341,3 +341,42 @@ def test_a_finished_response_waiting_behind_a_ping_is_not_replaced_by_an_error()
         assert [frame async for frame in stream] == [STOP]
 
     asyncio.run(scenario())
+
+
+def test_a_source_that_fails_while_being_cancelled_is_logged(monkeypatch):
+    errors: list = []
+    monkeypatch.setattr(ka.logger, "error", lambda event, **kw: errors.append(event))
+
+    async def source():
+        try:
+            yield START
+            await asyncio.sleep(30)
+        finally:
+            raise RuntimeError("settle failed")
+
+    async def scenario():
+        stream = ka.keep_alive(source(), ka.ANTHROPIC, ping_interval=1, max_seconds=0.05)
+        assert [f async for f in stream][-1].startswith(b"event: error\n")
+        assert errors == ["stream_source_close_failed"]
+
+    asyncio.run(scenario())
+
+
+def test_a_source_that_cancelled_itself_does_not_break_the_timer():
+    failures: list = []
+
+    async def source():
+        yield START
+        await asyncio.sleep(0.03)
+        raise asyncio.CancelledError
+
+    async def scenario():
+        asyncio.get_running_loop().set_exception_handler(lambda loop, ctx: failures.append(ctx))
+        stream = ka.keep_alive(source(), ka.ANTHROPIC, ping_interval=0.01, max_seconds=0.1)
+        assert await stream.__anext__() == START
+        assert await stream.__anext__() == ka.ANTHROPIC.ping  # parked on it
+        await asyncio.sleep(0.2)
+        assert failures == []
+        await stream.aclose()
+
+    asyncio.run(scenario())
