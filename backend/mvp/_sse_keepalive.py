@@ -78,7 +78,7 @@ class Wire:
     ping: bytes
     # A frame matching this means the response has said how it ends: nothing is
     # added after it.
-    terminal: re.Pattern[bytes]
+    terminal: "re.Pattern[bytes] | _ResponsesEnd"
 
     def limit_frame(self, seconds: float) -> bytes:
         raise NotImplementedError
@@ -115,15 +115,37 @@ OPENAI_CHAT = _OpenAIChatWire(
     ping=_COMMENT, terminal=re.compile(rb'\Adata: (\[DONE\]|\{"error")')
 )
 # These frames are the upstream's bytes, which usually carry the event name only
-# as the payload's `type` (no `event:` line), so that is matched too. Quotes
-# inside a JSON string are escaped, so generated text cannot match.
-_RESPONSES_END = rb"(response\.(completed|incomplete|failed)|error)"
-OPENAI_RESPONSES = _OpenAIResponsesWire(
-    ping=_COMMENT,
-    terminal=re.compile(
-        rb"(?m)^event: " + _RESPONSES_END + rb'\r?$|"type"\s*:\s*"' + _RESPONSES_END + rb'"'
-    ),
+# as the payload's `type` (no `event:` line). Only the payload's own `type` counts:
+# the response echoes caller-supplied objects, which may carry any `type`.
+_RESPONSES_END = frozenset(
+    {b"response.completed", b"response.incomplete", b"response.failed", b"error"}
 )
+
+
+class _ResponsesEnd:
+    def search(self, frame: bytes) -> bool:
+        for event in re.split(rb"\r?\n\r?\n", frame):
+            lines = event.splitlines()
+            if any(
+                line.startswith(b"event: ") and line[7:] in _RESPONSES_END
+                for line in lines
+            ):
+                return True
+            data = b"\n".join(line[5:] for line in lines if line.startswith(b"data:"))
+            # Most frames are deltas: parse only one that could name an ending.
+            if not any(name in data for name in _RESPONSES_END):
+                continue
+            try:
+                payload = json.loads(data)
+            except (ValueError, RecursionError):
+                continue
+            kind = payload.get("type") if isinstance(payload, dict) else None
+            if isinstance(kind, str) and kind.encode() in _RESPONSES_END:
+                return True
+        return False
+
+
+OPENAI_RESPONSES = _OpenAIResponsesWire(ping=_COMMENT, terminal=_ResponsesEnd())
 
 
 # The event loop holds tasks weakly; a stop outlives a cancelled caller.

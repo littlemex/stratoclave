@@ -380,3 +380,15 @@ def test_a_source_that_cancelled_itself_does_not_break_the_timer():
         await stream.aclose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        b'data: {"type":"response.created","response":{"metadata":{"type":"error"}}}\n\n',
+        b'data: {"type":"response.in_progress","response":{"tools":[{"type":"response.completed"}]}}\n\n',
+        b'event: response.created\ndata: {"metadata":{"type":"error"},"type":"response.created"}\n\n',
+    ],
+)
+def test_only_the_top_level_type_ends_a_responses_stream(frame):
+    assert not ka.OPENAI_RESPONSES.terminal.search(frame)
