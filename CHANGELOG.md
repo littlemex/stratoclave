@@ -58,6 +58,7 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 - On the OpenAI-compatible transport, a response that ends without reporting usage is
   treated as an unobserved outcome instead of a zero-token charge, and a streamed
   Responses call that fails after it was sent is no longer refunded as never sent.
+- A chat `image_url` that is not an object no longer returns 500.
 - `/v1/messages` no longer drops `role: "system"` entries in `messages`. Their text now
   reaches the model, as user text, and their `cache_control` marks are honoured (up to the
   four a request may carry), so prompt caching works for clients that send mid-conversation

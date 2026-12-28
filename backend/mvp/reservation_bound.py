@@ -953,7 +953,8 @@ def survey_and_hash_openai_chat_payload(payload: dict) -> tuple["ContentSurvey",
                     if isinstance(text, str):
                         _add_text(text)
                 elif ptype == "image_url":
-                    _add_image_url((part.get("image_url") or {}).get("url"))
+                    image = part.get("image_url")
+                    _add_image_url(image.get("url") if isinstance(image, dict) else None)
                 elif "text" in part and isinstance(part.get("text"), str):
                     # A part with no/other `type` but a text field (some
                     # clients omit `type` for plain text parts) — count it
