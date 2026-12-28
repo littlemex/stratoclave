@@ -199,9 +199,12 @@ def test_a_replacement_keeps_the_counter_alive_as_long_as_itself(env):
     {"prompt": {"id": "pmpt_x"}},
     {"input": [{"type": "item_reference", "id": "msg_x"}]},
     {"input": [{"id": "msg_x"}]},
+    {"input": [{"id": "msg_x", "type": None}]},
+    {"input": [{"id": "msg_x", "status": "completed"}]},
     {"input": [{"type": "function_call_output", "call_id": "c", "output": [
         {"type": "input_file", "file_url": "https://example.com/a.pdf"}]}]},
     {"tools": [{"type": "web_search"}]},
+    {"background": True},
     {"tools": [{"type": "function", "name": "f"}, {"type": "file_search"}]},
 ])
 def test_a_capped_key_cannot_bill_context_the_gateway_cannot_see(env, fields):

@@ -589,6 +589,8 @@ class ReservationContext:
     key_budget_ids: tuple = ()
     key_reserved_microusd: int = 0
     key_reservation_id: Optional[str] = None
+    # Set when the call was cut off with its cost unknown: the caps keep it all.
+    key_keeps_reservation: bool = False
     # Hard-ceiling reservation bound (docs/design/hard-ceiling.md item 4): the
     # inputs the pool debit's `cost_microusd` was actually computed from, kept
     # so the SETTLE ledger terminal can carry a RECOMPUTABLE reservation rather
@@ -1725,7 +1727,9 @@ def _sweep_one_period(budgets, tenant_id: str, period: str, cap: int) -> int:
             reclaimed += 1
             # #347: after the commit, not in it, so that a key counter can never
             # block the pool from healing. A crash here leaves the key charged.
-            for _budget_id in hold.get("key_budget_ids") or []:
+            # A call that left may have been billed: the key keeps the charge.
+            _returnable = not hold.get("provider_invoked_at")
+            for _budget_id in (hold.get("key_budget_ids") or []) if _returnable else []:
                 _key_budget.give_back(
                     str(_budget_id), hold_id, reserved=int(hold.get("key_amount", 0)))
             # PENDING protocol (PR-1): the reclaim above returned this ACTIVE hold's
@@ -5484,8 +5488,7 @@ def _reserve_quota_without_pool(
     key_reservation_id = str(uuid.uuid4()) if key_budget_ids else None
     key_items = _key_budget.build_reserve_txn_items(
         budget_ids=list(key_budget_ids), amount=quota_reserved_amount,
-        reservation_id=key_reservation_id, lease_seconds=_HOLD_TTL_SECONDS)
-    key_swept = False
+        reservation_id=key_reservation_id)
     for _attempt in range(_RESERVE_MAX_RETRIES):
         if _attempt:
             time.sleep(_contention_backoff(_attempt))
@@ -5542,13 +5545,6 @@ def _reserve_quota_without_pool(
                             user_id=user.user_id, period=period)
                 raise _err_402(
                     "user_dollar_quota_exhausted", wall="user_dollar_quota")
-            if not key_swept and any(
-                    r.get("Code", "") == "ConditionalCheckFailed"
-                    for r in reasons[_key_start:_key_start + len(key_budget_ids)]):
-                # Room may be held by requests that never ended.
-                key_swept = True
-                if sum(_key_budget.sweep(b) for b in key_budget_ids):
-                    continue
             _refuse_if_a_key_cap_did(reasons, _key_start, len(key_budget_ids), user)
             codes = {r.get("Code", "") for r in reasons}
             if codes & {"ThrottlingError", "ProvisionedThroughputExceeded",
@@ -5782,6 +5778,8 @@ def _refuse_if_a_key_cap_did(reasons: list, start: int, count: int, user) -> Non
 def _end_key_reservation(context, actual_microusd: int) -> None:
     """Charge the key's caps `actual_microusd` for this reservation (0 releases it)."""
     ids = tuple(getattr(context, "key_budget_ids", None) or ())
+    if ids and getattr(context, "key_keeps_reservation", False):
+        actual_microusd = context.key_reserved_microusd
     for budget_id in ids:
         _key_budget.settle(
             budget_id, context.key_reservation_id,

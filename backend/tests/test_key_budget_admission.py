@@ -167,14 +167,41 @@ def test_an_operator_resolving_a_retained_hold_moves_the_cap(
     assert _used() == charged
 
 
-@pytest.mark.parametrize("pooled", ["unpooled"], indirect=True)
-def test_a_request_that_never_ended_stops_counting_against_the_cap(pooled, monkeypatch):
-    """With no pool there is no hold and no pool reaper."""
+@pytest.mark.parametrize("retention", ["1", "0"], ids=["retained", "reclaimed"])
+def test_a_call_that_reached_the_provider_is_never_refunded_to_the_key(
+    pooled, monkeypatch, retention
+):
+    """A reader that hangs up before the usage event leaves the request without a
+    cost. Neither time nor the pool's reaper may hand the key its money back."""
+    monkeypatch.setenv("STRATOCLAVE_UNOBSERVED_HOLDS", retention)
     for _ in range(3):
-        _reserve()
-    with pytest.raises(HTTPException):
-        _reserve()
+        ctx = _reserve()
+        _end_unobserved_through_the_hold(_User(), ctx)
+        if pooled and retention == "1":  # otherwise the hold is already gone
+            _crash(ctx)
     later = time.time() + _pipeline._HOLD_TTL_SECONDS + 1
     monkeypatch.setattr(kb.time, "time", lambda: later)
-    _reserve()
-    assert _used() == COST
+    if pooled:
+        _pipeline._sweep_expired_holds(TenantBudgetsRepository(), TENANT, current_period())
+    with pytest.raises(HTTPException) as caught:
+        _reserve()
+    assert caught.value.status_code == 402
+    assert _used() == 3 * COST
+
+
+@pytest.mark.parametrize("retention", ["1", "0"], ids=["on", "off"])
+@pytest.mark.parametrize("responded, charged", [(True, 1), (False, 1)])
+def test_a_cut_stream_stays_charged(pooled, monkeypatch, retention, responded, charged):
+    from mvp import _money
+
+    monkeypatch.setenv("STRATOCLAVE_UNOBSERVED_HOLDS", retention)
+    ctx = _reserve()
+    hold = _money.Hold(
+        asserted_task_tag=None, user=_User(), tenants_repo=ctx, reservation=TOKENS,
+        model_id=MODEL, settle=lambda **kw: _pipeline.settle_reservation_and_log(**kw),
+        release=lambda c: _pipeline.release_pool(c),
+        mark_departed=_money.hold_departure_marker(ctx), route="messages")
+    hold.provider_call_starting()
+    hold.claim_stream_interrupted(
+        None, provider_responded=responded, exc=ConnectionResetError()).run()
+    assert _used() == charged * COST

@@ -17,9 +17,11 @@ order, and again, and each reservation is still charged its actual cost once:
     open       --settle-->  (deleted)     remaining += reserved - actual
     reclaimed  --settle-->  (deleted)     remaining -= actual
 
-With a tenant pool the pool's hold reaper is that reaper. Without one there is no
-hold, so the reservation carries a lease and `sweep` reclaims it once no request
-could still be running.
+Nothing is returned on a timer. A reservation ends by its request's own settle or
+release, by an operator resolving a retained hold, or by the pool's reaper when
+the hold shows that no provider call left. Where none of those happens (a process
+that dies on a tenant without a pool, a settle that gives up) the reservation
+stays charged: the gateway cannot show that the call was not billed.
 """
 from __future__ import annotations
 
@@ -97,13 +99,11 @@ def _typed(values: dict) -> dict:
 
 
 def build_reserve_txn_items(
-    *, budget_ids: list[str], amount: int, reservation_id: str,
-    lease_seconds: Optional[int] = None,
+    *, budget_ids: list[str], amount: int, reservation_id: str
 ) -> list[dict[str, Any]]:
     """For each cap the key is under, its own and its ancestors': one item taking
     `amount` from the counter, then (after all of those, so that a refusal's
-    position still names a counter) one recording the open reservation.
-    `lease_seconds` is for a reservation no pool hold governs."""
+    position still names a counter) one recording the open reservation."""
     counters = [
         {"Update": {
             "TableName": _TABLE,
@@ -116,13 +116,11 @@ def build_reserve_txn_items(
         }}
         for budget_id in budget_ids
     ]
-    lease = {} if lease_seconds is None else {
-        "lease_until": int(time.time()) + int(lease_seconds)}
     records = [
         {"Put": {
             "TableName": _TABLE,
             "Item": _typed({**reservation_key(budget_id, reservation_id),
-                            "state": "open", "reserved": int(amount), **lease}),
+                            "state": "open", "reserved": int(amount)}),
             "ConditionExpression": "attribute_not_exists(pk)",
         }}
         for budget_id in budget_ids
@@ -198,29 +196,3 @@ def settle(budget_id: str, reservation_id: str, *, reserved: int, actual: int) -
     if applied is False:
         # The reaper got there first and returned it: charge what was used.
         _move(budget_id, _delete(budget_id, reservation_id, "reclaimed"), -int(actual))
-
-
-def sweep(budget_id: str) -> int:
-    """Reclaim this cap's reservations whose lease has run out. Never raises."""
-    now = int(time.time())
-    query: dict[str, Any] = {
-        "KeyConditionExpression": "pk = :pk AND begins_with(sk, :rsv)",
-        "FilterExpression": "#s = :open AND lease_until < :now",
-        "ExpressionAttributeNames": {"#s": "state"},
-        "ExpressionAttributeValues": {
-            ":pk": key(budget_id)["pk"], ":rsv": "RSV#", ":open": "open", ":now": now},
-        "ConsistentRead": True,
-    }
-    reclaimed = 0
-    try:
-        while True:
-            page = table().query(**query)
-            for row in page.get("Items", []):
-                reclaimed += give_back(
-                    budget_id, str(row["sk"])[4:], reserved=int(row["reserved"]))
-            if not page.get("LastEvaluatedKey"):
-                return reclaimed
-            query["ExclusiveStartKey"] = page["LastEvaluatedKey"]
-    except Exception as e:  # noqa: BLE001 — the reservation stays charged.
-        logger.warning("key_budget_sweep_failed", budget_id=budget_id, error=str(e))
-        return reclaimed

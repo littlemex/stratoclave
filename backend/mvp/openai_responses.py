@@ -490,17 +490,25 @@ def _unsized_context(payload: dict) -> Optional[str]:
     for name in ("previous_response_id", "conversation", "prompt"):
         if payload.get(name) is not None:
             return name
+    if payload.get("background"):
+        return "background"  # answered before its cost exists
     for tool in payload.get("tools") or []:
         # Hosted tools put their own results into the context.
         if not isinstance(tool, dict) or tool.get("type") not in ("function", "custom"):
             return "tools other than function tools"
-    pending = [payload.get("input")]
+    items = payload.get("input")
+    for item in items if isinstance(items, list) else []:
+        # An item that names an id and says nothing else is a reference.
+        if isinstance(item, dict) and "id" in item and not (
+                item.get("type") or item.get("role") or item.get("content")):
+            return "item_reference"
+    pending = [items]
     while pending:
         value = pending.pop()
         if isinstance(value, list):
             pending.extend(value)
         elif isinstance(value, dict):
-            if value.get("type") == "item_reference" or set(value) == {"id"}:
+            if value.get("type") == "item_reference":
                 return "item_reference"
             if value.get("file_url") or value.get("file_id"):
                 return "file_url or file_id"

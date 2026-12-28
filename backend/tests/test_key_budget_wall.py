@@ -28,15 +28,14 @@ def _spent(budget_id="b1"):
     return int(row["used"])
 
 
-def _reserve(amount, rid, budget_ids=("b1",), lease_seconds=None):
+def _reserve(amount, rid, budget_ids=("b1",)):
     """Commit the reserve items; False when a cap refused them."""
     from mvp._pipeline import _low_level_client
 
     try:
         _low_level_client().transact_write_items(
             TransactItems=kb.build_reserve_txn_items(
-                budget_ids=list(budget_ids), amount=amount, reservation_id=rid,
-                lease_seconds=lease_seconds))
+                budget_ids=list(budget_ids), amount=amount, reservation_id=rid))
     except ClientError as e:
         assert e.response["Error"]["Code"] == "TransactionCanceledException"
         return False
@@ -141,18 +140,3 @@ def test_the_counter_item_does_not_grow_with_reservations(dynamodb_mock):
     assert set(_row()) == before
     reaped = kb.table().get_item(Key=kb.reservation_key("b1", "r0"))["Item"]
     assert reaped["expires_at"] > 0  # DynamoDB removes it later
-
-
-def test_an_abandoned_reservation_without_a_hold_is_reclaimed(dynamodb_mock, monkeypatch):
-    _create(limit=100)
-    assert _reserve(60, "leased", lease_seconds=900)
-    assert _reserve(40, "held")  # a pool hold governs this one
-    kb.sweep("b1")
-    assert _spent() == 100
-    later = kb.time.time() + 901
-    monkeypatch.setattr(kb.time, "time", lambda: later)
-    kb.sweep("b1")
-    kb.sweep("b1")
-    assert _spent() == 40
-    kb.settle("b1", "leased", reserved=60, actual=5)  # it was only slow
-    assert _spent() == 45

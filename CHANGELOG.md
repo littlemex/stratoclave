@@ -40,8 +40,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   key, refused with 402 `key_budget_exhausted`. Derived keys also spend their parents' caps.
   A capped key gets inference and self-service permissions only.
   On the Responses route it cannot use `previous_response_id`, `conversation`, `prompt`,
-  `item_reference`, remote files or images, or hosted tools, whose input the gateway cannot
-  size.
+  `item_reference`, remote files or images, hosted tools or `background`, whose cost the
+  gateway cannot size. A call cut off before its usage arrives stays charged in full.
 
 ### Fixed
 
