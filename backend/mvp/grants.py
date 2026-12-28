@@ -374,6 +374,7 @@ _BLOCKER_BY_WALL: dict[str, str] = {
     # refusal indistinguishable from a token refusal to a client reading the
     # 402 body (I4).
     "user_dollar_quota": "personal_spend",
+    "key_dollar_quota": "key_budget",
 }
 
 #: The per-model wall's two public names, chosen by which scope actually refused.

@@ -468,6 +468,42 @@ def is_api_key(token: str) -> bool:
 # ---------------------------------------------------------------
 # Repository
 # ---------------------------------------------------------------
+def _low_level():
+    import boto3 as _boto3
+
+    from core.aws_pool import boto_config
+
+    from .client import DYNAMODB_POOL_ENV
+
+    return _boto3.client(
+        "dynamodb", region_name=os.getenv("AWS_REGION", "us-east-1"),
+        config=boto_config(DYNAMODB_POOL_ENV))
+
+
+def _put_new_key(table_name: str, item: dict[str, Any]) -> dict[str, Any]:
+    serializer = TypeSerializer()
+    return {"Put": {
+        "TableName": table_name,
+        "Item": {k: serializer.serialize(v) for k, v in item.items()},
+        "ConditionExpression": "attribute_not_exists(key_hash)",
+    }}
+
+
+def _put_new_budget(budget_id: str, limit: int, last_use: Optional[str]) -> dict[str, Any]:
+    """#347: a key and its counter are written in one transaction."""
+    from mvp.routing import key_budget
+
+    serializer = TypeSerializer()
+    expires_at = None if last_use is None else int(
+        datetime.fromisoformat(last_use.replace("Z", "+00:00")).timestamp())
+    item = key_budget.new_budget_item(budget_id, limit, expires_at=expires_at)
+    return {"Put": {
+        "TableName": key_budget.table().name,
+        "Item": {k: serializer.serialize(v) for k, v in item.items()},
+        "ConditionExpression": "attribute_not_exists(pk)",
+    }}
+
+
 class ApiKeysRepository:
     def __init__(self, table_name: Optional[str] = None) -> None:
         self._table = get_dynamodb_resource().Table(table_name or _table_name())
@@ -714,6 +750,7 @@ class ApiKeysRepository:
         rotation_ttl_days: Optional[int] = None,
         idle_timeout_minutes: Optional[int] = None,
         derivations_remaining: int = 0,
+        budget_microusd: Optional[int] = None,
     ) -> tuple[dict[str, Any], str]:
         """Create a new API key. Returns a (DB item, plaintext) tuple.
 
@@ -842,14 +879,25 @@ class ApiKeysRepository:
             # absent attribute identically via `item.get(..., []) or []`).
             "ancestor_hashes": [],
             "derivations_remaining": derivations_remaining,
+            # #347: names this key's own dollar counter; `None` = no cap.
+            "budget_id": None if budget_microusd is None else str(uuid.uuid4()),
         }
         # DynamoDB cannot store None; drop keys whose value is None.
         db_item = {k: v for k, v in item.items() if v is not None}
         try:
-            self._table.put_item(
-                Item=db_item,
-                ConditionExpression="attribute_not_exists(key_hash)",
-            )
+            if budget_microusd is None:
+                self._table.put_item(
+                    Item=db_item,
+                    ConditionExpression="attribute_not_exists(key_hash)",
+                )
+            else:
+                # Rotation can move the expiry out as far as `not_after`.
+                last_use = None if expires_at is None else max(
+                    expires_at, not_after if rotation_ttl_days else expires_at)
+                _low_level().transact_write_items(TransactItems=[
+                    _put_new_key(self._table.name, db_item),
+                    _put_new_budget(item["budget_id"], budget_microusd, last_use),
+                ])
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
                 # Extremely unlikely, but the generated key collided with an existing one (1 in 2^192).
@@ -868,6 +916,8 @@ class ApiKeysRepository:
         ephemeral: bool = False,
         replacement_chain_id: Optional[str] = None,
         allowed_models: Optional[list[str]] = None,
+        budget_microusd: Optional[int] = None,
+        budget_id: Optional[str] = None,
     ) -> Optional[tuple[dict[str, Any], str]]:
         """#351: mint a CHILD key narrower than `parent_key_hash`'s own key.
 
@@ -987,6 +1037,12 @@ class ApiKeysRepository:
                 parent.get("allowed_models") if allowed_models is None
                 else list(allowed_models)
             ),
+            # #347: the child's OWN counter: a new one, or (`budget_id`, a
+            # replacement) the replaced key's. Its ancestors' caps bind it too,
+            # through the chain read at authentication.
+            "budget_id": (
+                str(uuid.uuid4()) if budget_microusd is not None else budget_id
+            ),
         }
         db_item = {k: v for k, v in item.items() if v is not None}
 
@@ -1032,6 +1088,9 @@ class ApiKeysRepository:
                 }
             },
         ]
+        if budget_microusd is not None:
+            transact_items.append(
+                _put_new_budget(item["budget_id"], budget_microusd, expires_at))
         try:
             dynamo.transact_write_items(TransactItems=transact_items)
         except ClientError as e:
@@ -1293,6 +1352,8 @@ class ApiKeysRepository:
             "derivations_remaining": int(old.get("derivations_remaining") or 0),
             # #424: a rotated secret is bound by the same model list.
             "allowed_models": old.get("allowed_models"),
+            # #347: and draws on the same counter, so rotating resets nothing.
+            "budget_id": old.get("budget_id"),
         }
         db_new_item = {k: v for k, v in new_item.items() if v is not None}
 

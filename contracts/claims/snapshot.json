@@ -1,6 +1,18 @@
 {
  "_": "Standing set ratchet over claim identities (CONTRACT-claim-coverage, C2/C3/B8). A claim id may leave `claims` only by moving to `retired` with a typed disposition; append-mostly, checked by backend/tests/test_claim_obligations_ratchet.py.",
  "claims": {
+  "cl-f0dcacc5139d": {
+   "first_seen": "added by #347: the per-key dollar cap (C6.18)"
+  },
+  "cl-36efe342dc66": {
+   "first_seen": "added by #347: the per-key dollar cap (C6.18)"
+  },
+  "cl-6eda40711d62": {
+   "first_seen": "added by #347: the per-key dollar cap (C6.18)"
+  },
+  "cl-4af614497216": {
+   "first_seen": "added by #347: the per-key dollar cap (C6.18)"
+  },
   "cl-453e0a8f9f81": {
    "first_seen": "added by #424: a model-limited derived key gets inference and self-service only (C6.17)"
   },
@@ -2176,7 +2188,8 @@
     "C6.14": "E",
     "C6.15": "E",
     "C6.16": "E",
-    "C6.17": "E"
+    "C6.17": "E",
+    "C6.18": "E"
    }
   },
   "retired": {},

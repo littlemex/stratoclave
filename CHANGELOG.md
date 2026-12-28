@@ -34,6 +34,12 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ## [Unreleased]
 
+### Added
+
+- `budget_microusd` on `POST /api/mvp/me/api-keys` and `/derive`: a lifetime dollar cap on a
+  key, refused with 402 `key_budget_exhausted`. Derived keys also spend their parents' caps.
+  A capped key gets inference and self-service permissions only.
+
 ### Fixed
 
 - `/v1/messages` no longer drops `role: "system"` entries in `messages`. Their text now

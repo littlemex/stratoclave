@@ -12,7 +12,7 @@ exist and, for each, the callable that turns its configured value into an item i
 admission transaction. A ceiling that is configured and contributes no item is a bypass, so that
 declaration is the list this document is written against.
 
-## 1. The four ceilings
+## 1. The five ceilings
 
 | Ceiling | Unit | Scope | On by default | What it protects |
 |---|---|---|---|---|
@@ -20,6 +20,7 @@ declaration is the list this document is written against.
 | `user_token_quota` | tokens | one user within one tenant | Yes, at a deliberately loose figure: `DEFAULT_TENANT_CREDIT`, default `10000000` | Fairness between the tenant's users — that one person does not consume the whole pool |
 | `per_model_quota` | integer micro-USD | one tenant, or one user within it, per model, per month | No — opt-in per tenant | Spend on a specific model, e.g. "Opus, $50 a month" |
 | `user_dollar_quota` | integer micro-USD | one user within one tenant, one calendar month | No — opt-in per tenant | What ONE member may spend, in the tenant's own money unit, across every model at once |
+| `key_dollar_quota` | integer micro-USD | one API key and every key derived from it, over the key's life | No — set per key with `budget_microusd` | What a single credential can spend, so a leaked or runaway key cannot use up what its owner may |
 
 `user_dollar_quota` (`backend/mvp/routing/user_dollar_quota.py`) is section 2's
 "today the answer is the per-model quota's user scope" answer, superseded: a
@@ -38,6 +39,14 @@ without requiring any two hosts to agree on the wall clock. A sealed period's
 base cannot change — the mid-period lever for an individual member, same as
 for the tenant pool, is a raise (not shipped for this wall yet) rather than
 an edit to the base already in force.
+
+`key_dollar_quota` (`backend/mvp/routing/key_budget.py`, #347) is admitted in the same
+transaction as the others, so it narrows what a key may spend and never grants anything.
+A derived key is charged against its own cap and every cap above it; a rotated key keeps
+its counter. It does not reset with the month and is not grantable. It is as tight as
+the reservation it admits: where the pool's bound is not enforced, the reservation is an
+estimate. A process that dies mid-request on a tenant without a pool leaves that
+reservation charged to the key.
 
 ## 2. Why the units differ, and why only one of them is a ceiling
 
