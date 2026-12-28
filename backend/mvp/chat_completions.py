@@ -230,6 +230,14 @@ def _part_text(part: dict) -> str:
     return text
 
 
+def _function_of(entry: dict) -> dict:
+    """The `function` object of a tool, tool call or tool choice."""
+    function = entry.get("function", {})
+    if not isinstance(function, dict):
+        raise ValueError("`function` must be an object")
+    return function
+
+
 def _convert_chat_messages(
     messages: list[ChatMessage],
 ) -> tuple[list[dict[str, Any]], Optional[list[dict[str, str]]]]:
@@ -277,7 +285,7 @@ def _convert_chat_messages(
 
         if msg.tool_calls:
             for tc in msg.tool_calls:
-                fn = tc.get("function", {})
+                fn = _function_of(tc)
                 args = fn.get("arguments", "{}")
                 try:
                     parsed_args = json.loads(args) if isinstance(args, str) else args
@@ -308,7 +316,7 @@ def _convert_chat_tools(tools: Optional[list[dict[str, Any]]]) -> Optional[dict[
     for t in tools:
         if t.get("type") != "function":
             continue
-        fn = t.get("function", {})
+        fn = _function_of(t)
         converse_tools.append({
             "toolSpec": {
                 "name": fn.get("name", ""),
@@ -350,7 +358,7 @@ def _build_chat_bedrock_kwargs(
             if tc == "required" or (isinstance(tc, dict) and tc.get("type") == "required"):
                 tool_config["toolChoice"] = {"any": {}}
             elif isinstance(tc, dict) and tc.get("type") == "function":
-                tool_config["toolChoice"] = {"tool": {"name": tc.get("function", {}).get("name", "")}}
+                tool_config["toolChoice"] = {"tool": {"name": _function_of(tc).get("name", "")}}
             else:
                 tool_config["toolChoice"] = {"auto": {}}
         kwargs["toolConfig"] = tool_config
@@ -674,6 +682,8 @@ def chat_completions(
         if m.tool_calls:
             for tc in m.tool_calls:
                 fn = tc.get("function", {}) if isinstance(tc, dict) else {}
+                if not isinstance(fn, dict):
+                    continue  # the converter refuses it below
                 args = fn.get("arguments", "")
                 char_count += len(args) if isinstance(args, str) else 0
     if body.tools:
