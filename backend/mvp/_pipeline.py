@@ -2327,12 +2327,35 @@ def _err_400(reason: str) -> HTTPException:
     )
 
 
-def _err_403(reason: str) -> HTTPException:
-    """403 for an authorization failure (e.g. a VSR pin outside the allowlist)."""
-    return HTTPException(
-        status_code=403,
-        detail={"type": "forbidden", "reason": reason},
-    )
+def _err_403(
+    reason: str, *, model: Optional[str] = None, unservable: bool = False
+) -> HTTPException:
+    """403 for an authorization failure (e.g. a VSR pin outside the allowlist).
+
+    `model` is the name of the refused model (#408)."""
+    from .eligibility import MODEL_NOT_ALLOWED, MODEL_NOT_ENTITLED, SCOPE_NOT_ALLOWED
+
+    ways_out = {
+        MODEL_NOT_ALLOWED: "is not in the models this key or tenant may use; ask an "
+                           "administrator to allow it, or call an allowed model",
+        MODEL_NOT_ENTITLED: "needs an entitlement this tenant does not hold; ask an "
+                            "administrator to grant it",
+        SCOPE_NOT_ALLOWED: "runs in a region scope this tenant or user has not "
+                           "allowed; ask an administrator to allow the scope",
+        "model_pin_not_allowed": "is pinned for this request but cannot be pinned "
+                                 "here; if you sent a model pin, drop it, or ask an "
+                                 "administrator to allow the model",
+    }
+    detail = {"type": "forbidden", "reason": reason}
+    if model is not None and reason in ways_out:
+        detail["model"] = model
+        detail["message"] = f"model {model!r} {ways_out[reason]}"
+        if unservable:
+            detail["message"] = (
+                f"no model this key or tenant may use for {model!r} can be served on "
+                "this route; use the route the model is offered on, or ask an "
+                "administrator to allow one that this route serves")
+    return HTTPException(status_code=403, detail=detail)
 
 
 class NoChainCapabilityRejection(Exception):
@@ -2646,9 +2669,9 @@ def reserve_credit_for_model(
         try:
             requested_entry = _resolve_pricing(model_name)
         except ValueError:
-            raise _err_403(MODEL_NOT_ALLOWED) from None
+            raise _err_403(MODEL_NOT_ALLOWED, model=model_name) from None
         if not key_allows(requested_entry, key_models):
-            raise _err_403(MODEL_NOT_ALLOWED)
+            raise _err_403(MODEL_NOT_ALLOWED, model=model_name)
 
     # Resolved ONCE per request, not per cascade candidate: a tenant's bound
     # mode is one fact, and switching bounding strategy mid-cascade would make
@@ -2994,7 +3017,7 @@ def reserve_credit_for_model(
         refusal = refusal_for(entry, tenant_cfg=tenant_cfg, user_cfg=user_cfg,
                                grants=ent_grants, key_models=key_models)
         if refusal is not None:
-            raise _err_403(refusal)
+            raise _err_403(refusal, model=model_name)
         # #397: with NO chain at all (this branch's own condition), there is
         # PROVABLY no cascade that could ever reroute this request to a model
         # with a different ceiling/`thinking_types` than `entry`'s own -- the
@@ -3170,7 +3193,7 @@ def _reserve_over_candidates(
                                grants=ent_grants,
                                key_models=getattr(user, "key_models", None))
         if refusal is not None:
-            raise _err_403(refusal)
+            raise _err_403(refusal, model=model)
         pk, cost, snap, bound = price(model)
         priced_tried.append((model, pk, cost))
         pricing_version_by_model[model] = (
@@ -3431,13 +3454,13 @@ def _validate_model_pin(
                     allowed = True
                     break
         if not allowed:
-            raise _err_403("model_pin_not_allowed")
+            raise _err_403("model_pin_not_allowed", model=pin)
 
     ent_grants = _entitlement_grants_for(tenant_id, entry)
     refusal = refusal_for(entry, tenant_cfg=tenant_cfg, user_cfg=user_cfg,
                            grants=ent_grants, key_models=key_models)
     if refusal is not None:
-        raise _err_403(refusal)
+        raise _err_403(refusal, model=pin)
 
 
 def _resolve_candidate_chain(
@@ -3531,7 +3554,7 @@ def _resolve_candidate_chain(
             # both answer a question the operator already answered with "no".
             logger.info(MODEL_NOT_ALLOWED, tenant_id=_tenant_id,
                         requested_model=requested_model)
-            raise _err_403(MODEL_NOT_ALLOWED)
+            raise _err_403(MODEL_NOT_ALLOWED, model=requested_model)
     if key_models is not None:
         # #424: skip, rather than 403 on reaching, a fallback the calling key
         # may not use. Same "every filter narrows" rule as the allowlist above.
@@ -3547,7 +3570,7 @@ def _resolve_candidate_chain(
         if not candidates:
             logger.info(MODEL_NOT_ALLOWED, tenant_id=_tenant_id,
                         requested_model=requested_model)
-            raise _err_403(MODEL_NOT_ALLOWED)
+            raise _err_403(MODEL_NOT_ALLOWED, model=requested_model)
     if breaker_max_tier is not None:
         # Candidates are model NAMES here, not pricing keys — use the name-aware
         # tier lookup so an alias is resolved through the registry rather than
@@ -3562,7 +3585,7 @@ def _resolve_candidate_chain(
     if not candidates:
         logger.info(MODEL_NOT_ALLOWED, tenant_id=_tenant_id,
                     requested_model=requested_model)
-        raise _err_403(MODEL_NOT_ALLOWED)
+        raise _err_403(MODEL_NOT_ALLOWED, model=requested_model)
 
     def _servable(model: str) -> bool:
         # The requested model is exempt: the route already validated it.
@@ -3599,7 +3622,7 @@ def _resolve_candidate_chain(
         # and then re-admitted here as a fallback.
         logger.info("no_servable_candidate", tenant_id=_tenant_id,
                     requested_model=requested_model, wire_protocol=wire_protocol)
-        raise _err_403(MODEL_NOT_ALLOWED)
+        raise _err_403(MODEL_NOT_ALLOWED, model=requested_model, unservable=True)
 
     if required_max_output_tokens is None and required_thinking_type is None:
         return servable

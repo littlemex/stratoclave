@@ -49,6 +49,9 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
+- A 403 that refuses a model now carries `model` and a `message` saying what would change
+  it, instead of only a `reason` (#408). On `/v1/messages` the `error.message` of these
+  refusals is now that sentence, not the reason code: match `detail.reason` instead.
 - A streamed `/v1/messages` request that fails after retrying or failing over is treated as
   an unobserved outcome when an earlier attempt may have been billed, even if the last error
   alone would have released the reservation. What a successful request is charged is unchanged.
