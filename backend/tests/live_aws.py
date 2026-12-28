@@ -15,6 +15,8 @@ from __future__ import annotations
 import os
 from typing import Optional
 
+from tests.no_real_aws import allow_live
+
 _DUMMY_KEYS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
 
 
@@ -32,6 +34,7 @@ def real_session(boto3, *, profile: Optional[str] = None):
         for key, value in saved.items():
             if value is not None:
                 os.environ[key] = value
+    allow_live(frozen.access_key)
     return boto3.Session(
         aws_access_key_id=frozen.access_key,
         aws_secret_access_key=frozen.secret_key,
