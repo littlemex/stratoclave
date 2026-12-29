@@ -242,7 +242,7 @@ SSO_EXCHANGE_RATE_LIMIT = os.getenv("SSO_EXCHANGE_RATE_LIMIT", "20/minute")
 # External authorize/capture/void (Layer-5 authcap). These pool-only endpoints
 # do NOT call Bedrock, so a client can issue them far faster than an inline LLM
 # request — and they contend on the SAME single TenantBudgets row + CreditLedger
-# partition that every inline request's reserve/settle uses. Without a per-IP
+# partition that every inline request's reserve/settle uses. Without a per-caller
 # cap, a fast authorize→void loop (even a buggy client re-minting Idempotency-Key
 # each time) can saturate that hot item's optimistic-CAS retries and starve
 # unrelated users' inference in the same tenant (503/402). 60/minute is generous
@@ -250,7 +250,7 @@ SSO_EXCHANGE_RATE_LIMIT = os.getenv("SSO_EXCHANGE_RATE_LIMIT", "20/minute")
 # the ~20-way concurrency the reserve CAS was tuned for.
 BILLING_WRITE_RATE_LIMIT = os.getenv("BILLING_WRITE_RATE_LIMIT", "60/minute")
 
-# Decision A (coordinator + Fable 5.2, 2026-12-22): at most 10 self-service
+# Decision A (coordinator + Fable 5.2, 2026-12-22): a bound on self-service
 # API-key rotations per LINEAGE per hour (see `mvp/me_api_keys.py::
 # refresh_my_api_key` and `check_rotation_rate_limit` below). Bounds how
 # fast a leaker who holds the current tip can burn through rotations while

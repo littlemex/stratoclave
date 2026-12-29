@@ -810,8 +810,8 @@ def refresh_my_api_key(
     repo = ApiKeysRepository()
     attempted = repo.get_by_hash(user.api_key_hash)
     if attempted and attempted.get("lineage_id"):
-        # Decision A (coordinator + Fable 5.2, 2026-12-22): at most 10
-        # rotations per LINEAGE per hour, not per key_hash -- the
+        # Decision A (coordinator + Fable 5.2, 2026-12-22): rotations are
+        # limited per LINEAGE per hour, not per key_hash -- the
         # key_hash changes on every rotation, so limiting by it would
         # reset to a fresh bucket each time, the one case this exists to
         # bound (a leaker who holds the tip burning through rotations
