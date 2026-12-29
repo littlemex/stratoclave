@@ -54,6 +54,12 @@ key's reservation when the hold is still there and records no departure. That is
 never left, and also one that left whose process died before any ending, whose departure mark
 could not be written, or whose key and pool settles both failed.
 
+An administrator issues a capped key for a user with `budget_microusd` on
+`POST /api/mvp/admin/users/{user_id}/api-keys`, and changes a figure with
+`PATCH /api/mvp/admin/api-keys/by-key-id/{key_id}`, from a signed-in session. A change moves
+what is left by the difference and keeps what was spent. It applies to every key sharing the
+counter. A key issued without a cap does not get one this way.
+
 ## 2. Why the units differ, and why only one of them is a ceiling
 
 Tokens are what a caller can be held to **before** the call: `max_tokens` is a request parameter, so

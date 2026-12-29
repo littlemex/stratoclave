@@ -46,6 +46,9 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   `GET /api/mvp/me/api-keys/by-key-id/{key_id}` reports the cap and the amount charged, also
   after revocation (until 7 days past the key's expiry). A signed-in user sees these for any
   of their keys; an API key only for itself and the keys it derived.
+  An administrator can issue a capped key for a user (`budget_microusd` on
+  `POST /api/mvp/admin/users/{user_id}/api-keys`) and change a capped key's figure
+  (`PATCH /api/mvp/admin/api-keys/by-key-id/{key_id}`), from a signed-in session.
 
 ### Fixed
 

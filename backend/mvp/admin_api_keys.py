@@ -3,6 +3,7 @@
 GET    /api/mvp/admin/api-keys                      list every key (cursor paging)
 GET    /api/mvp/admin/users/{user_id}/api-keys      list one user's keys
 POST   /api/mvp/admin/users/{user_id}/api-keys      issue a key on behalf of a user
+PATCH  /api/mvp/admin/api-keys/by-key-id/{key_id}   change a capped key's budget
 DELETE /api/mvp/admin/api-keys/by-key-id/{key_id}   revoke any key (by masked id)
 DELETE /api/mvp/admin/api-keys/{key_hash}           REMOVED — returns 410 Gone (P0-2')
 
@@ -41,6 +42,7 @@ from .me_api_keys import (
     DEFAULT_SCOPES,
     IDLE_TIMEOUT_MAX_MINUTES,
 )
+from .routing import key_budget
 
 
 router = APIRouter(prefix="/api/mvp/admin", tags=["mvp-admin-api-keys"])
@@ -74,6 +76,9 @@ class AdminCreateApiKeyRequest(BaseModel):
     # `apikeys:derive-self` among `scopes`), and that key then calls
     # `POST /api/mvp/me/api-keys/derive` itself for each job it spawns.
     derivations_remaining: int = Field(default=0, ge=0, le=MAX_DERIVATION_DEPTH_CEILING)
+    # #347: the key's lifetime dollar cap. The owner's and tenant's limits apply
+    # as they do without it.
+    budget_microusd: Optional[int] = Field(default=None, ge=0, le=10**12)
 
     @model_validator(mode="after")
     def _idle_timeout_requires_an_absolute_expiry(self) -> "AdminCreateApiKeyRequest":
@@ -84,6 +89,18 @@ class AdminCreateApiKeyRequest(BaseModel):
                 "idle_timeout_minutes requires an absolute expiry (expires_in_days)"
             )
         return self
+
+
+class AdminChangeKeyBudgetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    budget_microusd: int = Field(ge=0, le=10**12)
+
+
+class AdminKeyBudgetResponse(BaseModel):
+    key_id: str
+    budget_microusd: int
+    budget_used_microusd: int
 
 
 # ---------------------------------------------------------------
@@ -228,6 +245,7 @@ def create_api_key_on_behalf(
             created_by=actor.user_id,
             idle_timeout_minutes=body.idle_timeout_minutes,
             derivations_remaining=body.derivations_remaining,
+            budget_microusd=body.budget_microusd,
         )
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
@@ -250,6 +268,7 @@ def create_api_key_on_behalf(
             "idle_timeout_minutes": body.idle_timeout_minutes,
             "on_behalf_of": user_id,
             "derivations_remaining": body.derivations_remaining,
+            "budget_microusd": body.budget_microusd,
         },
     )
     return CreateApiKeyResponse(
@@ -259,6 +278,59 @@ def create_api_key_on_behalf(
         scopes=scopes,
         expires_at=expires_at,
         created_at=item["created_at"],
+        budget_microusd=body.budget_microusd,
+    )
+
+
+@router.patch(
+    "/api-keys/by-key-id/{key_id:path}", response_model=AdminKeyBudgetResponse
+)
+def change_api_key_budget(
+    key_id: str,
+    body: AdminChangeKeyBudgetRequest,
+    actor: AuthenticatedUser = Depends(require_permission("apikeys:create")),
+) -> AdminKeyBudgetResponse:
+    """Raise or lower a capped key's cap (#347). Rotations and replacements of the
+    key share the figure, and keys derived from it draw on it.
+
+    An uncapped key is refused: keys already derived from it would not be under a
+    cap added now."""
+    if actor.auth_kind == "api_key":
+        raise HTTPException(
+            status_code=403,
+            detail="API keys cannot change a key's budget. Use Cognito login.",
+        )
+    item = ApiKeysRepository().find_any_by_key_id(key_id)
+    if not item or item.get("revoked_at"):
+        raise HTTPException(status_code=404, detail="api key not found")
+    if not item.get("budget_id"):
+        raise HTTPException(
+            status_code=409,
+            detail="this key has no cap; issue a new key with budget_microusd",
+        )
+    try:
+        changed = key_budget.set_limit(str(item["budget_id"]), body.budget_microusd)
+    except key_budget.KeyBudgetBusy:
+        raise HTTPException(
+            status_code=503, detail="this key's cap is busy; try again",
+            headers={"Retry-After": "1"})
+    if changed is None:
+        raise HTTPException(status_code=409, detail="this key's cap has expired")
+    previous, used = changed
+    log_audit_event(
+        event="api_key_budget_changed",
+        actor_id=actor.user_id,
+        actor_email=actor.email,
+        target_id=item.get("key_id") or "(unknown)",
+        target_type="api_key",
+        before={"budget_microusd": previous},
+        after={"budget_microusd": body.budget_microusd},
+        details={"owner_user_id": item.get("user_id")},
+    )
+    return AdminKeyBudgetResponse(
+        key_id=str(item.get("key_id") or ""),
+        budget_microusd=body.budget_microusd,
+        budget_used_microusd=used,
     )
 
 
