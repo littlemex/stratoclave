@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from botocore.exceptions import ClientError
 
 from mvp.routing import key_budget as kb
 from tests.test_api_key_derive_models import (  # noqa: F401 — `env` is a fixture
@@ -325,3 +326,26 @@ def test_an_api_key_reads_spend_only_for_itself_and_keys_it_derived(env):
     assert read(reader["key_id"])["budget_microusd"] == BIG
     assert read(other["key_id"])["budget_microusd"] is None
     assert read(other["key_id"])["budget_used_microusd"] is None
+
+
+def test_a_key_and_its_counter_are_written_together_or_not_at_all(
+        env, monkeypatch):
+    import dynamo.api_keys as api_keys
+
+    real = api_keys._put_new_budget
+    written = []
+
+    def refused(budget_id, limit, last_use):
+        written.append(budget_id)
+        put = real(budget_id, limit, last_use)
+        put["Put"]["ConditionExpression"] = "attribute_exists(pk)"
+        return put
+
+    monkeypatch.setattr(api_keys, "_put_new_budget", refused)
+    repo = api_keys.ApiKeysRepository()
+    with pytest.raises(ClientError) as e:
+        repo.create(user_id="u-347", name="k-347", scopes=["messages:send"],
+                    expires_at=None, created_by="u-347", budget_microusd=7)
+    assert e.value.response["Error"]["Code"] == "TransactionCanceledException"
+    assert not [i for i in repo._table.scan()["Items"] if i.get("name") == "k-347"]
+    assert "Item" not in kb.table().get_item(Key=kb.key(written[0]))
