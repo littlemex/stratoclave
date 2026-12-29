@@ -52,6 +52,9 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
+- A cap change that was applied is reported, and audited, even when its answers came back as
+  failures. Log lines also redact keys and URL passwords written inside a message, and
+  URL-encoded or very long bearer credentials.
 - Log lines from modules that use the standard `logging` module now carry their fields (hold
   id, outcome, route and so on); only the event name was written. E-mail addresses in them are
   replaced with a short hash.

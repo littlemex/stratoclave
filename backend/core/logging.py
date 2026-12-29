@@ -130,16 +130,42 @@ _RECORD_ATTRS = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctim
 _ADDRESS = re.compile(
     r"[\w.%+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){0,20}\.[^\W\d_]{2,24}"
 )
-_BEARER = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,4096}")
+# The credential after "Bearer", also URL-encoded. No upper bound, so no tail is
+# left; a single class after the separator cannot backtrack badly.
+_BEARER = re.compile(r"(?i)\bbearer(?:\s+|%20|\+)([A-Za-z0-9._~+/=%-]{8,})")
+# `x-api-key: value`, `ANTHROPIC_API_KEY=value` and the like written inside a
+# message, also in JSON that was escaped into a string.
+_KEY_IN_TEXT = re.compile(
+    r"(?i)((?:api[-_]?key|secret[-_]access[-_]key)[\\\"']{0,4}\s{0,8}"
+    r"(?:[:=]|%3D|%3A)\s{0,8}[\\\"']{0,4})"
+    r"[^\s\\\"',;&]{8,}")
+# Words that follow "bearer" in prose. Anything else is taken for a credential.
+_BEARER_PROSE = frozenset(
+    {"authentication", "authorization", "credential", "credentials", "token-based"})
+# The password of a URL with credentials, so the host is not hashed with it.
+_URL_PASSWORD = re.compile(r"(://[^/\s:@]{0,256}:)[^/\s@]{1,256}@")
 _MAX_DEPTH = 8
 _PII_FIELDS = ("email", "user_email", "actor_email")
 
 
+def _redact_bearer(match: re.Match) -> str:
+    token = match[1]
+    if token.rstrip(".").lower() in _BEARER_PROSE:
+        return match[0]
+    return "Bearer ***REDACTED***"
+
+
 def _scrub(text: str) -> str:
-    text = _BEARER.sub("Bearer ***REDACTED***", text)
+    text = _BEARER.sub(_redact_bearer, text)
+    text = _KEY_IN_TEXT.sub(r"\1***REDACTED***", text)
+    text = _URL_PASSWORD.sub(r"\1***REDACTED***@", text)
     return _ADDRESS.sub(
         lambda m: "pii:" + hashlib.sha256(m[0].encode("utf-8", "ignore")).hexdigest()[:8],
         text)
+
+
+def _name(key: Any) -> str:
+    return key.decode("utf-8", "replace") if isinstance(key, bytes) else str(key)
 
 
 def _clean(value: Any, depth: int = 0) -> Any:
@@ -153,14 +179,21 @@ def _clean(value: Any, depth: int = 0) -> Any:
     if depth >= _MAX_DEPTH:
         return "<truncated>"
     try:
+        if isinstance(value, (bytes, bytearray)):
+            value = value.decode("utf-8", "replace")
         if isinstance(value, str):
             return _scrub(value)
         if isinstance(value, dict):
             return {
-                _scrub(str(k)): "***REDACTED***" if str(k).lower() in REDACT_KEYS
+                _scrub(_name(k)): "***REDACTED***" if _name(k).lower() in REDACT_KEYS
                 else _clean(v, depth + 1)
                 for k, v in value.items()
             }
+        # A header as a `(name, value)` pair.
+        if (isinstance(value, (list, tuple)) and len(value) == 2
+                and isinstance(value[0], (str, bytes))
+                and _name(value[0]).lower() in REDACT_KEYS):
+            return [_name(value[0]), "***REDACTED***"]
         if isinstance(value, (list, tuple, set, frozenset)):
             return [_clean(v, depth + 1) for v in value]
         return _scrub(str(value))

@@ -145,3 +145,46 @@ def test_a_line_that_cannot_be_rendered_still_says_which_event(root_handler, mon
     line = json.loads(_line(root_handler, "money_moved person@example.com", {"a": 1}))
     assert line["event"].startswith("money_moved pii:")
     assert line["error"] == "log_fields_unrenderable"
+
+
+@pytest.mark.parametrize("text, secret", [
+    ("header x-api-key: sk-abcdef123456 refused", "sk-abcdef123456"),
+    ("GET /a?api_key=abcdef1234567890&b=1", "abcdef1234567890"),
+    ('{"x-api-key": "abcdef1234567890"}', "abcdef1234567890"),
+    ("Authorization=Bearer%20abc.def123456789", "abc.def123456789"),
+    ("Bearer " + "a1" * 4000, "a1a1a1a1"),
+    ("postgres://user:hunter2pass@db.example.com/x", "hunter2pass"),
+])
+def test_secrets_written_inside_text_are_redacted(root_handler, text, secret):
+    assert secret not in _line(root_handler, "e", {"error": text})
+
+
+@pytest.mark.parametrize("text", [
+    "use bearer authentication.", "a Bearer token-based scheme",
+])
+def test_prose_about_bearer_auth_is_kept(root_handler, text):
+    assert json.loads(_line(root_handler, "e", {"error": text}))["error"] == text
+
+
+def test_the_host_of_a_url_with_credentials_is_kept(root_handler):
+    line = _line(root_handler, "e", {"error": "https://u:pw@db.example.com/x"})
+    assert "db.example.com" in line and ":pw@" not in line
+
+
+@pytest.mark.parametrize("extra", [
+    {"error": "env ANTHROPIC_API_KEY=abcdef1234567890 set"},
+    {"error": "?apikey=abcdef1234567890"},
+    {"error": '{\\"x-api-key\\": \\"abcdef1234567890\\"}'},
+    {"error": "AWS_SECRET_ACCESS_KEY=abcdef1234567890"},
+    {"headers": [("x-api-key", "abcdef1234567890")]},
+    {"headers": [(b"authorization", b"abcdef1234567890")]},
+    {"headers": {b"x-api-key": b"abcdef1234567890"}},
+    {"raw": b"Authorization: Bearer abcdef1234567890"},
+])
+def test_more_shapes_a_secret_arrives_in(root_handler, extra):
+    assert "abcdef1234567890" not in _line(root_handler, "e", extra)
+
+
+def test_a_short_token_of_letters_is_still_a_credential(root_handler):
+    assert "AbCdEfGhIjKl" not in _line(
+        root_handler, "e", {"error": "sent Bearer AbCdEfGhIj-Kl"}).replace("-", "")

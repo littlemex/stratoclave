@@ -163,3 +163,65 @@ def test_a_change_applied_but_retried_reports_the_figure_before_it(env, monkeypa
     monkeypatch.setattr(kb, "table", real_table)
     row = kb.table().get_item(Key=kb.key(budget_id))["Item"]
     assert (row["limit_microusd"], row["remaining"]) == (700, 700)
+
+
+@pytest.mark.parametrize("code", [
+    "ConditionalCheckFailedException", "InternalServerError"])
+def test_a_change_that_landed_is_reported_even_if_every_answer_is_a_failure(
+        env, monkeypatch, code):
+    """So the route still audits it."""
+    from botocore.exceptions import ClientError
+
+    made = _issue(1000).json()
+    budget_id = _item(made["plaintext_key"])["budget_id"]
+    real_table = kb.table
+    writes = []
+
+    class _Fails:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def update_item(self, **kwargs):
+            writes.append(1)
+            if len(writes) == kb._ATTEMPTS or code == "InternalServerError":
+                self._inner.update_item(**kwargs)
+            raise ClientError({"Error": {"Code": code}}, "UpdateItem")
+
+    monkeypatch.setattr(kb, "table", lambda: _Fails(real_table()))
+    monkeypatch.setattr(kb.time, "sleep", lambda _s: None)
+    assert kb.set_limit(budget_id, 700) == (1000, 0)
+
+
+def test_a_change_that_cannot_be_confirmed_is_logged(env, monkeypatch):
+    from botocore.exceptions import ClientError
+
+    made = _issue(1000).json()
+    budget_id = _item(made["plaintext_key"])["budget_id"]
+    real_table = kb.table
+    broken, logged = [], []
+
+    class _Fails:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def get_item(self, **kwargs):
+            if broken:
+                raise ClientError({"Error": {"Code": "InternalServerError"}}, "GetItem")
+            return self._inner.get_item(**kwargs)
+
+        def update_item(self, **kwargs):
+            self._inner.update_item(**kwargs)
+            broken.append(True)
+            raise ClientError({"Error": {"Code": "InternalServerError"}}, "UpdateItem")
+
+    monkeypatch.setattr(kb, "table", lambda: _Fails(real_table()))
+    monkeypatch.setattr(kb.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(kb.logger, "error", lambda event, **kw: logged.append((event, kw)))
+    with pytest.raises(ClientError) as e:
+        kb.set_limit(budget_id, 700)
+    assert e.value.operation_name == "UpdateItem"
+    assert logged[0][0] == "key_budget_change_unconfirmed"
+    assert logged[0][1]["budget_id"] == budget_id and logged[0][1]["limit_microusd"] == 700
