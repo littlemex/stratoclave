@@ -308,7 +308,12 @@ def change_api_key_budget(
             status_code=409,
             detail="this key has no cap; issue a new key with budget_microusd",
         )
-    changed = key_budget.set_limit(str(item["budget_id"]), body.budget_microusd)
+    try:
+        changed = key_budget.set_limit(str(item["budget_id"]), body.budget_microusd)
+    except key_budget.KeyBudgetBusy:
+        raise HTTPException(
+            status_code=503, detail="this key's cap is busy; try again",
+            headers={"Retry-After": "1"})
     if changed is None:
         raise HTTPException(status_code=409, detail="this key's cap has expired")
     previous, used = changed

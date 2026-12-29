@@ -122,3 +122,44 @@ def test_both_are_audited(env, monkeypatch):
     assert events[0]["details"]["budget_microusd"] == BIG
     assert (events[1]["before"], events[1]["after"]) == (
         {"budget_microusd": BIG}, {"budget_microusd": 7})
+
+
+def test_a_busy_counter_is_a_503_not_a_500(env, monkeypatch):
+    made = _issue(BIG).json()
+
+    def busy(*_a):
+        raise kb.KeyBudgetBusy("busy")
+
+    monkeypatch.setattr(kb, "set_limit", busy)
+    assert _change(made["key_id"], 5).status_code == 503
+
+
+def test_a_change_applied_but_retried_reports_the_figure_before_it(env, monkeypatch):
+    """The write lands, its answer is lost, and the retry fails the condition."""
+    from botocore.exceptions import ClientError
+
+    made = _issue(1000).json()
+    budget_id = _item(made["plaintext_key"])["budget_id"]
+    real_table = kb.table
+    lost = []
+
+    class _LosesTheAnswer:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def update_item(self, **kwargs):
+            result = self._inner.update_item(**kwargs)
+            if not lost:
+                lost.append(True)
+                raise ClientError(
+                    {"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
+            return result
+
+    monkeypatch.setattr(kb, "table", lambda: _LosesTheAnswer(real_table()))
+    assert kb.set_limit(budget_id, 700) == (1000, 0)
+    monkeypatch.setattr(kb, "table", real_table)
+    row = kb.table().get_item(Key=kb.key(budget_id))["Item"]
+    assert (row["limit_microusd"], row["remaining"]) == (700, 700)
