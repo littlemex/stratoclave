@@ -967,8 +967,9 @@ def derive_my_api_key(
         check_derive_rate_limit(user.user_id)
 
     if derived_caller and parent.get("ephemeral") and not body.ephemeral:
-        # A key that is not ephemeral counts towards the owner's cap of active
-        # keys, which its other callers need.
+        # A short-lived key may not leave lasting ones behind: they would outlive
+        # what made them and hold places in the derived keys' own cap
+        # (`count_active`; the owner's cap is counted apart).
         raise HTTPException(
             status_code=403,
             detail="an ephemeral derived key may only derive ephemeral keys",
