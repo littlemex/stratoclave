@@ -215,6 +215,19 @@ ALLOWED_SITES = {
         # `test_money_branches_on_written_facts.py`, which is what now refuses that
         # shape of defect rather than a reviewer having to notice it. Reviewed OK.
         ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.hold_mark_departed", "update_item"),
+        # Retained-hold "release" write-off budget (charge-loss.md section 5). One
+        # conditional UpdateItem on a WRITEOFF#<day> row under the scope's own
+        # partition: `ADD spent_microusd :a SET cap_microusd :cap`, guarded on
+        # `attribute_not_exists(spent_microusd) OR spent_microusd <= cap - amount`.
+        # A2: it writes NEITHER pool_reserved NOR pool_settled, nor any BUDGET#/HOLD#
+        # row; every table scan that reasons over the pool filters on BUDGET#, so the
+        # row is invisible to it. The money itself moves only through
+        # resolve_retained_hold's own reviewed transaction.
+        # A5: no dedup token. A replay after a lost ack adds the amount twice, which
+        # only makes the day's remaining write-off room smaller: the counter can
+        # refuse a release it could have allowed, never allow one past the cap.
+        # Reviewed OK.
+        ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.write_off_budget_try_reserve", "update_item"),
     },
     # backend/migrations/backfill_pool_headroom.py makes NO raw write of its own
     # (see COUNTER_FUNCTIONS note): it backfills by delegating to the reviewed

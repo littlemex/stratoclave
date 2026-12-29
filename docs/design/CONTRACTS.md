@@ -621,16 +621,18 @@ without paying a cost the clause names.
   promise anything about it. The omission is named rather than silent —
   `guarantee_terms_deliberately_absent` in the same config — so a reader can tell the
   gap is a judgement made on purpose and not an oversight nobody noticed.
-- **Retention exposure is reported and alarmed; what remains is that nothing ENDS a
-  retention but a human.** The watcher this item asked for exists: `retention_exposure`
-  carries the standing figures per tenant and period, and two alarms read it — saturation
-  on the fraction of a pool that retentions hold, and staleness on the oldest unresolved
-  one. Saturation and staleness are separate alarms because no single threshold separates
-  an incident in progress from an operator who stopped looking. What is still open is the
-  ending: a retention ends only when someone settles it at the figure the provider's own
-  record shows or releases it when that record shows none, and `charge-loss.md` section 7
-  is explicit that automating that needs a capped write-off budget on top of this
-  accounting. The alarms make the queue visible; they do not drain it.
+- **Retention exposure is reported and alarmed, and an ending no longer needs a human by
+  default.** The watcher this item asked for exists: `retention_exposure` carries the
+  standing figures per tenant and period, and two alarms read it — saturation on the
+  fraction of a pool that retentions hold, and staleness on the oldest unresolved one.
+  Saturation and staleness are separate alarms because no single threshold separates an
+  incident in progress from an operator who stopped looking. On top of that accounting,
+  `retained_hold_resolution.py`'s settings file lets an operator choose an automatic
+  ending — settle at the held ceiling, settle at the invocation log's own reported figure,
+  or release under a capped, per-tenant-AND-account-wide daily write-off budget — all
+  through the same `resolve_retained_hold` pipeline a human's resolution uses. The bundled
+  default is still "manual": the alarms make the queue visible, and nothing drains it
+  automatically until an operator turns one of the other policies on.
 
 - **The archive guarantee's `audit_log` boundary is undocumented, because the
   `audit_log` schema it would qualify has not landed.** `archive_tenant`

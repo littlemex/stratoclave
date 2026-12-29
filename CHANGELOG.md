@@ -44,6 +44,18 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Added
 
+- A retained pool hold can now be ended automatically, on a settings file an operator
+  selects: `STRATOCLAVE_RETAINED_HOLD_RESOLUTION_PATH` (default
+  `backend/mvp/defaults/retained_hold_resolution.json`, bundled default `"manual"` — this
+  changes no deployment's behaviour unless the file is edited). `"charge_held"` settles a
+  retention at the full held amount; `"reconcile"` settles it at the exact figure Bedrock's
+  own model invocation log reports for the attempt, when one is found
+  (`STRATOCLAVE_INVOCATION_LOG_GROUP`), falling back to `reconcile_fallback` otherwise;
+  `"release"` gives the reservation back for free, bounded by a capped daily write-off
+  budget (both a per-tenant and an account-wide cap must be raised above `0`, or every
+  release is refused). Every policy runs through the same `resolve_retained_hold` pipeline
+  the admin endpoint already uses, and is audited the same way. See
+  [`docs/design/charge-loss.md`](docs/design/charge-loss.md) section 7.
 - `budget_microusd` on `POST /api/mvp/me/api-keys` and `/derive`: a lifetime dollar cap on a
   key, refused with 402 `key_budget_exhausted`. Derived keys also spend their parents' caps.
   A capped key gets inference and self-service permissions only.

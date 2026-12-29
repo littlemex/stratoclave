@@ -993,10 +993,17 @@ def _sweep_expired_holds(budgets, tenant_id: str, period: str) -> int:
                 budgets, tenant_id, _previous_period(period),
                 _SWEEP_MAX_HOLDS - total,
             )
-        return total
     except Exception:  # noqa: BLE001 — a reaper must never fail the live request
         logger.warning("pool_sweep_failed", tenant_id=tenant_id, period=period)
-        return 0
+        total = 0
+    # Separate try/except from the reclaim above: `docs/design/CONTRACTS.md`'s
+    # open item ("nothing ENDS a retention but a human") is what this closes,
+    # under a settings-file policy that defaults to a no-op (`policy="manual"`,
+    # see `retained_hold_resolution.py`) — but it must never turn a successful
+    # reclaim pass into a reported failure for the request that triggered it.
+    _auto_resolve_retained_holds(budgets, tenant_id, period)
+    _auto_resolve_retained_holds(budgets, tenant_id, _previous_period(period))
+    return total
 
 
 class RetainedHoldNotFound(Exception):
@@ -1177,6 +1184,191 @@ class _RetentionActor:
         self.org_id = tenant_id
         self.user_id = ""
         self.email = ""
+
+
+# ---------------------------------------------------------------------------
+# Automatic retained-hold resolution (docs/design/charge-loss.md section 7's
+# precondition — exposure accounting, `retention_exposure.py` — now shipped;
+# this is the ending it was the precondition FOR). Policy lives in
+# `mvp.retained_hold_resolution` (the settings file); the AWS-side evidence
+# lookup lives in `mvp.invocation_log_reconciler`; everything that actually
+# moves money below goes through `resolve_retained_hold`, the SAME pipeline the
+# admin endpoint uses — this is not a second way to end a retention.
+# ---------------------------------------------------------------------------
+
+def _utc_day(now_epoch: int) -> str:
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(now_epoch, tz=timezone.utc).strftime("%Y-%m-%d")
+
+
+def _auto_resolve_retained_holds(budgets, tenant_id: str, period: str, *,
+                                 cap: int = _SWEEP_MAX_HOLDS) -> int:
+    """Apply the configured automatic-resolution policy to `tenant_id`/`period`'s
+    RETAINED holds old enough to act on.
+
+    The default settings file ships `policy="manual"`, which makes this a no-op
+    read of a small bundled JSON document — today's behaviour, unchanged. Never
+    raises: a malformed settings file, a DynamoDB hiccup, or a single hold's
+    resolution failing all degrade to "try again on the next sweep", the same
+    discipline `_sweep_one_period` already applies to a reclaim. Returns the
+    count actually resolved (tests / observability)."""
+    from . import retained_hold_resolution as _rhr
+
+    try:
+        settings = _rhr.active_settings()
+    except Exception:  # noqa: BLE001 — a bad settings file disables automation, not the sweep.
+        logger.warning("retained_hold_resolution_settings_invalid",
+                       tenant_id=tenant_id, period=period)
+        return 0
+    if settings.policy == _rhr.POLICY_MANUAL:
+        return 0
+    now_epoch = int(time.time())
+    try:
+        holds = budgets.list_retained_holds(tenant_id=tenant_id, period=period, limit=cap)
+    except Exception:  # noqa: BLE001
+        logger.warning("retained_hold_resolution_list_failed",
+                       tenant_id=tenant_id, period=period)
+        return 0
+    resolved = 0
+    for hold in holds:
+        hold_id = str(hold.get("hold_id", ""))
+        if not hold_id or not _rhr.is_due(hold, settings, now_epoch=now_epoch):
+            continue
+        try:
+            if _auto_resolve_one_retained_hold(
+                budgets, tenant_id, period, hold, hold_id, settings, now_epoch=now_epoch,
+            ):
+                resolved += 1
+        except Exception:  # noqa: BLE001 — never let one hold's failure stop the rest.
+            logger.warning("retained_hold_auto_resolve_failed",
+                           tenant_id=tenant_id, period=period, hold_id=hold_id)
+    return resolved
+
+
+def _auto_resolve_one_retained_hold(budgets, tenant_id: str, period: str, hold: dict,
+                                    hold_id: str, settings, *, now_epoch: int) -> bool:
+    """Resolve exactly one RETAINED hold under `settings.policy`. Returns whether
+    it actually ended (so the caller can count it); `False` covers every reason
+    it did not — including ones that are entirely expected, like a release the
+    write-off budget refused, which leaves the hold RETAINED for a later sweep."""
+    from . import provider_outcome as _outcome
+    from . import retained_hold_resolution as _rhr
+
+    amount = int(hold.get("amount_microusd", 0))
+    action = settings.policy
+    evidence = "resolved by the configured automatic policy"
+
+    if action == _rhr.POLICY_RECONCILE:
+        from . import invocation_log_reconciler as _reconciler
+
+        marker = _outcome.attempt_request_metadata(hold_id, tenant_id).get("sc_attempt_id")
+        age = _rhr.hold_age_seconds(hold, now_epoch=now_epoch)
+        record = _reconciler.reconcile(attempt_marker=marker, age_seconds=age, now_epoch=now_epoch)
+        if record is not None:
+            charge = min(max(_reconciled_charge_microusd(hold, record), 0), amount)
+            release_zero = charge == 0
+            return _auto_settle_or_release(
+                budgets, tenant_id, period, hold_id,
+                charge_microusd=(None if release_zero else charge), release=release_zero,
+                policy="reconcile",
+                evidence=(f"invocation log record: in={record.input_tokens} "
+                          f"out={record.output_tokens} model={record.model_id or 'unknown'}"),
+            )
+        action = settings.reconcile_fallback
+        evidence = "no invocation log record within the reconcile window; applied reconcile_fallback"
+
+    if action == _rhr.POLICY_CHARGE_HELD:
+        return _auto_settle_or_release(
+            budgets, tenant_id, period, hold_id, charge_microusd=amount, release=False,
+            policy="charge_held", evidence=evidence,
+        )
+
+    if action == _rhr.POLICY_RELEASE:
+        if not _rhr.write_off_budget_active(settings):
+            return False
+        day = _utc_day(now_epoch)
+        if not budgets.write_off_budget_try_reserve(
+            scope_id=tenant_id, day=day, amount_microusd=amount,
+            cap_microusd=settings.release_write_off.per_tenant_daily_microusd,
+        ):
+            return False
+        from dynamo.tenant_budgets import ACCOUNT_WRITE_OFF_SCOPE
+
+        if not budgets.write_off_budget_try_reserve(
+            scope_id=ACCOUNT_WRITE_OFF_SCOPE, day=day, amount_microusd=amount,
+            cap_microusd=settings.release_write_off.account_daily_microusd,
+        ):
+            # The tenant-scoped claim above already landed and is NOT rolled
+            # back: these two counters are a rate-limiting safety valve, not
+            # the money ledger (see `write_off_budget_try_reserve`'s own
+            # docstring), so the cost of not undoing it is a slightly tighter
+            # remaining tenant allowance today — the safe direction to err in.
+            return False
+        return _auto_settle_or_release(
+            budgets, tenant_id, period, hold_id, charge_microusd=None, release=True,
+            policy="release", evidence=evidence,
+        )
+
+    return False
+
+
+def _reconciled_charge_microusd(hold: dict, record: Any) -> int:
+    """Price `record`'s observed token counts at `hold`'s model, in micro-USD.
+
+    Reads the LIVE rate table (`pricing.actual_cost_microusd`), not a
+    reserve-time snapshot — there is no reservation-time snapshot to pin to
+    days later, which is the whole reason this hold was ever retained rather
+    than settled immediately. Falls back to pricing at `default` (dearer than
+    every provider row, never cheaper — the same over-charge-not-under-charge
+    rule `pricing.py` already applies to an unresolved key) when the hold's own
+    `model_id` cannot be resolved, rather than failing the resolution outright."""
+    from . import models as _models
+    from . import pricing as _pricing
+
+    model_id = str(hold.get("model_id") or "")
+    try:
+        pricing_key = _models.resolve_model(model_id).pricing_key if model_id else "default"
+    except ValueError:
+        pricing_key = "default"
+    return _pricing.actual_cost_microusd(
+        pricing_key=pricing_key,
+        input_tokens=record.input_tokens,
+        output_tokens=record.output_tokens,
+    )
+
+
+def _auto_settle_or_release(budgets, tenant_id: str, period: str, hold_id: str, *,
+                            charge_microusd: Optional[int], release: bool,
+                            policy: str, evidence: str) -> bool:
+    """End one retention through the SAME `resolve_retained_hold` pipeline the
+    admin endpoint uses, and audit it the same way (`log_audit_event`), with an
+    actor that names this as automatic rather than a human's decision.
+
+    `False`, never a raised exception, on `RetainedHoldNotFound` (something else
+    already ended it — another sweep, an operator) or `RetainedResolutionRaced`
+    (two resolutions landed at once; the loser reports no-op, exactly as two
+    racing operators would)."""
+    from .authz import log_audit_event
+
+    try:
+        terminal, settled = resolve_retained_hold(
+            tenant_id, period, hold_id, charge_microusd=charge_microusd, release=release)
+    except RetainedHoldNotFound:
+        return False
+    except RetainedResolutionRaced:
+        return False
+    log_audit_event(
+        event="tenant_pool_retention_auto_resolved",
+        actor_id="system:retained-hold-resolver",
+        actor_email=None,
+        target_id=tenant_id,
+        target_type="tenant",
+        before={"hold_id": hold_id, "state": "RETAINED"},
+        after={"period": period, "terminal": terminal, "charged_microusd": settled,
+              "policy": policy, "evidence": evidence},
+    )
+    return True
 
 
 def _retain_instead_of_returning(budgets, tenant_id: str, period: str,
