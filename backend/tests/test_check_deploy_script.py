@@ -144,3 +144,17 @@ def test_a_truncated_reply_is_not_checked():
     finally:
         server.shutdown()
     assert r.returncode == 2, r.stdout + r.stderr
+
+
+def test_a_local_http_address_is_not_sent_through_a_proxy():
+    proxy = _serve(_current)
+    server = _serve(_current)
+    try:
+        r = subprocess.run(
+            [sys.executable, str(SCRIPT), "--model", "m"], capture_output=True, text=True,
+            timeout=60, env={"STRATOCLAVE_URL": server.url, "STRATOCLAVE_KEY": KEY,
+                             "http_proxy": proxy.url, "HTTP_PROXY": proxy.url})
+    finally:
+        server.shutdown()
+        proxy.shutdown()
+    assert r.returncode == 0 and server.seen and not proxy.seen, r.stdout + r.stderr

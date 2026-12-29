@@ -43,7 +43,11 @@ def _post(url: str, key: str, payload: dict) -> tuple[int, str]:
         url.rstrip("/") + "/v1/messages", json.dumps(payload).encode(),
         {"content-type": "application/json", "anthropic-version": "2023-06-01",
          "authorization": "Bearer " + key})
-    opener = urllib.request.build_opener(_NoRedirects)
+    handlers = [_NoRedirects]
+    if urllib.parse.urlsplit(url).scheme == "http":
+        # Plain http is only for this machine: a proxy would be sent the key in clear.
+        handlers.append(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(request, timeout=120) as response:
             return response.status, response.read().decode("utf-8", "replace")

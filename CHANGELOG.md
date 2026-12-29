@@ -52,6 +52,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
+- Log text also redacts Basic credentials, `password=` values, session tokens and client
+  secrets. `scripts/check-deploy.py` uses no proxy for a local http address.
 - A cap change that was applied is reported, and audited, even when its answers came back as
   failures. Log lines also redact keys and URL passwords written inside a message, and
   URL-encoded or very long bearer credentials.
