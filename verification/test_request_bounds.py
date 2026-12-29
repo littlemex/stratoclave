@@ -1,10 +1,8 @@
 """The size bounds on the three inference routes.
 
-What holds today: /v1/messages has the Anthropic API's own message limit and no
-per-message character cap, and all three routes share one body cap. What does not
-hold yet is parity: the OpenAI-shaped routes still have smaller bounds. That is
-encoded as strict xfails, so the change that lifts them (#421) has to remove the
-marks, and nothing else can quietly "pass" them.
+/v1/messages has the Anthropic API's own message limit and no per-message
+character cap, the OpenAI-shaped routes take the same counts and sizes (#421),
+and all three share one body cap.
 """
 from __future__ import annotations
 
@@ -58,16 +56,31 @@ def test_every_inference_route_has_the_same_body_cap():
     assert main.MAX_INFERENCE_BODY_BYTES >= 10 * 1024 * 1024
 
 
-@pytest.mark.xfail(strict=True, raises=ValidationError, reason="parity pending #421: chat stops at 500 messages")
-def test_chat_takes_the_counts_messages_takes():
-    ChatCompletionsRequest(model="m", messages=_turns(501))
+def _chat(n, size=1):
+    return ChatCompletionsRequest(model="m", messages=_turns(n, size))
 
 
-@pytest.mark.xfail(strict=True, raises=ValidationError, reason="parity pending #421: input stops at 500 items")
-def test_responses_takes_the_counts_messages_takes():
-    OpenAIResponsesRequest(model="m", input=_turns(501))
+def _responses(input_):
+    return OpenAIResponsesRequest(model="m", input=input_)
 
 
-@pytest.mark.xfail(strict=True, raises=ValidationError, reason="parity pending #421: input stops at 200,000 characters")
-def test_responses_takes_the_sizes_messages_takes():
-    OpenAIResponsesRequest(model="m", input="x" * 200_001)
+@settings(max_examples=15, deadline=None, derandomize=True)
+@given(n=st.one_of(st.integers(1, 3000), st.integers(499, 502)))
+def test_the_openai_routes_take_the_counts_messages_takes(n):
+    assert len(_chat(n).messages) == n
+    assert len(_responses(_turns(n)).input) == n
+
+
+@settings(max_examples=10, deadline=None, derandomize=True)
+@given(size=st.integers(199_999, 3_000_000))
+def test_the_openai_routes_take_the_sizes_messages_takes(size):
+    _chat(1, size)
+    _responses("x" * size)
+
+
+def test_the_openai_routes_stop_at_the_same_count():
+    turns = _turns(ANTHROPIC_MESSAGE_LIMIT + 1)
+    with pytest.raises(ValidationError):
+        ChatCompletionsRequest(model="m", messages=turns)
+    with pytest.raises(ValidationError):
+        _responses(turns)
