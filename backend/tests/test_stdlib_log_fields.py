@@ -169,3 +169,22 @@ def test_prose_about_bearer_auth_is_kept(root_handler, text):
 def test_the_host_of_a_url_with_credentials_is_kept(root_handler):
     line = _line(root_handler, "e", {"error": "https://u:pw@db.example.com/x"})
     assert "db.example.com" in line and ":pw@" not in line
+
+
+@pytest.mark.parametrize("extra", [
+    {"error": "env ANTHROPIC_API_KEY=abcdef1234567890 set"},
+    {"error": "?apikey=abcdef1234567890"},
+    {"error": '{\\"x-api-key\\": \\"abcdef1234567890\\"}'},
+    {"error": "AWS_SECRET_ACCESS_KEY=abcdef1234567890"},
+    {"headers": [("x-api-key", "abcdef1234567890")]},
+    {"headers": [(b"authorization", b"abcdef1234567890")]},
+    {"headers": {b"x-api-key": b"abcdef1234567890"}},
+    {"raw": b"Authorization: Bearer abcdef1234567890"},
+])
+def test_more_shapes_a_secret_arrives_in(root_handler, extra):
+    assert "abcdef1234567890" not in _line(root_handler, "e", extra)
+
+
+def test_a_short_token_of_letters_is_still_a_credential(root_handler):
+    assert "AbCdEfGhIjKl" not in _line(
+        root_handler, "e", {"error": "sent Bearer AbCdEfGhIj-Kl"}).replace("-", "")

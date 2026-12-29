@@ -133,10 +133,15 @@ _ADDRESS = re.compile(
 # The credential after "Bearer", also URL-encoded. No upper bound, so no tail is
 # left; a single class after the separator cannot backtrack badly.
 _BEARER = re.compile(r"(?i)\bbearer(?:\s+|%20|\+)([A-Za-z0-9._~+/=%-]{8,})")
-# `x-api-key: value` and `api_key=value` written inside a message.
+# `x-api-key: value`, `ANTHROPIC_API_KEY=value` and the like written inside a
+# message, also in JSON that was escaped into a string.
 _KEY_IN_TEXT = re.compile(
-    r"(?i)\b((?:x[-_])?api[-_]key[\"']?\s{0,8}(?:[:=]|%3D|%3A)\s{0,8}[\"']?)"
-    r"[^\s\"',;&]{8,}")
+    r"(?i)((?:api[-_]?key|secret[-_]access[-_]key)[\\\"']{0,4}\s{0,8}"
+    r"(?:[:=]|%3D|%3A)\s{0,8}[\\\"']{0,4})"
+    r"[^\s\\\"',;&]{8,}")
+# Words that follow "bearer" in prose. Anything else is taken for a credential.
+_BEARER_PROSE = frozenset(
+    {"authentication", "authorization", "credential", "credentials", "token-based"})
 # The password of a URL with credentials, so the host is not hashed with it.
 _URL_PASSWORD = re.compile(r"(://[^/\s:@]{0,256}:)[^/\s@]{1,256}@")
 _MAX_DEPTH = 8
@@ -145,8 +150,7 @@ _PII_FIELDS = ("email", "user_email", "actor_email")
 
 def _redact_bearer(match: re.Match) -> str:
     token = match[1]
-    # A short plain word is prose ("bearer authentication"), not a credential.
-    if len(token) < 24 and token.rstrip(".").replace("-", "").isalpha():
+    if token.rstrip(".").lower() in _BEARER_PROSE:
         return match[0]
     return "Bearer ***REDACTED***"
 
@@ -160,6 +164,10 @@ def _scrub(text: str) -> str:
         text)
 
 
+def _name(key: Any) -> str:
+    return key.decode("utf-8", "replace") if isinstance(key, bytes) else str(key)
+
+
 def _clean(value: Any, depth: int = 0) -> Any:
     """`value` as something `json.dumps` takes, with addresses hashed and secret
     fields redacted. Done on the values, before serialising: scrubbing the line
@@ -171,14 +179,21 @@ def _clean(value: Any, depth: int = 0) -> Any:
     if depth >= _MAX_DEPTH:
         return "<truncated>"
     try:
+        if isinstance(value, (bytes, bytearray)):
+            value = value.decode("utf-8", "replace")
         if isinstance(value, str):
             return _scrub(value)
         if isinstance(value, dict):
             return {
-                _scrub(str(k)): "***REDACTED***" if str(k).lower() in REDACT_KEYS
+                _scrub(_name(k)): "***REDACTED***" if _name(k).lower() in REDACT_KEYS
                 else _clean(v, depth + 1)
                 for k, v in value.items()
             }
+        # A header as a `(name, value)` pair.
+        if (isinstance(value, (list, tuple)) and len(value) == 2
+                and isinstance(value[0], (str, bytes))
+                and _name(value[0]).lower() in REDACT_KEYS):
+            return [_name(value[0]), "***REDACTED***"]
         if isinstance(value, (list, tuple, set, frozenset)):
             return [_clean(v, depth + 1) for v in value]
         return _scrub(str(value))

@@ -114,6 +114,19 @@ def set_limit(budget_id: str, limit_microusd: int) -> Optional[tuple[int, int]]:
     def read() -> Optional[dict]:
         return table().get_item(Key=key(budget_id), ConsistentRead=True).get("Item")
 
+    def confirm() -> Optional[tuple[int, int]]:
+        """After a failure: what the write replaced, if it landed."""
+        for attempt in range(3):
+            try:
+                return landed(read())
+            except Exception as e:  # noqa: BLE001
+                last = e
+                time.sleep(0.1 * 2 ** attempt)
+        # The cap may have changed with nothing left to audit it from.
+        logger.error("key_budget_change_unconfirmed", budget_id=budget_id,
+                     limit_microusd=int(limit_microusd), error=str(last))
+        return None
+
     def landed(item: Optional[dict]) -> Optional[tuple[int, int]]:
         if item is None or item.get("change_id") != change_id:
             return None
@@ -145,11 +158,11 @@ def set_limit(budget_id: str, limit_microusd: int) -> Optional[tuple[int, int]]:
                         "ConditionalCheckFailedException",
                         "TransactionConflictException")):
                 # Report a change that was made, so that it is audited.
-                if applied := landed(read()):
+                if applied := confirm():
                     return applied
                 raise
         time.sleep(random.uniform(0.5, 1.0) * min(1.0, 0.05 * 2 ** attempt))
-    if applied := landed(read()):
+    if applied := confirm():
         return applied
     raise KeyBudgetBusy("key budget is too busy to change")
 
