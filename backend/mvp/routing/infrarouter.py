@@ -201,6 +201,10 @@ def _never_yields(should_stop=None):
     yield  # pragma: no cover - marks this a generator; never reached
 
 
+# Events read from the provider and not yet taken by the consumer.
+_STREAM_BUFFER_EVENTS = 64
+
+
 async def _peek_first_event(
     stream: Any,
 ) -> tuple[dict, AsyncIterator[dict]]:
@@ -210,6 +214,10 @@ async def _peek_first_event(
     call_soon_threadsafe (thread-safe). A stop flag lets the consumer signal
     the reader to exit on disconnect (checked between events), preventing
     thread leaks.
+
+    At most `_STREAM_BUFFER_EVENTS` are in the queue: the reader waits for room
+    and so slows the provider read down to the consumer's pace. No event is
+    ever dropped: any one of them may be text, the usage block or the end.
 
     This function does NOT time itself out. `route_stream` wraps the call
     that invokes the provider AND this peek together, under ONE
@@ -225,9 +233,14 @@ async def _peek_first_event(
     (Python 3.8+), so a plain `except Exception` would miss it.
     """
     import threading
+    import weakref
 
     loop = asyncio.get_running_loop()
-    queue: asyncio.Queue = asyncio.Queue(maxsize=64)
+    # Unbounded itself; `room` bounds it, on the reader's side, where waiting is
+    # possible. A bounded queue's `put_nowait` raises when full, inside a loop
+    # callback, and the item is gone.
+    queue: asyncio.Queue = asyncio.Queue()
+    room = threading.Semaphore(_STREAM_BUFFER_EVENTS)
     sentinel = object()
     stop = threading.Event()
 
@@ -239,11 +252,19 @@ async def _peek_first_event(
         stream = _never_yields(stop)
 
     def _put(item):
+        while not room.acquire(timeout=0.1):
+            if stop.is_set() or loop.is_closed():
+                return  # the consumer is gone
         try:
             loop.call_soon_threadsafe(queue.put_nowait, item)
         except RuntimeError:
             # Event loop closed (consumer gone) — nothing to deliver to.
             pass
+
+    async def _take():
+        item = await queue.get()
+        room.release()
+        return item
 
     def _reader():
         try:
@@ -260,7 +281,7 @@ async def _peek_first_event(
     reader_thread.start()
 
     try:
-        first = await queue.get()
+        first = await _take()
     except BaseException:
         stop.set()
         raise
@@ -272,7 +293,7 @@ async def _peek_first_event(
     async def _rest():
         try:
             while True:
-                item = await queue.get()
+                item = await _take()
                 if item is sentinel:
                     return
                 if isinstance(item, Exception):
@@ -282,7 +303,10 @@ async def _peek_first_event(
             # Consumer done/abandoned → signal reader to stop on next event.
             stop.set()
 
-    return first, _rest()
+    rest = _rest()
+    # A consumer that never starts reading never reaches `_rest`'s `finally`.
+    weakref.finalize(rest, stop.set)
+    return first, rest
 
 
 async def route_stream(req: RouteRequest) -> RoutedStream:
