@@ -45,6 +45,7 @@ import { CertificateSchedulerStack } from '../lib/certificate-scheduler-stack';
 import { QuotaReconcilerStack } from '../lib/quota-reconciler-stack';
 import { QuotaGrantsStack } from '../lib/quota-grants-stack';
 import { WafStack } from '../lib/waf-stack';
+import { limitEnvFromContext } from '../lib/limit-context';
 import { Stack } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 
@@ -896,22 +897,10 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     ...(process.env.STREAM_PING_INTERVAL_SECONDS
       ? { STREAM_PING_INTERVAL_SECONDS: process.env.STREAM_PING_INTERVAL_SECONDS }
       : {}),
-    // Limits on API keys and pool billing writes, from CDK context so a tightened
-    // figure survives the next deploy (backend defaults otherwise; DEPLOYMENT.md).
-    ...Object.fromEntries(
-      Object.entries({
-        STRATOCLAVE_MAX_ACTIVE_KEYS_PER_USER: 'maxActiveKeysPerUser',
-        STRATOCLAVE_API_KEY_DERIVE_RATE_LIMIT: 'apiKeyDeriveRateLimit',
-        STRATOCLAVE_API_KEY_REPLACE_RATE_LIMIT: 'apiKeyReplaceRateLimit',
-        STRATOCLAVE_API_KEY_REPLACE_OWNER_RATE_LIMIT: 'apiKeyReplaceOwnerRateLimit',
-        STRATOCLAVE_API_KEY_ROTATE_RATE_LIMIT: 'apiKeyRotateRateLimit',
-        STRATOCLAVE_API_KEY_DERIVED_CALLER_RATE_LIMIT: 'apiKeyDerivedCallerRateLimit',
-        STRATOCLAVE_API_KEY_DERIVED_OWNER_RATE_LIMIT: 'apiKeyDerivedOwnerRateLimit',
-        BILLING_WRITE_RATE_LIMIT: 'billingWriteRateLimit',
-      }).flatMap(([name, key]) => {
-        const value = app.node.tryGetContext(key) as string | number | undefined;
-        return value ? [[name, String(value)]] : [];
-      }),
+    // Limits on API keys and pool billing writes, from CDK context.
+    ...limitEnvFromContext(
+      (key) => app.node.tryGetContext(key),
+      (message) => console.warn(`[stratoclave] ${message}`),
     ),
     STREAM_MAX_SECONDS:
       process.env.STREAM_MAX_SECONDS ||
