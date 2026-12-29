@@ -147,7 +147,7 @@ Table design (iac/lib/dynamodb-stack.ts):
                               Can never collide with a real key_hash (a 64-char
                               lowercase hex SHA-256 digest never starts with
                               "lineage#").
-    record_type: str         "lineage_pointer". list_all() filters rows with this
+    record_type: str         "lineage_pointer". iter_all() filters rows with this
                               attribute out of the admin "every key" listing.
     current_key_hash: str    the key_hash of the CURRENT live ACTIVE tip of this
                               lineage. Only moves at promote_pending() time (NOT
@@ -258,7 +258,7 @@ KEY_RANDOM_LEN = 32
 # with a real key_hash (a 64-char lowercase hex SHA-256 digest never starts
 # with "lineage#"), and it deliberately carries no `user_id`, so it is
 # invisible to the `user-id-index` GSI (DynamoDB GSIs are sparse) and never
-# surfaces in `list_by_user()`. `list_all()` filters it out explicitly by
+# surfaces in `list_by_user()`. `iter_all()` filters it out explicitly by
 # `record_type` for the same reason it must not appear in the admin
 # "every key" listing.
 LINEAGE_POINTER_PREFIX = "lineage#"
@@ -728,35 +728,17 @@ class ApiKeysRepository:
             active += 1
         return active
 
-    def list_all(
-        self, *, cursor: Optional[dict[str, Any]] = None, limit: int = 100
-    ) -> tuple[list[dict[str, Any]], Optional[dict[str, Any]]]:
-        """Admin-scope "every key" listing (`GET /api/mvp/admin/api-keys`,
-        its only caller).
-
-        Round-2 hardening (2026-12-22): excludes lineage-pointer rows via
-        `record_type` -- those rows exist purely as `rotate()`'s O(1)
-        reuse-detection bookkeeping (see `revoke_lineage_head()`) and were
-        never a key an admin issued; surfacing them in this listing would
-        both leak an internal implementation detail and break
-        `ApiKeySummary(**api_key_to_public_dict(it))` (a pointer row has no
-        `user_id`, `scopes`, etc.). Note like any `FilterExpression` +
-        `Limit` Scan, a page can legitimately return fewer than `limit`
-        real keys after filtering even though more exist past
-        `LastEvaluatedKey` -- this is the existing, accepted behaviour of
-        every Scan+Filter combinator in this file (see
-        `find_any_by_key_id`'s own comment on Scan cost), not a new
-        correctness gap; pointer rows are rare (one per lineage that has
-        rotated at least once) so under-filled pages should be rare too.
-        """
-        kwargs: dict[str, Any] = {
-            "Limit": min(limit, 200),
-            "FilterExpression": Attr("record_type").not_exists(),
-        }
-        if cursor:
-            kwargs["ExclusiveStartKey"] = cursor
-        resp = self._table.scan(**kwargs)
-        return resp.get("Items", []), resp.get("LastEvaluatedKey")
+    def iter_all(self) -> Iterator[dict[str, Any]]:
+        """Every key of every user, in no order (`GET /api/mvp/admin/api-keys`, its
+        only caller). Lineage-pointer rows are left out: they are `rotate()`'s
+        bookkeeping, not keys anyone issued."""
+        kwargs: dict[str, Any] = {"FilterExpression": Attr("record_type").not_exists()}
+        while True:
+            resp = self._table.scan(**kwargs)
+            yield from resp.get("Items", [])
+            if not resp.get("LastEvaluatedKey"):
+                return
+            kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
 
     def find_any_by_key_id(self, key_id: str) -> Optional[dict[str, Any]]:
         """Admin-scope lookup by masked `key_id` across every user.

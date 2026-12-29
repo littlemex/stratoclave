@@ -36,6 +36,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Changed
 
+- The admin listing of every API key is ordered newest first, returns full pages (revoked keys no
+  longer leave gaps), and has a new cursor format; a cursor from before an upgrade is refused.
 - Defaults that stopped ordinary work are more generous, and each can be tightened by the named
   variable: active API keys per user 5 to 50 (`STRATOCLAVE_MAX_ACTIVE_KEYS_PER_USER`), key
   derivations 30 to 300 an hour per owner, replacements of one derived key 12 to 60 an hour,

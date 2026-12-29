@@ -14,6 +14,7 @@ Authorization:
 from __future__ import annotations
 
 import base64
+import heapq
 import json
 import logging
 from datetime import datetime, timedelta, timezone
@@ -109,19 +110,28 @@ class AdminKeyBudgetResponse(BaseModel):
 # ---------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------
-def _encode_cursor(last_key: Optional[dict]) -> Optional[str]:
-    if not last_key:
-        return None
-    return base64.urlsafe_b64encode(json.dumps(last_key).encode()).decode()
+def _list_position(row: dict) -> tuple[str, str, str]:
+    """Where a key stands in the listing of every key: creation time, masked id, owner.
+    Never the hash: the cursor travels in a URL."""
+    return (str(row.get("created_at") or ""), str(row.get("key_id") or ""),
+            str(row.get("user_id") or ""))
 
 
-def _decode_cursor(cursor: Optional[str]) -> Optional[dict]:
+def _encode_cursor(row: dict) -> str:
+    return base64.urlsafe_b64encode(json.dumps(_list_position(row)).encode()).decode()
+
+
+def _decode_cursor(cursor: Optional[str]) -> Optional[tuple[str, str, str]]:
     if not cursor:
         return None
     try:
-        return json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
-    except Exception:
+        after = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+    except ValueError:
+        after = None
+    if not (isinstance(after, list) and len(after) == 3
+            and all(isinstance(part, str) for part in after)):
         raise HTTPException(status_code=400, detail="invalid cursor")
+    return (after[0], after[1], after[2])
 
 
 def _target_user_roles(user_id: str) -> list[str]:
@@ -170,18 +180,21 @@ def _resolve_expires_at(expires_in_days: Optional[int]) -> Optional[str]:
 # ---------------------------------------------------------------
 @router.get("/api-keys", response_model=AdminApiKeysListResponse)
 def list_all_api_keys(
-    cursor: Optional[str] = None,
+    cursor: Annotated[Optional[str], Query(max_length=1024)] = None,
     limit: int = Query(50, ge=1, le=100),
     include_revoked: bool = False,
     _admin: AuthenticatedUser = Depends(require_permission("apikeys:read")),
 ) -> AdminApiKeysListResponse:
-    repo = ApiKeysRepository()
-    items, last_key = repo.list_all(cursor=_decode_cursor(cursor), limit=limit)
-    if not include_revoked:
-        items = [it for it in items if not it.get("revoked_at")]
+    after = _decode_cursor(cursor)
+    # Every page reads the whole table and holds one page of it: the table has no
+    # order of its own that a cursor could name without the hash.
+    rows = heapq.nlargest(limit + 1, (
+        row for row in ApiKeysRepository().iter_all()
+        if (include_revoked or not row.get("revoked_at"))
+        and (after is None or _list_position(row) < after)), key=_list_position)
     return AdminApiKeysListResponse(
-        keys=[ApiKeySummary(**api_key_to_public_dict(it)) for it in items],
-        next_cursor=_encode_cursor(last_key),
+        keys=[ApiKeySummary(**api_key_to_public_dict(it)) for it in rows[:limit]],
+        next_cursor=_encode_cursor(rows[limit - 1]) if len(rows) > limit else None,
     )
 
 

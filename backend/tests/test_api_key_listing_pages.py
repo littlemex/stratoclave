@@ -1,6 +1,7 @@
 """#463: the two per-user key listings return bounded pages that a cursor walks."""
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -180,3 +181,46 @@ def test_a_small_page_over_revoked_keys_does_not_query_row_by_row(client, monkey
     read = _rows_read(monkeypatch)
     assert client.get(THEIRS, params={"limit": 1}).json() == []
     assert len(read) == 1 and sum(read) == 41
+
+
+# The listing of every user's keys.
+ALL = "/api/mvp/admin/api-keys"
+
+
+def _walk_all(client, **params):
+    pages, cursors, cursor = [], [], None
+    while True:
+        r = client.get(ALL, params={**params, **({"cursor": cursor} if cursor else {})})
+        assert r.status_code == 200, r.text
+        pages.append([k["key_id"] for k in r.json()["keys"]])
+        cursor = r.json()["next_cursor"]
+        if not cursor:
+            return pages, cursors
+        cursors.append(cursor)
+        assert len(cursors) < 50
+
+
+def test_every_key_is_listed_once_newest_first_in_full_pages(client):
+    live = _make(12, revoked_every=3)
+    pages, _ = _walk_all(client, limit=3)
+    assert [k for page in pages for k in page] == live
+    assert [len(p) for p in pages] == [3, 3, 2]
+    everything, _ = _walk_all(client, limit=5, include_revoked=True)
+    assert len({k for page in everything for k in page}) == 12
+
+
+def test_the_cursor_carries_no_key_hash(client):
+    _make(4)
+    _, cursors = _walk_all(client, limit=1)
+    hashes = [row["key_hash"] for row in ApiKeysRepository().iter_by_user(USER)]
+    assert cursors and hashes
+    for cursor in cursors:
+        said = base64.urlsafe_b64decode(cursor).decode()
+        assert "key_hash" not in said and not any(h in said for h in hashes)
+
+
+@pytest.mark.parametrize("cursor", [
+    "not-base64!", base64.urlsafe_b64encode(b'{"key_hash": "x"}').decode(),
+    base64.urlsafe_b64encode(b'["a", "b"]').decode(), base64.urlsafe_b64encode(b'[1, 2, 3]').decode()])
+def test_a_cursor_that_is_not_one_of_ours_is_refused(client, cursor):
+    assert client.get(ALL, params={"cursor": cursor}).status_code == 400
