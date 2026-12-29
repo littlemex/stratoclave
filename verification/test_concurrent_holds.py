@@ -179,7 +179,7 @@ def _cost():
     return reserved, world.pool()[1]
 
 
-def _run(world, plans, *, sweeper):
+def _run(world, plans, *, sweeper, think=lambda: time.sleep(0.001)):
     """Each plan is one client; returns `(ending, reserved amount)` of every
     admitted request."""
     done = []
@@ -189,7 +189,7 @@ def _run(world, plans, *, sweeper):
             ctx = world.reserve()
             if ctx is None:
                 continue
-            time.sleep(0.001)
+            think()
             done.append((how, world.end(ctx, how), ctx.key_reserved_microusd))
 
     with ThreadPoolExecutor(len(plans) + 2) as pool:
@@ -279,6 +279,34 @@ def test_a_sweep_racing_running_requests_keeps_the_books(serial, plans):
     assert reserved_now == sum(int(r["amount_microusd"]) for r in world.rows())
     assert settled_now == sum(c == "usage" for _, c, _ in done) * cost
     assert all(r.get("status") == "RETAINED" for r in world.rows())
+
+
+KNOWN = st.sampled_from(["settle", "settle_twice", "release"])
+
+
+@EXAMPLES
+@given(plans=st.lists(st.lists(KNOWN, min_size=1, max_size=3), min_size=1, max_size=6))
+def test_a_request_the_sweep_returned_early_is_still_charged_to_its_caps(serial, plans):
+    """Every request here sweeps its own hold away before it ends, so each
+    settle is a late one: it has to charge what the reaper gave back."""
+    from mvp import _pipeline
+
+    _, cost = _cost()
+    world = World(pooled=True, limit=10**9, parent_cap=10**9, child_cap=10**9)
+    clock = _SweepersRunLate(_pipeline._HOLD_TTL_SECONDS + 60)
+
+    def overtaken():
+        clock.late.on = True
+        world.sweep()
+        clock.late.on = False
+
+    with serial.context() as patch:
+        patch.setattr(_pipeline, "time", clock)
+        done = _run(world, plans, sweeper=lambda: None, think=overtaken)
+    settled = sum(charge == "usage" for _, charge, _ in done)
+    assert world.rows() == []
+    assert world.pool() == (0, settled * cost)
+    assert world.used() == [settled * cost] * len(world.caps)
 
 
 @EXAMPLES
