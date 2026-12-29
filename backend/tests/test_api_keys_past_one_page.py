@@ -98,3 +98,20 @@ def test_the_listing_reads_the_keys_once(repo, monkeypatch):
     assert (len(listing.keys), listing.active_count, len(walks)) == (6, 6, 1)
     listing = me_api_keys.list_my_api_keys(include_revoked=True, user=user)
     assert (len(listing.keys), listing.active_count, len(walks)) == (7, 6, 2)
+
+
+def test_the_derived_keys_pool_is_counted_past_one_page(repo, monkeypatch):
+    """#456's separate cap and the paging meet in one count."""
+    monkeypatch.setattr("dynamo.api_keys.MAX_ACTIVE_KEYS_PER_USER", 100)
+    _make(repo, 3)
+    made = _make(repo, 5)
+    for item in made:
+        repo._table.update_item(
+            Key={"key_hash": item["key_hash"]},
+            UpdateExpression="SET ancestor_hashes = :a",
+            ExpressionAttributeValues={":a": ["root", "child"]})
+    assert repo.count_active(USER) == 3
+    assert repo.count_active(USER, made_by_derived=True) == 5
+    rows = repo.list_by_user(USER)
+    assert repo.count_active(USER, rows=rows) == 3
+    assert repo.count_active(USER, rows=rows, made_by_derived=True) == 5

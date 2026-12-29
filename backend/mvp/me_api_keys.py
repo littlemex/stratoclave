@@ -60,6 +60,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from core.rate_limit import (
     check_derive_rate_limit,
+    check_derived_caller_rate_limit,
     check_key_replace_owner_rate_limit,
     check_key_replace_rate_limit,
     check_rotation_rate_limit,
@@ -904,10 +905,9 @@ def derive_my_api_key(
     this docstring) -- it never revokes the key it replaces; that stays
     the caller's own job, on its own schedule.
 
-    Breadth: a derived key counts toward `MAX_ACTIVE_KEYS_PER_USER` the same
-    way an ordinary key does, unless also marked `ephemeral` -- no new
-    carve-out, `ApiKeysRepository.derive()` reuses `count_active()` exactly
-    as `create()` does.
+    Breadth: a derived key counts toward `MAX_ACTIVE_KEYS_PER_USER` unless
+    marked `ephemeral`. Keys derived by a key that was itself derived are
+    counted apart from the owner's (devbox#481, `count_active`).
 
     #424: an optional `models` list limits which models the child may call.
     It is inherited when omitted and only ever narrowed (`_resolve_child_models`),
@@ -938,18 +938,44 @@ def derive_my_api_key(
     # run before any other validation so a flooding caller is stopped as
     # cheaply as possible, the same ordering `check_identity_rate_limit`'s
     # callers use.
-    if body.replaces_key_id is not None:
-        check_key_replace_owner_rate_limit(user.user_id)
-    else:
-        check_derive_rate_limit(user.user_id)
-
+    #
+    # devbox#481: which budgets these are depends on the calling key itself,
+    # so it is read first. A caller that was derived never touches the owner's.
+    # Read consistently, as authentication does: a key made a moment ago and not
+    # yet on the replica would otherwise count as the owner's own. No row, no
+    # budget spent.
     repo = ApiKeysRepository()
-    parent = repo.get_by_hash(user.api_key_hash)
+    parent = repo.get_by_hash(user.api_key_hash, consistent=True)
     if parent is None:
         # The caller's own key vanished between authenticating this request
         # and this read -- same opaque shape every other "the credential
         # that got me here is no longer good" case in this module uses.
         raise HTTPException(status_code=401, detail="Invalid API key")
+    derived_caller = bool(parent.get("parent_key_hash"))
+    if derived_caller:
+        # A derived key that cannot derive is refused before it spends the
+        # budget it shares with the owner's other derived callers.
+        if int(parent.get("derivations_remaining") or 0) <= 0:
+            raise HTTPException(
+                status_code=403,
+                detail="this key has no derivations_remaining",
+            )
+        check_derived_caller_rate_limit(
+            user.user_id, str(parent.get("replacement_chain_id") or parent["key_hash"])
+        )
+    elif body.replaces_key_id is not None:
+        check_key_replace_owner_rate_limit(user.user_id)
+    else:
+        check_derive_rate_limit(user.user_id)
+
+    if derived_caller and parent.get("ephemeral") and not body.ephemeral:
+        # A short-lived key may not leave lasting ones behind: they would outlive
+        # what made them and hold places in the derived keys' own cap
+        # (`count_active`; the owner's cap is counted apart).
+        raise HTTPException(
+            status_code=403,
+            detail="an ephemeral derived key may only derive ephemeral keys",
+        )
 
     # littlemex/devbox Issue #139: resolve and validate the key being REPLACED, if any, as
     # early as possible (right after the owner-wide backstop above, before
