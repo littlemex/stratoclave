@@ -3,9 +3,10 @@ tightened. Sign-in limits and the limits on derived keys are security guards and
 keep their figures."""
 from __future__ import annotations
 
-import importlib
 
 import pytest
+
+from tests.module_isolation import fresh_copy
 
 RATE_DEFAULTS = {
     "API_KEY_DERIVE_RATE_LIMIT": ("STRATOCLAVE_API_KEY_DERIVE_RATE_LIMIT", "300/hour"),
@@ -21,25 +22,16 @@ RATE_DEFAULTS = {
 }
 
 
-@pytest.fixture
-def reload_after():
-    """Put the modules back as the environment of the test run has them."""
-    reloaded = []
-    yield reloaded.append
-    for module in reloaded:
-        importlib.reload(module)
-
-
 @pytest.mark.parametrize("name", RATE_DEFAULTS)
-def test_the_default_and_the_override(name, monkeypatch, reload_after):
+def test_the_default_and_the_override(name, monkeypatch):
     import core.rate_limit as limits
 
     env, default = RATE_DEFAULTS[name]
-    reload_after(limits)
+    # A copy, never a reload: a reload leaves this test's figure in the module every later test reads.
     monkeypatch.delenv(env, raising=False)
-    assert getattr(importlib.reload(limits), name) == default
+    assert getattr(fresh_copy(limits), name) == default
     monkeypatch.setenv(env, "3/hour")
-    assert getattr(importlib.reload(limits), name) == "3/hour"
+    assert getattr(fresh_copy(limits), name) == "3/hour"
 
 
 @pytest.mark.parametrize("set_to, owner", [(None, 50), ("7", 7), ("0", 50), ("x", 50)])
