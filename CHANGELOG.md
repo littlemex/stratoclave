@@ -49,6 +49,13 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
+- The pool's hold sweep no longer stops behind retained holds. Ten of them (the number one
+  sweep reads) were enough: later holds were then never retained, so never listed or
+  resolvable, and holds of calls that never left were never reclaimed, while their amounts
+  stayed reserved. After upgrading, the backlog moves to *retained* as requests arrive; it is
+  still reserved until an operator resolves it.
+- `GET /api/mvp/admin/tenants/{tenant_id}/pool-retained` lists every retained hold and totals
+  all of them, not the first 100.
 - **A streamed `/v1/messages` response no longer loses events when the client reads more
   slowly than the model writes.** Events past a 64-slot buffer were dropped: text and tool
   input could arrive incomplete, a lost usage block left the request's cost unobserved and

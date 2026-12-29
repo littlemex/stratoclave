@@ -2079,13 +2079,14 @@ class TenantBudgetsRepository:
             raise
 
     def list_retained_holds(
-        self, *, tenant_id: str, period: str, limit: int = 100
+        self, *, tenant_id: str, period: str, limit: Optional[int] = None
     ) -> list[dict[str, Any]]:
         """Holds this tenant/period is holding budget for pending a resolution.
 
         A retained hold has no ending yet on purpose, so nothing else will surface
         it: an operator needs a list to act on, and a reconciliation needs a figure
-        to explain why `reserved` is not going down. Bounded and strongly
+        to explain why `reserved` is not going down. All of them unless `limit` is
+        given (a total over a cut list understates what is held), strongly
         consistent; the caller is an admin read, not the request path."""
         out: list[dict[str, Any]] = []
         kwargs: dict[str, Any] = {
@@ -2096,7 +2097,7 @@ class TenantBudgetsRepository:
             "FilterExpression": Attr("status").eq("RETAINED"),
             "ConsistentRead": True,
         }
-        while len(out) < limit:
+        while limit is None or len(out) < limit:
             resp = self._table.query(**kwargs)
             out.extend(resp.get("Items", []))
             lek = resp.get("LastEvaluatedKey")
@@ -2265,7 +2266,8 @@ class TenantBudgetsRepository:
         }
 
     def query_expired_holds(
-        self, *, tenant_id: str, period: str, now_epoch: int, limit: int = 25
+        self, *, tenant_id: str, period: str, now_epoch: int, limit: int = 25,
+        after_sk: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """Return up to `limit` holds for the period whose embedded expiry has
         passed, **oldest-expiry first**. Strongly consistent so the sweep does
@@ -2279,8 +2281,14 @@ class TenantBudgetsRepository:
         orphan sitting behind `Limit` live holds was never returned and leaked
         forever. Ranging by embedded expiry makes `Limit` count only already-
         expired holds, oldest first, so bounded sweeps drain the backlog.
+
+        Oldest first is not enough by itself: a RETAINED hold stays for good, so
+        `after_sk` lets the sweep continue past the ones it has already seen.
         """
+        start = {} if after_sk is None else {
+            "ExclusiveStartKey": {"tenant_id": tenant_id, "sk": after_sk}}
         resp = self._table.query(
+            **start,
             KeyConditionExpression=(
                 Key("tenant_id").eq(tenant_id)
                 & Key("sk").between(
