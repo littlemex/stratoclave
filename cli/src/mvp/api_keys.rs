@@ -8,6 +8,8 @@
 //! with emphasis so the user can paste it into the gateway API key field
 //! (e.g. Claude Desktop cowork).
 
+use std::collections::HashSet;
+
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
@@ -89,16 +91,18 @@ pub async fn list(include_revoked: bool) -> Result<()> {
     let client = ApiClient::new()?;
     let mut keys: Vec<Value> = Vec::new();
     let mut cursor: Option<String> = None;
+    let mut seen = HashSet::new();
     let res: Value = loop {
         let path = page_path("/api/mvp/me/api-keys", include_revoked, cursor.as_deref());
         let page: Value = client.get_json(&path).await?;
         if let Some(items) = page.get("keys").and_then(|v| v.as_array()) {
             keys.extend(items.iter().cloned());
         }
-        cursor = page
+        let next = page
             .get("next_cursor")
             .and_then(|v| v.as_str())
             .map(String::from);
+        cursor = next_page(&mut seen, next)?;
         if cursor.is_none() {
             break page;
         }
@@ -161,6 +165,17 @@ pub async fn revoke(key_id: String) -> Result<()> {
     Ok(())
 }
 
+/// The cursor to ask with next. A server that hands one out twice would be followed for ever, and
+/// stopping in silence would show a part of the keys as all of them: it is an error.
+fn next_page(seen: &mut HashSet<String>, next: Option<String>) -> Result<Option<String>> {
+    if let Some(cursor) = &next {
+        if !seen.insert(cursor.clone()) {
+            anyhow::bail!("the server returned the same page cursor twice: the listing is not complete");
+        }
+    }
+    Ok(next)
+}
+
 /// Every key of a listing answered as `{keys, next_cursor}`. A page can be empty and still have a
 /// next one: the server drops revoked rows after reading it.
 async fn every_page<F, Fut>(base: &str, include_revoked: bool, mut get: F) -> Result<Vec<Value>>
@@ -170,15 +185,17 @@ where
 {
     let mut keys: Vec<Value> = Vec::new();
     let mut cursor: Option<String> = None;
+    let mut seen = HashSet::new();
     loop {
         let page = get(page_path(base, include_revoked, cursor.as_deref())).await?;
         if let Some(items) = page.get("keys").and_then(|v| v.as_array()) {
             keys.extend(items.iter().cloned());
         }
-        cursor = page
+        let next = page
             .get("next_cursor")
             .and_then(|v| v.as_str())
             .map(String::from);
+        cursor = next_page(&mut seen, next)?;
         if cursor.is_none() {
             return Ok(keys);
         }
@@ -228,12 +245,13 @@ pub async fn admin_list_user(user_id: &str, include_revoked: bool) -> Result<()>
     let base = format!("/api/mvp/admin/users/{user_id}/api-keys");
     let mut keys: Vec<Value> = Vec::new();
     let mut cursor: Option<String> = None;
+    let mut seen = HashSet::new();
     loop {
         let path = page_path(&base, include_revoked, cursor.as_deref());
         let (page, next): (Value, _) = client.get_json_and_header(&path, "x-next-cursor").await?;
         // The endpoint returns a bare list of key summaries.
         keys.extend(page.as_array().cloned().unwrap_or_default());
-        cursor = next;
+        cursor = next_page(&mut seen, next)?;
         if cursor.is_none() {
             break;
         }
@@ -317,8 +335,16 @@ pub async fn admin_create_on_behalf(
 
 #[cfg(test)]
 mod tests {
-    use super::{every_page, page_path};
+    use super::{every_page, next_page, page_path};
     use serde_json::json;
+
+    #[test]
+    fn a_cursor_that_comes_back_ends_the_walk_with_an_error() {
+        let mut seen = std::collections::HashSet::new();
+        assert_eq!(next_page(&mut seen, Some("a".into())).unwrap(), Some("a".into()));
+        assert!(next_page(&mut seen, Some("a".into())).is_err());
+        assert_eq!(next_page(&mut seen, None).unwrap(), None);
+    }
 
     #[tokio::test]
     async fn every_page_follows_the_cursor_past_an_empty_page() {

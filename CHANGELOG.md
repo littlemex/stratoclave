@@ -76,6 +76,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
+- A CLI request that fails no longer prints its URL, and a paged listing stops with an error if
+  the server hands out the same cursor twice.
 - `stratoclave api-key admin-list` shows every key: it stopped after the first page of 50, which
   could be empty when that page held only revoked keys (#476).
 - A streamed `/v1/messages` request refused because every model target is resting no longer
