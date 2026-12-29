@@ -578,6 +578,7 @@ app.add_middleware(
         "anthropic-beta",
         "x-api-key",
     ],
+    expose_headers=["X-Next-Cursor"],
 )
 
 # Re-export for unit tests.

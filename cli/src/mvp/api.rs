@@ -55,6 +55,22 @@ impl ApiClient {
         handle_response(resp).await
     }
 
+    /// GET that also returns one response header, for a listing that pages by
+    /// header (#463).
+    pub async fn get_json_and_header<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        header: &str,
+    ) -> Result<(T, Option<String>)> {
+        let resp = self.send(self.http.get(self.api_url(path))).await?;
+        let value = resp
+            .headers()
+            .get(header)
+            .and_then(|v| v.to_str().ok())
+            .map(String::from);
+        Ok((handle_response(resp).await?, value))
+    }
+
     pub async fn post_json<T: DeserializeOwned>(
         &self,
         path: &str,

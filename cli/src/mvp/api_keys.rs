@@ -69,25 +69,46 @@ pub async fn create(
     Ok(())
 }
 
+/// `base` with the query of one page of a key listing (#463).
+fn page_path(base: &str, include_revoked: bool, cursor: Option<&str>) -> String {
+    let mut query = Vec::new();
+    if include_revoked {
+        query.push("include_revoked=true".to_string());
+    }
+    if let Some(c) = cursor {
+        query.push(format!("cursor={}", urlencoding::encode(c)));
+    }
+    if query.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}?{}", query.join("&"))
+    }
+}
+
 pub async fn list(include_revoked: bool) -> Result<()> {
     let client = ApiClient::new()?;
-    let path = if include_revoked {
-        "/api/mvp/me/api-keys?include_revoked=true"
-    } else {
-        "/api/mvp/me/api-keys"
+    let mut keys: Vec<Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let res: Value = loop {
+        let path = page_path("/api/mvp/me/api-keys", include_revoked, cursor.as_deref());
+        let page: Value = client.get_json(&path).await?;
+        if let Some(items) = page.get("keys").and_then(|v| v.as_array()) {
+            keys.extend(items.iter().cloned());
+        }
+        cursor = page
+            .get("next_cursor")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        if cursor.is_none() {
+            break page;
+        }
     };
-    let res: Value = client.get_json(path).await?;
     let active = res
         .get("active_count")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
     let max = res.get("max_per_user").and_then(|v| v.as_u64()).unwrap_or(5);
     println!("active: {active} / {max}");
-    let keys = res
-        .get("keys")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
     if keys.is_empty() {
         println!("  (no api keys)");
         return Ok(());
@@ -188,14 +209,18 @@ pub async fn admin_revoke(key_id: String) -> Result<()> {
 pub async fn admin_list_user(user_id: &str, include_revoked: bool) -> Result<()> {
     let client = ApiClient::new()?;
     let base = format!("/api/mvp/admin/users/{user_id}/api-keys");
-    let path = if include_revoked {
-        format!("{base}?include_revoked=true")
-    } else {
-        base
-    };
-    let res: Value = client.get_json(&path).await?;
-    // The endpoint returns a bare list of key summaries.
-    let keys = res.as_array().cloned().unwrap_or_default();
+    let mut keys: Vec<Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let path = page_path(&base, include_revoked, cursor.as_deref());
+        let (page, next): (Value, _) = client.get_json_and_header(&path, "x-next-cursor").await?;
+        // The endpoint returns a bare list of key summaries.
+        keys.extend(page.as_array().cloned().unwrap_or_default());
+        cursor = next;
+        if cursor.is_none() {
+            break;
+        }
+    }
     if keys.is_empty() {
         println!("(user {user_id} has no api keys)");
         return Ok(());
@@ -271,4 +296,19 @@ pub async fn admin_create_on_behalf(
     println!("   expires_at : {expires_at}");
     println!();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page_path;
+
+    #[test]
+    fn page_path_carries_the_filter_and_the_encoded_cursor() {
+        assert_eq!(page_path("/k", false, None), "/k");
+        assert_eq!(page_path("/k", true, None), "/k?include_revoked=true");
+        assert_eq!(
+            page_path("/k", true, Some("a=+b")),
+            "/k?include_revoked=true&cursor=a%3D%2Bb"
+        );
+    }
 }
