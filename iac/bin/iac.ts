@@ -896,12 +896,16 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     ...(process.env.STREAM_PING_INTERVAL_SECONDS
       ? { STREAM_PING_INTERVAL_SECONDS: process.env.STREAM_PING_INTERVAL_SECONDS }
       : {}),
-    // Upstream patience, when an operator sets it (docs/DEPLOYMENT.md).
+    // Upstream patience, from CDK context so a tightened figure survives the next
+    // deploy (backend defaults otherwise; DEPLOYMENT.md).
     ...Object.fromEntries(
-      [
-        'STRATOCLAVE_THROTTLE_MAX_ATTEMPTS',
-        'OPENAI_TRANSPORT_NONSTREAM_READ_TIMEOUT_SECONDS',
-      ].flatMap((name) => (process.env[name] ? [[name, process.env[name] as string]] : [])),
+      Object.entries({
+        STRATOCLAVE_THROTTLE_MAX_ATTEMPTS: 'throttleMaxAttempts',
+        OPENAI_TRANSPORT_NONSTREAM_READ_TIMEOUT_SECONDS: 'openaiNonstreamReadTimeoutSeconds',
+      }).flatMap(([name, key]) => {
+        const value = app.node.tryGetContext(key) as string | number | undefined;
+        return value ? [[name, String(value)]] : [];
+      }),
     ),
     STREAM_MAX_SECONDS:
       process.env.STREAM_MAX_SECONDS ||
