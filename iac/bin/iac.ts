@@ -896,7 +896,7 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     ...(process.env.STREAM_PING_INTERVAL_SECONDS
       ? { STREAM_PING_INTERVAL_SECONDS: process.env.STREAM_PING_INTERVAL_SECONDS }
       : {}),
-    // Limits on API keys, pool billing writes and upstream patience, from CDK context so a tightened
+    // Limits on keys, billing writes and upstream patience, from CDK context so a tightened
     // figure survives the next deploy (backend defaults otherwise; DEPLOYMENT.md).
     ...Object.fromEntries(
       Object.entries({
