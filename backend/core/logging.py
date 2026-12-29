@@ -130,13 +130,31 @@ _RECORD_ATTRS = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctim
 _ADDRESS = re.compile(
     r"[\w.%+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){0,20}\.[^\W\d_]{2,24}"
 )
-_BEARER = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,4096}")
+# The credential after "Bearer", also URL-encoded. No upper bound, so no tail is
+# left; a single class after the separator cannot backtrack badly.
+_BEARER = re.compile(r"(?i)\bbearer(?:\s+|%20|\+)([A-Za-z0-9._~+/=%-]{8,})")
+# `x-api-key: value` and `api_key=value` written inside a message.
+_KEY_IN_TEXT = re.compile(
+    r"(?i)\b((?:x[-_])?api[-_]key[\"']?\s{0,8}(?:[:=]|%3D|%3A)\s{0,8}[\"']?)"
+    r"[^\s\"',;&]{8,}")
+# The password of a URL with credentials, so the host is not hashed with it.
+_URL_PASSWORD = re.compile(r"(://[^/\s:@]{0,256}:)[^/\s@]{1,256}@")
 _MAX_DEPTH = 8
 _PII_FIELDS = ("email", "user_email", "actor_email")
 
 
+def _redact_bearer(match: re.Match) -> str:
+    token = match[1]
+    # A short plain word is prose ("bearer authentication"), not a credential.
+    if len(token) < 24 and token.rstrip(".").replace("-", "").isalpha():
+        return match[0]
+    return "Bearer ***REDACTED***"
+
+
 def _scrub(text: str) -> str:
-    text = _BEARER.sub("Bearer ***REDACTED***", text)
+    text = _BEARER.sub(_redact_bearer, text)
+    text = _KEY_IN_TEXT.sub(r"\1***REDACTED***", text)
+    text = _URL_PASSWORD.sub(r"\1***REDACTED***@", text)
     return _ADDRESS.sub(
         lambda m: "pii:" + hashlib.sha256(m[0].encode("utf-8", "ignore")).hexdigest()[:8],
         text)

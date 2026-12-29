@@ -163,3 +163,33 @@ def test_a_change_applied_but_retried_reports_the_figure_before_it(env, monkeypa
     monkeypatch.setattr(kb, "table", real_table)
     row = kb.table().get_item(Key=kb.key(budget_id))["Item"]
     assert (row["limit_microusd"], row["remaining"]) == (700, 700)
+
+
+@pytest.mark.parametrize("code", [
+    "ConditionalCheckFailedException", "InternalServerError"])
+def test_a_change_that_landed_is_reported_even_if_every_answer_is_a_failure(
+        env, monkeypatch, code):
+    """So the route still audits it."""
+    from botocore.exceptions import ClientError
+
+    made = _issue(1000).json()
+    budget_id = _item(made["plaintext_key"])["budget_id"]
+    real_table = kb.table
+    writes = []
+
+    class _Fails:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def update_item(self, **kwargs):
+            writes.append(1)
+            if len(writes) == kb._ATTEMPTS or code == "InternalServerError":
+                self._inner.update_item(**kwargs)
+            raise ClientError({"Error": {"Code": code}}, "UpdateItem")
+
+    monkeypatch.setattr(kb, "table", lambda: _Fails(real_table()))
+    monkeypatch.setattr(kb.time, "sleep", lambda _s: None)
+    assert kb.set_limit(budget_id, 700) == (1000, 0)
