@@ -1,7 +1,7 @@
 """Admin-scope API key management (Phase C).
 
 GET    /api/mvp/admin/api-keys                      list every key (cursor paging)
-GET    /api/mvp/admin/users/{user_id}/api-keys      list one user's keys
+GET    /api/mvp/admin/users/{user_id}/api-keys      list one user's keys (paged)
 POST   /api/mvp/admin/users/{user_id}/api-keys      issue a key on behalf of a user
 PATCH  /api/mvp/admin/api-keys/by-key-id/{key_id}   change a capped key's budget
 DELETE /api/mvp/admin/api-keys/by-key-id/{key_id}   revoke any key (by masked id)
@@ -17,7 +17,7 @@ import base64
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -41,6 +41,9 @@ from .me_api_keys import (
     DEFAULT_EXPIRES_DAYS,
     DEFAULT_SCOPES,
     IDLE_TIMEOUT_MAX_MINUTES,
+    KEY_PAGE_DEFAULT,
+    KEY_PAGE_MAX,
+    page_of_keys,
 )
 from .routing import key_budget
 
@@ -185,13 +188,20 @@ def list_all_api_keys(
 @router.get("/users/{user_id}/api-keys", response_model=list[ApiKeySummary])
 def list_user_api_keys(
     user_id: str,
+    response: Response,
     include_revoked: bool = False,
+    limit: Annotated[int, Query(ge=1, le=KEY_PAGE_MAX)] = KEY_PAGE_DEFAULT,
+    cursor: Annotated[Optional[str], Query(max_length=512)] = None,
     _admin: AuthenticatedUser = Depends(require_permission("apikeys:read")),
 ) -> list[ApiKeySummary]:
     # Verify target user exists (unified 404 on miss).
     _target_user_roles(user_id)
     repo = ApiKeysRepository()
     items = repo.list_by_user(user_id, include_revoked=include_revoked)
+    items, next_cursor = page_of_keys(items, limit=limit, cursor=cursor)
+    # The body stays a bare list for existing clients; the cursor is a header.
+    if next_cursor:
+        response.headers["X-Next-Cursor"] = next_cursor
     return [ApiKeySummary(**api_key_to_public_dict(it)) for it in items]
 
 

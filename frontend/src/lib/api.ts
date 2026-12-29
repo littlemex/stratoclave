@@ -49,6 +49,14 @@ async function jsonRequest<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
+  return (await jsonResponse<T>(path, init)).body
+}
+
+// The body with the headers, for the one listing that pages by header.
+async function jsonResponse<T>(
+  path: string,
+  init?: RequestInit,
+): Promise<{ body: T; headers: Headers }> {
   const res = await authFetch(path, init)
   if (!res.ok) {
     let detail: string | undefined
@@ -83,8 +91,29 @@ async function jsonRequest<T>(
     err.detailBody = detailBody
     throw err
   }
-  if (res.status === 204) return undefined as T
-  return (await res.json()) as T
+  if (res.status === 204) return { body: undefined as T, headers: res.headers }
+  return { body: (await res.json()) as T, headers: res.headers }
+}
+
+// #463: every page of a key listing. `fetchPage` returns one page's keys and the
+// cursor of the next, if any.
+async function allKeyPages<T>(
+  path: string,
+  includeRevoked: boolean,
+  fetchPage: (url: string) => Promise<{ keys: T[]; next?: string | null }>,
+): Promise<T[]> {
+  const keys: T[] = []
+  let cursor: string | null | undefined
+  do {
+    const query = new URLSearchParams()
+    if (includeRevoked) query.set('include_revoked', 'true')
+    if (cursor) query.set('cursor', cursor)
+    const q = query.toString()
+    const page = await fetchPage(q ? `${path}?${q}` : path)
+    keys.push(...page.keys)
+    cursor = page.next
+  } while (cursor)
+  return keys
 }
 
 const jsonHeaders = { 'Content-Type': 'application/json' }
@@ -872,6 +901,7 @@ export interface ApiKeyList {
   keys: ApiKeySummary[]
   active_count: number
   max_per_user: number
+  next_cursor?: string | null
 }
 
 export interface CreateApiKeyRequest {
@@ -1361,12 +1391,15 @@ export const api = {
     // self-service `apiKeys.list` uses. include_revoked defaults true so an
     // admin auditing a user sees revocation history (and the row stays visible
     // after revoke).
-    userApiKeys: (user_id: string, includeRevoked = true) => {
-      const q = includeRevoked ? '?include_revoked=true' : ''
-      return jsonRequest<ApiKeySummary[]>(
-        `/api/mvp/admin/users/${encodeURIComponent(user_id)}/api-keys${q}`,
-      )
-    },
+    userApiKeys: (user_id: string, includeRevoked = true) =>
+      allKeyPages<ApiKeySummary>(
+        `/api/mvp/admin/users/${encodeURIComponent(user_id)}/api-keys`,
+        includeRevoked,
+        async (url) => {
+          const res = await jsonResponse<ApiKeySummary[]>(url)
+          return { keys: res.body, next: res.headers.get('x-next-cursor') }
+        },
+      ),
     // Admin: revoke ANY key by its key_id. The bare /{key_hash} route is 410
     // Gone; this by-key-id path is the live one.
     revokeApiKey: (key_id: string) =>
@@ -1462,9 +1495,17 @@ export const api = {
   },
 
   apiKeys: {
-    list: (includeRevoked = false) => {
-      const q = includeRevoked ? '?include_revoked=true' : ''
-      return jsonRequest<ApiKeyList>(`/api/mvp/me/api-keys${q}`)
+    list: async (includeRevoked = false): Promise<ApiKeyList> => {
+      let envelope: ApiKeyList | undefined
+      const keys = await allKeyPages<ApiKeySummary>(
+        '/api/mvp/me/api-keys',
+        includeRevoked,
+        async (url) => {
+          envelope = await jsonRequest<ApiKeyList>(url)
+          return { keys: envelope.keys, next: envelope.next_cursor }
+        },
+      )
+      return { ...(envelope as ApiKeyList), keys, next_cursor: null }
     },
     create: (body: CreateApiKeyRequest) =>
       jsonRequest<CreateApiKeyResponse>('/api/mvp/me/api-keys', {

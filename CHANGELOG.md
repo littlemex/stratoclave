@@ -60,6 +60,10 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
+- The two per-user API key listings return at most 500 keys by default (`limit` up to 1000),
+  newest first. More follow by `cursor`: `next_cursor` in the body of `/me/api-keys`, the
+  `X-Next-Cursor` header on the admin listing. The CLI and web UI follow it; another client
+  that needs every key of a user with more than 500 must do the same (#463).
 - Listing, finding, counting and revoking a user's API keys now reads all of them, not the
   first 1 MB page; a key stores each scope once (#457).
 - Log text also redacts Basic credentials, `password=` values, session tokens and client

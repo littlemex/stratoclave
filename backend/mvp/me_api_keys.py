@@ -50,12 +50,14 @@ Idle timeout:
 """
 from __future__ import annotations
 
+import base64
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Optional
 
 from botocore.exceptions import ClientError
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from core.rate_limit import (
@@ -164,6 +166,40 @@ class ApiKeyList(BaseModel):
     keys: list[ApiKeySummary]
     active_count: int
     max_per_user: int
+    # #463: pass back as `cursor` for the next page; None on the last one.
+    next_cursor: Optional[str] = None
+
+
+# #463: large enough that nearly every owner's keys fit in one response.
+KEY_PAGE_DEFAULT = 500
+KEY_PAGE_MAX = 1000
+
+
+def page_of_keys(
+    items: list[dict], *, limit: int, cursor: Optional[str]
+) -> tuple[list[dict], Optional[str]]:
+    """`limit` of `items`, newest first, after `cursor`, and the next cursor.
+
+    The cursor names the last row returned by its creation time and masked id
+    (never the hash: it travels in a URL), so keys made or revoked between two
+    pages move nothing."""
+    def position(item: dict) -> tuple[str, str]:
+        return str(item.get("created_at") or ""), str(item.get("key_id") or "")
+
+    ordered = sorted(items, key=position, reverse=True)
+    if cursor is not None:
+        try:
+            after = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+        except ValueError:
+            after = None
+        if not (isinstance(after, list) and len(after) == 2
+                and all(isinstance(part, str) for part in after)):
+            raise HTTPException(status_code=400, detail="invalid cursor")
+        ordered = [it for it in ordered if position(it) < tuple(after)]
+    page = ordered[:limit]
+    if len(ordered) <= limit:
+        return page, None
+    return page, base64.urlsafe_b64encode(json.dumps(position(page[-1])).encode()).decode()
 
 
 class CreateApiKeyRequest(BaseModel):
@@ -465,14 +501,18 @@ def _resolve_ephemeral_expires_at(expires_in_minutes: Optional[int]) -> str:
 @router.get("", response_model=ApiKeyList)
 def list_my_api_keys(
     include_revoked: bool = False,
+    limit: Annotated[int, Query(ge=1, le=KEY_PAGE_MAX)] = KEY_PAGE_DEFAULT,
+    cursor: Annotated[Optional[str], Query(max_length=512)] = None,
     user: AuthenticatedUser = Depends(require_permission("apikeys:read-self")),
 ) -> ApiKeyList:
     repo = ApiKeysRepository()
-    # One walk for both: the rows only accumulate (paging is a follow-up).
+    # One walk for both: the response is paged, the count is of every key.
     rows = repo.list_by_user(user.user_id, include_revoked=True)
     active_count = repo.count_active(user.user_id, rows=rows)
     items = rows if include_revoked else [r for r in rows if not r.get("revoked_at")]
+    items, next_cursor = page_of_keys(items, limit=limit, cursor=cursor)
     return ApiKeyList(
+        next_cursor=next_cursor,
         keys=[ApiKeySummary(**api_key_to_public_dict(it)) for it in items],
         active_count=active_count,
         max_per_user=MAX_ACTIVE_KEYS_PER_USER,
