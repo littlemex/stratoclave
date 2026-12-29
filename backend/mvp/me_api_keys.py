@@ -173,6 +173,9 @@ class ApiKeyList(BaseModel):
 # #463: large enough that nearly every owner's keys fit in one response.
 KEY_PAGE_DEFAULT = 500
 KEY_PAGE_MAX = 1000
+# Rows asked of the table at a time, however small the page: rows the filter
+# drops (revoked ones) would otherwise cost a round trip every few.
+KEY_QUERY_MIN = 100
 
 
 def _position(item: dict) -> tuple[str, str]:
@@ -225,7 +228,7 @@ class KeyPage:
         return repo.iter_by_user(
             user_id, not_after=None if self.after is None else self.after[0],
             # the page, the cursor's own row, one more and the one that ends it
-            page_size=self.limit + 3)
+            page_size=max(self.limit + 3, KEY_QUERY_MIN))
 
 
 class CreateApiKeyRequest(BaseModel):
