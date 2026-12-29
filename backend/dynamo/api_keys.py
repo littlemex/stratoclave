@@ -594,12 +594,20 @@ class ApiKeysRepository:
     def list_by_user(
         self, user_id: str, *, include_revoked: bool = False
     ) -> list[dict[str, Any]]:
-        resp = self._table.query(
-            IndexName="user-id-index",
-            KeyConditionExpression=Key("user_id").eq(user_id),
-            ScanIndexForward=False,  # newest first
-        )
-        items = resp.get("Items", [])
+        query: dict[str, Any] = {
+            "IndexName": "user-id-index",
+            "KeyConditionExpression": Key("user_id").eq(user_id),
+            "ScanIndexForward": False,  # newest first
+        }
+        items: list[dict[str, Any]] = []
+        while True:
+            # Every page: rows are never removed, so an owner's older keys (and the
+            # ones a revoke-all must reach) lie past the first 1 MB (#457).
+            resp = self._table.query(**query)
+            items.extend(resp.get("Items", []))
+            if not resp.get("LastEvaluatedKey"):
+                break
+            query["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
         if include_revoked:
             return items
         return [it for it in items if not it.get("revoked_at")]
@@ -848,7 +856,7 @@ class ApiKeysRepository:
             "key_id": build_key_id(plain),
             "user_id": user_id,
             "name": name or "",
-            "scopes": list(scopes),
+            "scopes": list(dict.fromkeys(scopes)),
             "created_at": now,
             "expires_at": expires_at,  # None = no expiry
             "not_after": not_after,
@@ -1019,7 +1027,7 @@ class ApiKeysRepository:
             "key_id": build_key_id(plain),
             "user_id": parent_user_id,
             "name": name or "",
-            "scopes": list(scopes),
+            "scopes": list(dict.fromkeys(scopes)),
             "created_at": now,
             "expires_at": expires_at,
             "not_after": not_after,
