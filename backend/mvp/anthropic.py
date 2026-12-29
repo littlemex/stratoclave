@@ -1824,6 +1824,9 @@ async def _stream_messages(
         if getattr(tenants_repo, "key_budget_ids", None):
             tenants_repo.key_keeps_reservation = True
 
+    def _note_waiting(waiting: bool) -> None:
+        tenants_repo.waiting_to_retry = waiting
+
     async def _invoke(*, body, model_id, request_metadata):
         from .routing import route_stream as _route
         from .routing.types import RouteRequest
@@ -1846,6 +1849,7 @@ async def _stream_messages(
             workflow_run_id=(ctx.workflow_run_id if ctx else None),
             fault_spec=fault_spec,
             on_unknown_cost=_note_an_unobserved_attempt,
+            on_waiting=_note_waiting,
         )
 
         routed = await _route(req)

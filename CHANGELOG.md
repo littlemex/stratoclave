@@ -41,6 +41,12 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   derivations 30 to 300 an hour per owner, replacements of one derived key 12 to 60 an hour,
   rotations 10 to 60 an hour. Spending limits, sign-in and billing-write rate limits and the
   limits on derived keys are unchanged.
+- A streamed `/v1/messages` request whose only available model target is throttled is retried
+  with back-off (up to `STRATOCLAVE_THROTTLE_MAX_ATTEMPTS`, default 5, waiting 0.5 to 8 s)
+  instead of failing at once, and a target resting after a throttle is still tried when there is
+  no other. Leaving during a wait costs nothing unless an earlier attempt may have been billed. Server errors are retried as often as before.
+- A non-streaming call over the OpenAI-compatible transport may take 95 s by default (was 50;
+  `OPENAI_TRANSPORT_NONSTREAM_READ_TIMEOUT_SECONDS`).
 
 ### Security
 

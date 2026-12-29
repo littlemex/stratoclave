@@ -426,7 +426,7 @@ export class FrontendStack extends cdk.Stack {
           // `GATEWAY_FIRST_EVENT_BUDGET_SECONDS`) and the keepalive figure
           // are now defined once. The gateway caps its own non-streaming
           // read below this (see `_openai_transport.py`'s
-          // `DEFAULT_NONSTREAM_READ_TIMEOUT`, 50s), so a slow upstream
+          // `DEFAULT_NONSTREAM_READ_TIMEOUT`, 95s), so a slow upstream
           // produces our JSON 502 rather than the CDN's HTML.
           ...(albOriginProperty ? [albOriginProperty] : []),
           ...(vpcOriginProperty ? [vpcOriginProperty] : []),

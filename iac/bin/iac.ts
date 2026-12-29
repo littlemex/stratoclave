@@ -897,7 +897,7 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     ...(process.env.STREAM_PING_INTERVAL_SECONDS
       ? { STREAM_PING_INTERVAL_SECONDS: process.env.STREAM_PING_INTERVAL_SECONDS }
       : {}),
-    // Limits on API keys and pool billing writes, from CDK context.
+    // Limits on keys, billing writes and upstream patience, from CDK context.
     ...limitEnvFromContext(
       (key) => app.node.tryGetContext(key),
       (message) => console.warn(`[stratoclave] ${message}`),

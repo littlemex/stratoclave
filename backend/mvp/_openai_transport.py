@@ -97,11 +97,14 @@ _ENDPOINT_TEMPLATE = "https://bedrock-runtime.{region}.amazonaws.com/openai/v1"
 # gets the JSON 502 the rest of this surface returns. Measured on 2026-08-25, 21
 # such 504s appeared in one open-loop run whose slowest upstream calls took 15-28 s.
 #
+# The default sits under the CDN's origin read timeout (120 s in `iac/`), connect
+# and pool waits included.
+#
 # Streaming keeps the long window: bytes flow, so the CDN's timeout applies to each
 # read rather than to the whole stream, and a reasoning model may legitimately stay
 # quiet for a while before its first token.
 NONSTREAM_READ_TIMEOUT_ENV = "OPENAI_TRANSPORT_NONSTREAM_READ_TIMEOUT_SECONDS"
-DEFAULT_NONSTREAM_READ_TIMEOUT = 50.0
+DEFAULT_NONSTREAM_READ_TIMEOUT = 95.0
 
 
 def nonstream_timeout() -> httpx.Timeout:

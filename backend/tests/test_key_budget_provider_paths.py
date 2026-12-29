@@ -255,6 +255,7 @@ def test_what_the_key_pays_across_retries_and_failover(env, monkeypatch, name):
 
     monkeypatch.setattr(router, "resolve_chain", two_targets)
     monkeypatch.setattr(router, "_cooldowns", {})
+    monkeypatch.setattr(router, "_THROTTLE_MAX_ATTEMPTS", 1)  # about money, not patience
     if "hang" in steps:
         monkeypatch.setattr(router, "_FIRST_EVENT_TIMEOUT_S", 0.3)
         monkeypatch.setattr(router, "_CHAIN_DEADLINE_S", 30.0)
@@ -327,6 +328,7 @@ def test_the_router_reports_an_unobserved_attempt_to_the_hold(env, monkeypatch, 
 
     monkeypatch.setattr(router, "resolve_chain", two_targets)
     monkeypatch.setattr(router, "_cooldowns", {})
+    monkeypatch.setattr(router, "_THROTTLE_MAX_ATTEMPTS", 1)  # about money, not patience
     held = []
     real = money.Hold._keep_reservation
     monkeypatch.setattr(money.Hold, "_keep_reservation",
@@ -374,6 +376,7 @@ def test_an_uncapped_key_after_an_unobserved_attempt(env, monkeypatch, last, hel
 
     monkeypatch.setattr(router, "resolve_chain", two_targets)
     monkeypatch.setattr(router, "_cooldowns", {})
+    monkeypatch.setattr(router, "_THROTTLE_MAX_ATTEMPTS", 1)  # about money, not patience
     held = []
     real = money.Hold._keep_reservation
     monkeypatch.setattr(money.Hold, "_keep_reservation",

@@ -11,6 +11,8 @@ export const LIMIT_CONTEXT_KEYS: Readonly<Record<string, string>> = {
   STRATOCLAVE_API_KEY_DERIVED_CALLER_RATE_LIMIT: 'apiKeyDerivedCallerRateLimit',
   STRATOCLAVE_API_KEY_DERIVED_OWNER_RATE_LIMIT: 'apiKeyDerivedOwnerRateLimit',
   BILLING_WRITE_RATE_LIMIT: 'billingWriteRateLimit',
+  STRATOCLAVE_THROTTLE_MAX_ATTEMPTS: 'throttleMaxAttempts',
+  OPENAI_TRANSPORT_NONSTREAM_READ_TIMEOUT_SECONDS: 'openaiNonstreamReadTimeoutSeconds',
 };
 
 export function limitEnvFromContext(

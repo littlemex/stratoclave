@@ -611,11 +611,17 @@ class TestopenaiClientPooling:
         CloudFront 504 with an HTML body — an unparseable failure for a problem that
         is neither the caller's nor the gateway's. Failing first means the caller
         gets the JSON 502 this surface returns everywhere else."""
+        import re
+        from pathlib import Path
+
         from mvp import _openai_transport
 
-        CDN_ORIGIN_TIMEOUT_SECONDS = 60
+        # What the CDK gives CloudFront as the origin read timeout.
+        source = (Path(__file__).parents[2] / "iac/lib/_common.ts").read_text()
+        CDN_ORIGIN_TIMEOUT_SECONDS = int(
+            re.search(r"GATEWAY_FIRST_EVENT_BUDGET_SECONDS = (\d+);", source)[1])
         timeout = _openai_transport.nonstream_timeout()
-        assert timeout.read < CDN_ORIGIN_TIMEOUT_SECONDS
+        assert timeout.read + timeout.connect + timeout.pool < CDN_ORIGIN_TIMEOUT_SECONDS
         assert timeout.read > 30, "must still allow a slow-but-real completion"
         assert timeout.pool is not None and timeout.pool <= 30
         # The streaming window stays long: bytes flow, so the CDN times each read
