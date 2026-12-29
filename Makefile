@@ -10,7 +10,7 @@ COMPOSE := $(shell command -v docker >/dev/null 2>&1 && echo "docker compose" ||
 LOCAL_DDB_ENDPOINT := http://127.0.0.1:8000
 GATEWAY_URL := http://127.0.0.1:8080
 
-.PHONY: up demo demo-offline prove verify-rating verify-formal down _host-deps
+.PHONY: up demo demo-offline prove verify-rating verify-formal verify-models down _host-deps
 
 # Start DynamoDB Local, create every table it needs (mirroring
 # iac/lib/dynamodb-stack.ts), build and start the gateway, then seed one
@@ -119,7 +119,12 @@ verify-rating:
 	@echo "does carry the ceiling is tested in test_billable_legs_registry.py."
 
 # Everything in the formal layer that needs no credentials and no container.
-verify-formal: prove verify-rating
+verify-formal: prove verify-rating verify-models
+
+# State machines and properties over the money path, the stream relay and the
+# request bounds (verification/README.md). Needs the dev requirements, no AWS.
+verify-models:
+	cd verification && python -m pytest -q
 
 # Stop DynamoDB Local and the gateway, and remove the local DynamoDB volume.
 # Your Bedrock account is never touched by this. Your local ledger, user, and
