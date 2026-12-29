@@ -210,7 +210,7 @@ import secrets
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from boto3.dynamodb.conditions import Attr, Key
 from boto3.dynamodb.types import TypeSerializer
@@ -594,23 +594,40 @@ class ApiKeysRepository:
     def list_by_user(
         self, user_id: str, *, include_revoked: bool = False
     ) -> list[dict[str, Any]]:
-        query: dict[str, Any] = {
-            "IndexName": "user-id-index",
-            "KeyConditionExpression": Key("user_id").eq(user_id),
-            "ScanIndexForward": False,  # newest first
-        }
-        items: list[dict[str, Any]] = []
-        while True:
-            # Every page: rows are never removed, so an owner's older keys (and the
-            # ones a revoke-all must reach) lie past the first 1 MB (#457).
-            resp = self._table.query(**query)
-            items.extend(resp.get("Items", []))
-            if not resp.get("LastEvaluatedKey"):
-                break
-            query["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+        items = list(self.iter_by_user(user_id))
         if include_revoked:
             return items
         return [it for it in items if not it.get("revoked_at")]
+
+    def iter_by_user(
+        self, user_id: str, *, not_after: Optional[str] = None,
+        page_size: Optional[int] = None,
+    ) -> Iterator[dict[str, Any]]:
+        """The user's rows, newest first, revoked ones included, a query page at
+        a time: a caller that stops early reads no further.
+
+        Every page is followed: rows are never removed, so an owner's older keys
+        (and the ones a revoke-all must reach) lie past the first 1 MB (#457).
+        `not_after` starts at the rows created at or before it."""
+        condition = Key("user_id").eq(user_id)
+        if not_after is not None:
+            condition = condition & Key("created_at").lte(not_after)
+        query: dict[str, Any] = {
+            "IndexName": "user-id-index",
+            "KeyConditionExpression": condition,
+            "ScanIndexForward": False,  # newest first
+        }
+        if page_size is not None:
+            query["Limit"] = page_size
+        while True:
+            resp = self._query_page(query)
+            yield from resp.get("Items", [])
+            if not resp.get("LastEvaluatedKey"):
+                return
+            query["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+
+    def _query_page(self, query: dict[str, Any]) -> dict[str, Any]:
+        return self._table.query(**query)
 
     def find_by_user_and_key_id(
         self, user_id: str, key_id: str
@@ -655,7 +672,7 @@ class ApiKeysRepository:
 
     def count_active(
         self, user_id: str, *, made_by_derived: bool = False,
-        rows: Optional[list[dict[str, Any]]] = None,
+        rows: Optional[Iterable[dict[str, Any]]] = None,
     ) -> int:
         """Count the user's *persistent* active keys.
 

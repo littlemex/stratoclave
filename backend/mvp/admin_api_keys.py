@@ -43,7 +43,7 @@ from .me_api_keys import (
     IDLE_TIMEOUT_MAX_MINUTES,
     KEY_PAGE_DEFAULT,
     KEY_PAGE_MAX,
-    page_of_keys,
+    KeyPage,
 )
 from .routing import key_budget
 
@@ -197,8 +197,11 @@ def list_user_api_keys(
     # Verify target user exists (unified 404 on miss).
     _target_user_roles(user_id)
     repo = ApiKeysRepository()
-    items = repo.list_by_user(user_id, include_revoked=include_revoked)
-    items, next_cursor = page_of_keys(items, limit=limit, cursor=cursor)
+    page = KeyPage(limit=limit, cursor=cursor, include_revoked=include_revoked)
+    for row in page.rows_of(repo, user_id):
+        if not page.offer(row):
+            break  # the rest of the user's keys are not read
+    items, next_cursor = page.result()
     # The body stays a bare list for existing clients; the cursor is a header.
     if next_cursor:
         response.headers["X-Next-Cursor"] = next_cursor

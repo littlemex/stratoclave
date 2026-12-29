@@ -23,6 +23,8 @@ def client(dynamodb_mock, monkeypatch):
         schema = [{"AttributeName": hash_key, "KeyType": "HASH"}]
         attrs = [{"AttributeName": hash_key, "AttributeType": "S"},
                  {"AttributeName": key, "AttributeType": "S"}]
+        if key == "user_id":
+            attrs.append({"AttributeName": "created_at", "AttributeType": "S"})
         if name == "stratoclave-users":
             schema.append({"AttributeName": "sk", "KeyType": "RANGE"})
             attrs.append({"AttributeName": "sk", "AttributeType": "S"})
@@ -31,7 +33,10 @@ def client(dynamodb_mock, monkeypatch):
                 TableName=name, KeySchema=schema, AttributeDefinitions=attrs,
                 GlobalSecondaryIndexes=[{
                     "IndexName": index,
-                    "KeySchema": [{"AttributeName": key, "KeyType": "HASH"}],
+                    "KeySchema": [{"AttributeName": key, "KeyType": "HASH"}] + (
+                        # as iac/lib/dynamodb-stack.ts: newest first needs the sort key
+                        [{"AttributeName": "created_at", "KeyType": "RANGE"}]
+                        if key == "user_id" else []),
                     "Projection": {"ProjectionType": "ALL"}}],
                 BillingMode="PAY_PER_REQUEST")
         except dynamodb_mock.meta.client.exceptions.ResourceInUseException:
@@ -132,3 +137,35 @@ def test_a_browser_may_read_the_cursor_header():
 
     cors = next(m for m in main.app.user_middleware if m.cls.__name__ == "CORSMiddleware")
     assert "X-Next-Cursor" in cors.kwargs["expose_headers"]
+
+
+def _rows_read(monkeypatch):
+    read = []
+    real = ApiKeysRepository._query_page
+
+    def counting(self, query):
+        resp = real(self, query)
+        read.append(len(resp.get("Items", [])))
+        return resp
+
+    monkeypatch.setattr(ApiKeysRepository, "_query_page", counting)
+    return read
+
+
+def test_the_admin_listing_reads_about_a_page_not_every_key(client, monkeypatch):
+    ids = _make(30)
+    read = _rows_read(monkeypatch)
+    r = client.get(THEIRS, params={"limit": 3})
+    assert [k["key_id"] for k in r.json()] == ids[:3] and sum(read) <= 6
+    read.clear()
+    r = client.get(THEIRS, params={"limit": 3, "cursor": r.headers["x-next-cursor"]})
+    assert [k["key_id"] for k in r.json()] == ids[3:6] and sum(read) <= 6
+
+
+@pytest.mark.parametrize("url", [MINE, THEIRS])
+def test_keys_made_at_the_same_instant_are_each_listed_once(client, url, monkeypatch):
+    monkeypatch.setattr("dynamo.api_keys._now_iso", lambda: "2026-12-29T00:00:00+00:00")
+    ids = _make(11)
+    pages = _walk(client, url, limit=3)
+    assert [len(p) for p in pages] == [3, 3, 3, 2]
+    assert sorted(k for p in pages for k in p) == sorted(ids)
