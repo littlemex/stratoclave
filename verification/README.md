@@ -15,15 +15,16 @@ VERIFY_SHRINK=1 make verify-models      # reduce a failure to a short sequence (
 | File | What it checks |
 |---|---|
 | `test_pool_holds.py` | A hold's life: reserve, settle, release, lost call, crash, retried settle, expiry, sweep (also with throttled status writes), operator resolution, a request after a retried or failed-over attempt. Settled plus reserved stays within the limit; reserved equals the holds; a hold is charged once; a call of unknown cost is never refunded by the machinery; after expiry and sweeping, only retained holds remain, and resolving them empties reserved; the caller's key cap stays consistent and ends up charged what the pool was (more, after a retried success). |
+| `test_concurrent_holds.py` | Threads running requests, endings (also a second settle from a copy of the request's state) and the sweep at once, for a key with a capped parent, with a pool and without: no counter passes its limit, reserved equals the holds, each request is charged once, and after expiry only holds of unknown cost remain. Writes are serialised in moto as DynamoDB serialises them. |
 | `test_stream_relay.py` | The queue between the provider reader and the event loop: any speeds, any length, an error anywhere. Nothing is dropped or reordered, the stream ends, and a consumer that leaves stops the reader. |
 | `test_request_bounds.py` | Message count and size bounds, the shared body cap, and route parity (strict xfail until the OpenAI-shaped routes get the same bounds). |
 
 The models always run on moto: any `AWS_ENDPOINT_URL*` setting is removed first.
 
-Limits: the hold machine covers one tenant with a pool, one capped key, one process and
-sequential steps. It does not explore concurrent transactions, the tenant-without-pool
-path, chains of derived keys, or the router itself (it sets what the router's callback
-records).
+Limits: one process, and threads rather than several tasks; the thread interleaving is
+not controlled or replayed, so a failure there may need several runs to recur. The router
+itself is not driven (the hold machine sets what its callback records), and the real
+DynamoDB is not used.
 
 ## A CI job of its own
 
