@@ -161,20 +161,37 @@ pub async fn revoke(key_id: String) -> Result<()> {
     Ok(())
 }
 
+/// Every key of a listing answered as `{keys, next_cursor}`. A page can be empty and still have a
+/// next one: the server drops revoked rows after reading it.
+async fn every_page<F, Fut>(base: &str, include_revoked: bool, mut get: F) -> Result<Vec<Value>>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Value>>,
+{
+    let mut keys: Vec<Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = get(page_path(base, include_revoked, cursor.as_deref())).await?;
+        if let Some(items) = page.get("keys").and_then(|v| v.as_array()) {
+            keys.extend(items.iter().cloned());
+        }
+        cursor = page
+            .get("next_cursor")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        if cursor.is_none() {
+            return Ok(keys);
+        }
+    }
+}
+
 // Admin-proxy issuance / management subcommands (reserved for future extension; listed in CLI help)
 pub async fn admin_list_all(include_revoked: bool) -> Result<()> {
-    let client = ApiClient::new()?;
-    let path = if include_revoked {
-        "/api/mvp/admin/api-keys?include_revoked=true"
-    } else {
-        "/api/mvp/admin/api-keys"
-    };
-    let res: Value = client.get_json(path).await?;
-    let keys = res
-        .get("keys")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+    let client = &ApiClient::new()?;
+    let keys = every_page("/api/mvp/admin/api-keys", include_revoked, |path| async move {
+        client.get_json::<Value>(&path).await
+    })
+    .await?;
     if keys.is_empty() {
         println!("(no api keys in system)");
         return Ok(());
@@ -300,7 +317,26 @@ pub async fn admin_create_on_behalf(
 
 #[cfg(test)]
 mod tests {
-    use super::page_path;
+    use super::{every_page, page_path};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn every_page_follows_the_cursor_past_an_empty_page() {
+        let mut asked = Vec::new();
+        let keys = every_page("/k", false, |path| {
+            let page = match asked.len() {
+                0 => json!({"keys": [], "next_cursor": "a"}),
+                1 => json!({"keys": [{"key_id": "one"}], "next_cursor": "b"}),
+                _ => json!({"keys": [{"key_id": "two"}], "next_cursor": null}),
+            };
+            asked.push(path);
+            async move { Ok(page) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(asked, ["/k", "/k?cursor=a", "/k?cursor=b"]);
+        assert_eq!(keys, [json!({"key_id": "one"}), json!({"key_id": "two"})]);
+    }
 
     #[test]
     fn page_path_carries_the_filter_and_the_encoded_cursor() {
