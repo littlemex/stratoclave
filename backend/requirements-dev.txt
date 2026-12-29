@@ -39,7 +39,7 @@ ruff==0.17.8
 # the reserve/settle/release/reap/set-limit lifecycle with Hypothesis against
 # billing/ledger.py (the executable spec of the DynamoDB money logic).
 z3-solver==5.5.0.0
-hypothesis==6.177.1
+hypothesis==6.179.0
 
 # Parses the machine-readable coverage.yaml each workshop scenario carries
 # (scenarios/_schema/coverage.py). Dev/CI only — the workshop tooling never

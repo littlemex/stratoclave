@@ -3,7 +3,7 @@
 # package listed here ends up in the shipped container.
 
 # FastAPI
-fastapi==0.168.3
+fastapi==0.168.5
 uvicorn[standard]==0.58.0
 python-multipart==0.0.37
 
@@ -21,7 +21,7 @@ httpx==0.29.0
 idna==3.22
 
 # AWS
-boto3==1.45.5
+boto3==1.45.8
 # Mints short-lived bearer tokens for the OpenAI-compatible surface on
 # bedrock-runtime (Responses and Chat Completions).
 # `expiry=timedelta(seconds=900)` (mvp/_openai_transport.py's DEFAULT_TOKEN_TTL) keeps
