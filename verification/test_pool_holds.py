@@ -12,6 +12,12 @@ lost calls. The checks:
       it retained brings reserved to zero.
   P5  a call that ended with no usage keeps its reservation until an operator
       resolves it.
+  P6  the caller's key has its own cap: its counter stays consistent, and once
+      every hold has ended it has been charged what the pool was.
+
+A request may have had an earlier attempt that may have been billed (the router
+retried or failed over): a refusal then keeps the hold, and a success is charged
+once.
 """
 from __future__ import annotations
 
@@ -35,6 +41,7 @@ from hypothesis.stateful import (
 
 MODEL = "claude-sonnet-5"
 LIMIT = 300_000  # micro-USD: room for about twenty holds, then refusals
+KEY_CAP = 10**9  # not the binding limit: the pool is what refuses
 
 
 class _Clock:
@@ -60,6 +67,7 @@ class PoolHoldMachine(RuleBasedStateMachine):
         from dynamo.user_tenants import UserTenantsRepository
         from mvp import _pipeline
         from mvp.deps import AuthenticatedUser
+        from mvp.routing import key_budget
 
         getattr(_pipeline, "_sweep_cursor", {}).clear()
         self.clock.offset = 0
@@ -74,14 +82,19 @@ class PoolHoldMachine(RuleBasedStateMachine):
             tenant_id=self.tenant, period=self.period, manual_limit_microusd=LIMIT)
         UserTenantsRepository().ensure(
             user_id=uid, tenant_id=self.tenant, role="user", total_credit=10**12)
+        self.budget_id = f"b-{uuid.uuid4().hex}"
+        key_budget.table().put_item(Item=key_budget.new_budget_item(
+            self.budget_id, KEY_CAP, expires_at=None))
         self.user = AuthenticatedUser(
             user_id=uid, email="v@example.com", org_id=self.tenant, roles=["user"],
-            raw_claims={}, auth_kind="jwt", key_scopes=None, api_key_hash=None)
+            raw_claims={}, auth_kind="jwt", key_scopes=None, api_key_hash=None,
+            key_budget_ids=[self.budget_id])
         self.open = []       # contexts of requests still running
         self.ended = []      # contexts whose request ended, one way or another
         self.charged = {}    # hold_id -> micro-USD charged (0 = released)
         self.lost = set()    # hold ids that ended with no usage
         self.crashed = set()
+        self.key_extra = 0  # what the key was charged over the pool
 
     # -- the code under test ---------------------------------------------
 
@@ -114,6 +127,14 @@ class PoolHoldMachine(RuleBasedStateMachine):
     def _summary(self):
         s = self.budgets.pool_summary(self.tenant, self.period)
         return int(s["pool_reserved_microusd"]), int(s["pool_settled_microusd"])
+
+    def _key_used(self):
+        from mvp.routing import key_budget
+
+        row = key_budget.table().get_item(
+            Key=key_budget.key(self.budget_id), ConsistentRead=True)["Item"]
+        assert row["remaining"] + row["used"] == row["limit_microusd"], "key books"
+        return int(row["used"])
 
     def _rows(self):
         return self.budgets._table.query(
@@ -170,6 +191,35 @@ class PoolHoldMachine(RuleBasedStateMachine):
         ctx = self._take(data)
         self._charge(ctx, lambda: self._hold(ctx).claim_unobserved(status_code=400).run())
         self.ended.append(ctx)
+
+    @staticmethod
+    def _after_a_lost_attempt(ctx):
+        """What the router's callback records when it moves on from an attempt
+        that may have been billed (`mvp.anthropic`)."""
+        ctx.unobserved_attempt = True
+        ctx.key_keeps_reservation = True
+
+    @precondition(lambda self: self.open)
+    @rule(data=st.integers(0, 10**6), out=st.integers(1, 200))
+    def retried_then_answered(self, data, out):
+        from mvp import _money
+
+        ctx = self._take(data)
+        self._after_a_lost_attempt(ctx)
+        reserved_on_key = ctx.key_reserved_microusd
+        usage = _money.Usage(input_tokens=500, output_tokens=out)
+        self._charge(ctx, lambda: self._hold(ctx).claim_settle(usage).run())
+        self.ended.append(ctx)
+        # The key cannot know what the lost attempt cost: it keeps the reservation.
+        self.key_extra += max(reserved_on_key - self.charged[ctx.hold_id], 0)
+
+    @precondition(lambda self: self.open)
+    @rule(data=st.integers(0, 10**6))
+    def retried_then_refused(self, data):
+        ctx = self._take(data)
+        self._after_a_lost_attempt(ctx)
+        self._hold(ctx).claim_unobserved(status_code=400).run()
+        self.lost.add(ctx.hold_id)
 
     def _lose(self, ctx):
         self._hold(ctx).claim_unobserved(
@@ -258,6 +308,8 @@ class PoolHoldMachine(RuleBasedStateMachine):
         # P5: a call with an unknown cost is never refunded by the machinery.
         present = {r["hold_id"] for r in self._rows()}
         assert self.lost <= present | set(self.charged)
+        # P6 (holds): the key's books balance at every step.
+        self._key_used()
 
     def teardown(self):
         """P4."""
@@ -270,7 +322,11 @@ class PoolHoldMachine(RuleBasedStateMachine):
         assert not left, f"{len(left)} holds the sweep never reached"
         for hold_id in self._retained():
             self._resolve(hold_id, release=True)
-        assert self._summary()[0] == 0
+        reserved, settled = self._summary()
+        assert reserved == 0
+        # P6: released, reclaimed and resolved holds left the key as they left the
+        # pool; only an answered request after a lost attempt left the key more.
+        assert self._key_used() == settled + self.key_extra
         _empty_the_tables()
 
 
