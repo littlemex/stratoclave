@@ -22,7 +22,7 @@ import uuid
 import pytest
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError, ReadTimeoutError
-from hypothesis import HealthCheck, settings
+from hypothesis import HealthCheck, Phase, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import (
     RuleBasedStateMachine,
@@ -34,7 +34,7 @@ from hypothesis.stateful import (
 )
 
 MODEL = "claude-sonnet-5"
-LIMIT = 3_000_000  # micro-USD: small enough that admissions are refused
+LIMIT = 300_000  # micro-USD: room for about twenty holds, then refusals
 
 
 class _Clock:
@@ -292,6 +292,11 @@ def test_pool_holds(dynamodb_mock, monkeypatch):
     monkeypatch.setenv("STRATOCLAVE_UNOBSERVED_HOLDS", "1")
     PoolHoldMachine.clock = _Clock()
     monkeypatch.setattr(_pipeline, "time", PoolHoldMachine.clock)
+    # Shrinking a failure takes minutes: off unless asked for.
+    phases = [Phase.explicit, Phase.reuse, Phase.generate]
+    if os.getenv("VERIFY_SHRINK"):
+        phases.append(Phase.shrink)
     run_state_machine_as_test(PoolHoldMachine, settings=settings(
+        phases=phases, report_multiple_bugs=False,
         max_examples=int(os.getenv("VERIFY_EXAMPLES", "12")), stateful_step_count=25, deadline=None, derandomize=True,
         suppress_health_check=list(HealthCheck)))

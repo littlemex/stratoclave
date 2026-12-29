@@ -124,7 +124,7 @@ verify-formal: prove verify-rating verify-models
 # State machines and properties over the money path, the stream relay and the
 # request bounds (verification/README.md). Needs the dev requirements, no AWS.
 verify-models:
-	cd verification && python -m pytest -q
+	cd verification && python3 -m pytest -q
 
 # Stop DynamoDB Local and the gateway, and remove the local DynamoDB volume.
 # Your Bedrock account is never touched by this. Your local ledger, user, and

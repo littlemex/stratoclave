@@ -58,16 +58,16 @@ def test_every_inference_route_has_the_same_body_cap():
     assert main.MAX_INFERENCE_BODY_BYTES >= 10 * 1024 * 1024
 
 
-@pytest.mark.xfail(strict=True, reason="parity pending #421: chat stops at 500 messages")
+@pytest.mark.xfail(strict=True, raises=ValidationError, reason="parity pending #421: chat stops at 500 messages")
 def test_chat_takes_the_counts_messages_takes():
     ChatCompletionsRequest(model="m", messages=_turns(501))
 
 
-@pytest.mark.xfail(strict=True, reason="parity pending #421: input stops at 500 items")
+@pytest.mark.xfail(strict=True, raises=ValidationError, reason="parity pending #421: input stops at 500 items")
 def test_responses_takes_the_counts_messages_takes():
     OpenAIResponsesRequest(model="m", input=_turns(501))
 
 
-@pytest.mark.xfail(strict=True, reason="parity pending #421: input stops at 200,000 characters")
+@pytest.mark.xfail(strict=True, raises=ValidationError, reason="parity pending #421: input stops at 200,000 characters")
 def test_responses_takes_the_sizes_messages_takes():
     OpenAIResponsesRequest(model="m", input="x" * 200_001)
