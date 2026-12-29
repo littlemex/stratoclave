@@ -57,6 +57,11 @@ SETTLED_FINAL = "settled_final"
 
 STATES = (NOT_SUBMITTED, REJECTED_PRE_INFERENCE, SUBMITTED_UNSETTLED, SETTLED_FINAL)
 
+
+class NothingSent(RuntimeError):
+    """We gave up before any attempt reached the transport."""
+
+
 # --- the policy table, which is a decision --------------------------------
 
 #: What a state obliges the pool to keep held.
@@ -242,8 +247,8 @@ def classify_exception(exc: BaseException) -> str:
     Ordered by how far the request got, not by exception type hierarchy, and it
     ends in `SUBMITTED_UNSETTLED` rather than in a guess.
     """
-    # Never written: our own serialiser refused it.
-    if isinstance(exc, ParamValidationError):
+    # Never written: we tried no target, or our own serialiser refused it.
+    if isinstance(exc, (NothingSent, ParamValidationError)):
         return NOT_SUBMITTED
     # Never connected: no socket to the service was established.
     if isinstance(exc, (ConnectTimeoutError, EndpointConnectionError)):
