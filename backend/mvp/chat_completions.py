@@ -248,7 +248,32 @@ def _refuse_non_object_functions(body) -> None:
             _function_of(entry)
 
 
-def _chat_input_chars(body) -> int:
+def _forwarded_extra_chars(body) -> int:
+    """Model input that only the OpenAI-compatible endpoint is sent: it gets the
+    whole request, where Converse gets the converted fields."""
+    values = [getattr(body, name, None)
+              for name in ("response_format", "functions", "prediction")]
+    for m in body.messages:
+        values.append(getattr(m, "refusal", None))
+        values.append(getattr(m, "function_call", None))
+        values.append(getattr(m, "name", None))
+        values.append(getattr(m, "reasoning_content", None))
+        if isinstance(m.content, list):
+            for part in m.content:
+                if isinstance(part, dict):
+                    values.append(part.get("refusal"))
+                    values.append(part.get("file"))
+        # A call with no `function` object (a `custom` one) is not counted above.
+        values.extend(
+            tc for tc in m.tool_calls or []
+            if not (isinstance(tc, dict) and isinstance(tc.get("function"), dict))
+        )
+    return sum(
+        _utf8_len(json.dumps(v, ensure_ascii=False)) for v in values if v is not None
+    )
+
+
+def _chat_input_chars(body, *, whole_request: bool = False) -> int:
     """UTF-8 bytes of input text the reservation is sized from, the unit
     `/v1/messages` counts in."""
     char_count = 0
@@ -277,6 +302,8 @@ def _chat_input_chars(body) -> int:
         char_count += sum(
             _utf8_len(json.dumps(t, ensure_ascii=False)) for t in body.tools
         )
+    if whole_request:
+        char_count += _forwarded_extra_chars(body)
     return char_count
 
 
@@ -711,7 +738,9 @@ def chat_completions(
                 "code": "max_tokens_exceeds_model_limit",
             }})
 
-    char_count = _chat_input_chars(body)
+    char_count = _chat_input_chars(
+        body, whole_request=entry.wire_protocol != "messages"
+    )
     input_est = max(char_count // 3, 0)
     # `max_tokens` defaults to 4096, so it is ALWAYS set; a caller using the modern
     # OpenAI spelling sends `max_completion_tokens`, which arrives as an extra
