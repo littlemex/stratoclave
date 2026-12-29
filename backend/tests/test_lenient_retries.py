@@ -7,7 +7,7 @@ import asyncio
 import pytest
 from botocore.exceptions import ClientError
 
-from mvp import _openai_transport
+from mvp import _openai_transport, provider_outcome
 from mvp.routing import infrarouter as router
 from mvp.routing.types import Chain, RouteRequest, Target
 
@@ -93,9 +93,11 @@ def test_a_target_resting_after_a_throttle_is_still_tried(upstream):
 
 def test_a_target_resting_after_another_failure_still_sheds_load(upstream):
     router._mark_cooldown(TARGET)
-    with pytest.raises(RuntimeError, match="Chain exhausted"):
+    with pytest.raises(RuntimeError, match="Chain exhausted") as refused:
         _route()
     assert upstream["calls"] == 0
+    # Nothing was sent, so nothing may be kept for it.
+    assert provider_outcome.classify_exception(refused.value) == provider_outcome.NOT_SUBMITTED
 
 
 def test_resting_targets_are_each_tried_once_before_any_wait(upstream, monkeypatch):

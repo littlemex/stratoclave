@@ -506,4 +506,5 @@ async def route_stream(req: RouteRequest) -> RoutedStream:
 
     if last_exc:
         raise last_exc
-    raise RuntimeError("Chain exhausted with no attempts")
+    # Every attempt that fails leaves `last_exc`, so here none was made.
+    raise _outcome.NothingSent("Chain exhausted with no attempts")

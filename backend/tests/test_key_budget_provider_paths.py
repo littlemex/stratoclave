@@ -13,6 +13,7 @@ import httpx
 import pytest
 from botocore.exceptions import ClientError, ReadTimeoutError
 
+from mvp.routing import infrarouter
 from mvp.routing import key_budget as kb
 from tests.test_api_key_derive_models import (  # noqa: F401
     USER,
@@ -169,6 +170,8 @@ def test_what_the_key_pays(env, monkeypatch, path, stream, outcome, retention):
     from dynamo import ApiKeysRepository
 
     monkeypatch.setenv("STRATOCLAVE_UNOBSERVED_HOLDS", retention)
+    # A target left resting by an earlier case would be refused without a call.
+    monkeypatch.setattr(infrarouter, "_cooldowns", {})
     item, plain = ApiKeysRepository().create(
         user_id=USER, name="capped", scopes=["messages:send", "responses:send"],
         expires_at=(datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
