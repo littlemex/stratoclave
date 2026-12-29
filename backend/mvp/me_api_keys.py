@@ -54,7 +54,7 @@ import base64
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Optional
+from typing import Annotated, Iterator, Optional
 
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -175,31 +175,57 @@ KEY_PAGE_DEFAULT = 500
 KEY_PAGE_MAX = 1000
 
 
-def page_of_keys(
-    items: list[dict], *, limit: int, cursor: Optional[str]
-) -> tuple[list[dict], Optional[str]]:
-    """`limit` of `items`, newest first, after `cursor`, and the next cursor.
+def _position(item: dict) -> tuple[str, str]:
+    return str(item.get("created_at") or ""), str(item.get("key_id") or "")
+
+
+class KeyPage:
+    """One page of a key listing: `limit` rows, newest first, after `cursor`.
 
     The cursor names the last row returned by its creation time and masked id
     (never the hash: it travels in a URL), so keys made or revoked between two
-    pages move nothing."""
-    def position(item: dict) -> tuple[str, str]:
-        return str(item.get("created_at") or ""), str(item.get("key_id") or "")
+    pages move nothing. Rows are offered newest first, and only the page's own
+    are held."""
 
-    ordered = sorted(items, key=position, reverse=True)
-    if cursor is not None:
+    def __init__(self, *, limit: int, cursor: Optional[str], include_revoked: bool):
+        self.limit, self.include_revoked = limit, include_revoked
+        self.after: Optional[tuple[str, str]] = None
+        self._rows: list[dict] = []
+        if cursor is None:
+            return
         try:
             after = json.loads(base64.urlsafe_b64decode(cursor.encode()))
         except ValueError:
             after = None
         if not (isinstance(after, list) and len(after) == 2
-                and all(isinstance(part, str) for part in after)):
+                and all(isinstance(part, str) for part in after) and after[0]):
             raise HTTPException(status_code=400, detail="invalid cursor")
-        ordered = [it for it in ordered if position(it) < tuple(after)]
-    page = ordered[:limit]
-    if len(ordered) <= limit:
-        return page, None
-    return page, base64.urlsafe_b64encode(json.dumps(position(page[-1])).encode()).decode()
+        self.after = (after[0], after[1])
+
+    def offer(self, row: dict) -> bool:
+        """Take `row` if it belongs. False once no later row can: rows created at
+        one instant arrive in no particular order, so all of them are taken."""
+        if len(self._rows) > self.limit and (
+                _position(row)[0] < _position(self._rows[-1])[0]):
+            return False
+        if ((self.include_revoked or not row.get("revoked_at"))
+                and (self.after is None or _position(row) < self.after)):
+            self._rows.append(row)
+        return True
+
+    def result(self) -> tuple[list[dict], Optional[str]]:
+        ordered = sorted(self._rows, key=_position, reverse=True)
+        page = ordered[:self.limit]
+        if len(ordered) <= self.limit:
+            return page, None
+        cursor = json.dumps(_position(page[-1])).encode()
+        return page, base64.urlsafe_b64encode(cursor).decode()
+
+    def rows_of(self, repo: ApiKeysRepository, user_id: str) -> Iterator[dict]:
+        return repo.iter_by_user(
+            user_id, not_after=None if self.after is None else self.after[0],
+            # the page, the cursor's own row, one more and the one that ends it
+            page_size=self.limit + 3)
 
 
 class CreateApiKeyRequest(BaseModel):
@@ -506,11 +532,16 @@ def list_my_api_keys(
     user: AuthenticatedUser = Depends(require_permission("apikeys:read-self")),
 ) -> ApiKeyList:
     repo = ApiKeysRepository()
-    # One walk for both: the response is paged, the count is of every key.
-    rows = repo.list_by_user(user.user_id, include_revoked=True)
-    active_count = repo.count_active(user.user_id, rows=rows)
-    items = rows if include_revoked else [r for r in rows if not r.get("revoked_at")]
-    items, next_cursor = page_of_keys(items, limit=limit, cursor=cursor)
+    page = KeyPage(limit=limit, cursor=cursor, include_revoked=include_revoked)
+
+    # One walk for both: the count is of every key, and only the page is held.
+    def walk() -> Iterator[dict]:
+        for row in repo.iter_by_user(user.user_id):
+            page.offer(row)
+            yield row
+
+    active_count = repo.count_active(user.user_id, rows=walk())
+    items, next_cursor = page.result()
     return ApiKeyList(
         next_cursor=next_cursor,
         keys=[ApiKeySummary(**api_key_to_public_dict(it)) for it in items],

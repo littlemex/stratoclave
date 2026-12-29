@@ -80,19 +80,19 @@ def test_the_listing_reads_the_keys_once(repo, monkeypatch):
     monkeypatch.setattr("dynamo.api_keys.MAX_ACTIVE_KEYS_PER_USER", 100)
     _make(repo)
     walks = []
-    real = ApiKeysRepository.list_by_user
+    real = ApiKeysRepository.iter_by_user
 
     def counting(self, user_id, **kwargs):
         walks.append(kwargs)
         return real(self, user_id, **kwargs)
 
-    monkeypatch.setattr(ApiKeysRepository, "list_by_user", counting)
+    monkeypatch.setattr(ApiKeysRepository, "iter_by_user", counting)
     monkeypatch.setattr(me_api_keys, "ApiKeysRepository", lambda: repo)
     user = AuthenticatedUser(
         user_id=USER, email="u@example.com", org_id="o", roles=["user"],
         raw_claims={}, auth_kind="jwt", key_scopes=None, api_key_hash=None)
     repo.revoke(repo.list_by_user(USER)[0]["key_hash"], actor_user_id=USER)
-    walks.clear()
+    walks.clear()  # list_by_user walks through iter_by_user too
 
     listing = me_api_keys.list_my_api_keys(include_revoked=False, user=user)
     assert (len(listing.keys), listing.active_count, len(walks)) == (6, 6, 1)

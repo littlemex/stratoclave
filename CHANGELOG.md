@@ -62,6 +62,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 - The `provider_attempt_failed` log line names the tenant, the user and the reserved tokens, so
   a reservation kept after a disconnect can be traced (#407).
+- The admin listing of a user's API keys reads only about a page of rows per request, and the
+  self-service listing holds only its page in memory while it counts the active keys (#463).
 - The two per-user API key listings return at most 500 keys by default (`limit` up to 1000),
   newest first. More follow by `cursor`: `next_cursor` in the body of `/me/api-keys`, the
   `X-Next-Cursor` header on the admin listing. The CLI and web UI follow it; another client
