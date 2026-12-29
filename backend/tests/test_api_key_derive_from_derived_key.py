@@ -125,3 +125,21 @@ def test_a_renewed_key_keeps_the_budget_of_the_one_it_replaces(api_keys_repo, us
                                       expires_at=ws["expires_at"], derivations_remaining=1, ephemeral=True,
                                       replacement_chain_id=ws["key_hash"])
     assert _post(monkeypatch, renewed, RUN) == 429
+
+
+def test_a_lasting_derived_key_cannot_fill_the_owners_cap_of_active_keys_either(
+        api_keys_repo, users_repo, monkeypatch, limits):
+    import core.rate_limit as rl
+
+    monkeypatch.setattr(rl, "API_KEY_DERIVED_CALLER_RATE_LIMIT", "20/hour")
+    monkeypatch.setattr(rl, "API_KEY_DERIVED_OWNER_RATE_LIMIT", "40/hour")
+    monkeypatch.setattr(rl, "API_KEY_DERIVE_RATE_LIMIT", "20/hour")
+    root, _ = _keys(api_keys_repo, users_repo, monkeypatch, children=0)
+    until = _iso(datetime.now(timezone.utc) + timedelta(days=1))
+    lasting, _ = api_keys_repo.derive(parent_key_hash=root["key_hash"], name="lasting", scopes=sorted(SCOPES),
+                                      expires_at=until, derivations_remaining=1, ephemeral=False)
+    child = {"derivations_remaining": 0, "expires_in_minutes": 30, "scopes": ["messages:send"]}
+    assert [_post(monkeypatch, lasting, child) for _ in range(7)] == [201] * 5 + [409] * 2
+    assert _post(monkeypatch, lasting, RUN) == 201
+    # the owner has its five as before: its own key, `lasting`, and three more
+    assert [_post(monkeypatch, root, child) for _ in range(5)] == [201] * 3 + [409] * 2

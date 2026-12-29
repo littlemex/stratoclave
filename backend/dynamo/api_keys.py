@@ -645,7 +645,7 @@ class ApiKeysRepository:
                 return item
         return None
 
-    def count_active(self, user_id: str) -> int:
+    def count_active(self, user_id: str, *, made_by_derived: bool = False) -> int:
         """Count the user's *persistent* active keys.
 
         P1-B: ephemeral wrapper keys (minted by `stratoclave claude`)
@@ -653,6 +653,10 @@ class ApiKeysRepository:
         and carry a short TTL, so counting them against the cap would
         lock humans out of minting their own keys whenever a claude
         session was alive.
+
+        Keys that a derived key derived (two or more ancestors) are a pool of
+        their own, counted with `made_by_derived`: whoever holds a derived key
+        must not be able to take the owner's places (devbox#481).
         """
         now = _now_iso()
         active = 0
@@ -661,6 +665,8 @@ class ApiKeysRepository:
             if expires_at and expires_at <= now:
                 continue
             if it.get("ephemeral"):
+                continue
+            if (len(it.get("ancestor_hashes") or []) >= 2) != made_by_derived:
                 continue
             active += 1
         return active
@@ -994,7 +1000,9 @@ class ApiKeysRepository:
             return None
 
         parent_user_id = str(parent["user_id"])
-        if not ephemeral and self.count_active(parent_user_id) >= MAX_ACTIVE_KEYS_PER_USER:
+        if not ephemeral and self.count_active(
+            parent_user_id, made_by_derived=bool(parent.get("parent_key_hash"))
+        ) >= MAX_ACTIVE_KEYS_PER_USER:
             raise ApiKeyLimitExceededError(
                 f"user {parent_user_id} already has {MAX_ACTIVE_KEYS_PER_USER} "
                 "active api keys"
