@@ -6,7 +6,10 @@ Sits below _budget_flow.run_stream as the invoke_stream callable.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
+
+from botocore.exceptions import ClientError
 from typing import Any, AsyncIterator
 
 from core.logging import get_logger
@@ -27,9 +30,32 @@ from .types import (
 
 logger = get_logger(__name__)
 
+def _positive_int(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, ""))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+# Attempts at one target after an error that may have been billed (a 5xx): few,
+# as each one can cost.
 _MAX_RETRIES_PER_TARGET = 2
-_BASE_DELAY_S = 0.2
-_MAX_DELAY_S = 2.0
+# Attempts at the last available target while it throttles. A throttled call is
+# not billed, so waiting costs time only; `STRATOCLAVE_THROTTLE_MAX_ATTEMPTS=1`
+# gives the failure to the client at once.
+_THROTTLE_MAX_ATTEMPTS = _positive_int("STRATOCLAVE_THROTTLE_MAX_ATTEMPTS", 5)
+_BASE_DELAY_S = 0.5
+_MAX_DELAY_S = 8.0
+
+
+def _is_throttle(exc: Exception) -> bool:
+    return (isinstance(exc, ClientError)
+            and exc.response.get("Error", {}).get("Code") == "ThrottlingException")
+
+
+def _backoff(attempt_n: int) -> float:
+    return min(_BASE_DELAY_S * (2 ** (attempt_n - 1)), _MAX_DELAY_S)
 
 # `_bedrock_clients.py`'s own `READ_TIMEOUT_SECONDS` (120s) is the Bedrock
 # client's documented boundary for the longest plausible silent stretch
@@ -325,13 +351,17 @@ async def route_stream(req: RouteRequest) -> RoutedStream:
     deadline = time.monotonic() + _CHAIN_DEADLINE_S
     last_exc: Exception | None = None
 
-    for target in chain.targets:
+    # A cooldown steers to another target; with none left it must not refuse.
+    all_cooled = all(_is_cooled_down(t) for t in chain.targets)
+
+    for index, target in enumerate(chain.targets):
         if time.monotonic() > deadline:
             break
-        if _is_cooled_down(target):
+        if _is_cooled_down(target) and not all_cooled:
             continue
+        nowhere_else = all(_is_cooled_down(t) for t in chain.targets[index + 1:])
 
-        for attempt_n in range(1, _MAX_RETRIES_PER_TARGET + 1):
+        for attempt_n in range(1, max(_MAX_RETRIES_PER_TARGET, _THROTTLE_MAX_ATTEMPTS) + 1):
             if time.monotonic() > deadline:
                 break
 
@@ -388,6 +418,12 @@ async def route_stream(req: RouteRequest) -> RoutedStream:
                 if disposition == Disposition.FATAL:
                     raise
 
+                if (nowhere_else and _is_throttle(e) and attempt_n < _THROTTLE_MAX_ATTEMPTS
+                        and time.monotonic() + _backoff(attempt_n) < deadline):
+                    await asyncio.sleep(_backoff(attempt_n))
+                    last_exc = e
+                    continue
+
                 if disposition == Disposition.FAILOVER:
                     _mark_cooldown(target)
                     last_exc = e
@@ -395,8 +431,7 @@ async def route_stream(req: RouteRequest) -> RoutedStream:
 
                 if disposition == Disposition.RETRY_SAME:
                     if attempt_n < _MAX_RETRIES_PER_TARGET:
-                        delay = min(_BASE_DELAY_S * (2 ** (attempt_n - 1)), _MAX_DELAY_S)
-                        await asyncio.sleep(delay)
+                        await asyncio.sleep(_backoff(attempt_n))
                         last_exc = e
                         continue
                     else:

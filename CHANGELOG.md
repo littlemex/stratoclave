@@ -34,6 +34,15 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ## [Unreleased]
 
+### Changed
+
+- A streamed `/v1/messages` request whose only available model target is throttled is retried
+  with back-off (up to `STRATOCLAVE_THROTTLE_MAX_ATTEMPTS`, default 5, waiting 0.5 to 8 s)
+  instead of failing at once, and a target resting after a failure is still tried when there is
+  no other. Server errors are retried as often as before.
+- A non-streaming call over the OpenAI-compatible transport may take 100 s by default (was 50;
+  `OPENAI_TRANSPORT_NONSTREAM_READ_TIMEOUT_SECONDS`).
+
 ### Security
 
 - A key that was itself derived no longer spends its owner's derive limit or replace backstop, an

@@ -896,6 +896,13 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     ...(process.env.STREAM_PING_INTERVAL_SECONDS
       ? { STREAM_PING_INTERVAL_SECONDS: process.env.STREAM_PING_INTERVAL_SECONDS }
       : {}),
+    // Upstream patience, when an operator sets it (docs/DEPLOYMENT.md).
+    ...Object.fromEntries(
+      [
+        'STRATOCLAVE_THROTTLE_MAX_ATTEMPTS',
+        'OPENAI_TRANSPORT_NONSTREAM_READ_TIMEOUT_SECONDS',
+      ].flatMap((name) => (process.env[name] ? [[name, process.env[name] as string]] : [])),
+    ),
     STREAM_MAX_SECONDS:
       process.env.STREAM_MAX_SECONDS ||
       (cloudfrontOriginMode === 'apigw' ? String(APIGW_STREAM_MAX_SECONDS) : '0'),
