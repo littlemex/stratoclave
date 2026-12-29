@@ -96,6 +96,35 @@ def read_limit_microusd(budget_id: str) -> Optional[int]:
     return None if item is None else int(item["limit_microusd"])
 
 
+def set_limit(budget_id: str, limit_microusd: int) -> Optional[tuple[int, int]]:
+    """Change a cap. `(previous limit, used)`, or `None` if the counter is gone.
+
+    `remaining` moves by the difference, so reservations made or ended while this
+    runs are kept. A cap below what is used or held refuses until raised."""
+    for attempt in range(_ATTEMPTS):
+        item = table().get_item(Key=key(budget_id), ConsistentRead=True).get("Item")
+        if item is None:
+            return None
+        old = int(item["limit_microusd"])
+        try:
+            new = table().update_item(
+                Key=key(budget_id),
+                UpdateExpression="SET limit_microusd = :new ADD remaining :d",
+                ConditionExpression="limit_microusd = :old",
+                ExpressionAttributeValues={
+                    ":new": int(limit_microusd), ":old": old,
+                    ":d": int(limit_microusd) - old},
+                ReturnValues="ALL_NEW",
+            )["Attributes"]
+            return old, int(new["used"])
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") not in (
+                    "ConditionalCheckFailedException", "TransactionConflictException"):
+                raise
+        time.sleep(random.uniform(0.5, 1.0) * min(1.0, 0.05 * 2 ** attempt))
+    raise RuntimeError("key budget is too busy to change; try again")
+
+
 def reservation_key(budget_id: str, reservation_id: str) -> dict[str, str]:
     return {"pk": f"KEYBUDGET#{budget_id}", "sk": f"RSV#{reservation_id}"}
 
