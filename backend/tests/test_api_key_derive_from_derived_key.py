@@ -74,3 +74,54 @@ def test_a_short_lived_derived_key_makes_only_short_lived_ones(api_keys_repo, us
     _, (ws,) = _keys(api_keys_repo, users_repo, monkeypatch)
     lasting = {"derivations_remaining": 0, "expires_in_minutes": 30, "scopes": ["messages:send"]}
     assert _post(monkeypatch, ws, lasting) == 403
+
+
+def test_a_derived_key_the_replica_has_not_seen_yet_spends_nothing_of_the_owners(
+        api_keys_repo, users_repo, monkeypatch, limits):
+    """Authentication reads consistently; an eventually consistent read here could miss a just-made key, which
+    then counted as the owner's own."""
+    from dynamo.api_keys import ApiKeysRepository
+
+    root, (ws,) = _keys(api_keys_repo, users_repo, monkeypatch)
+    real = ApiKeysRepository.get_by_hash
+    monkeypatch.setattr(ApiKeysRepository, "get_by_hash",
+                        lambda self, h, consistent=False: real(self, h, consistent=True) if consistent else None)
+    for _ in range(6):
+        _post(monkeypatch, ws, RUN)
+    monkeypatch.setattr(ApiKeysRepository, "get_by_hash", real)
+    assert [_post(monkeypatch, root, RUN) for _ in range(3)] == [201, 201, 201]
+
+
+def test_a_caller_that_is_not_there_spends_nothing(api_keys_repo, users_repo, monkeypatch, limits):
+    root, _ = _keys(api_keys_repo, users_repo, monkeypatch, children=0)
+    gone = {**root, "key_hash": "0" * 64}
+    assert [_post(monkeypatch, gone, RUN) for _ in range(6)] == [401] * 6
+    assert [_post(monkeypatch, root, RUN) for _ in range(3)] == [201, 201, 201]
+
+
+def test_keys_that_cannot_derive_spend_nothing_of_the_shared_budget(api_keys_repo, users_repo, monkeypatch, limits):
+    root, (ws, other) = _keys(api_keys_repo, users_repo, monkeypatch, children=2)
+    until = _iso(datetime.now(timezone.utc) + timedelta(minutes=30))
+    for i in range(4):
+        leaf, _ = api_keys_repo.derive(parent_key_hash=ws["key_hash"], name=f"leaf{i}", scopes=sorted(SCOPES),
+                                       expires_at=until, derivations_remaining=0, ephemeral=True)
+        assert [_post(monkeypatch, leaf, RUN) for _ in range(3)] == [403] * 3
+    assert _post(monkeypatch, other, RUN) == 201
+
+
+def test_one_refused_at_its_own_budget_spends_nothing_of_the_shared_one(api_keys_repo, users_repo, monkeypatch, limits):
+    _, (first, second, third) = _keys(api_keys_repo, users_repo, monkeypatch, children=3)
+    for _ in range(9):
+        _post(monkeypatch, first, RUN)
+    assert [_post(monkeypatch, second, RUN) for _ in range(2)] == [201, 201]
+    assert _post(monkeypatch, third, RUN) == 201
+
+
+def test_a_renewed_key_keeps_the_budget_of_the_one_it_replaces(api_keys_repo, users_repo, monkeypatch, limits):
+    root, (ws,) = _keys(api_keys_repo, users_repo, monkeypatch)
+    for _ in range(2):
+        assert _post(monkeypatch, ws, RUN) == 201
+    renewed, _ = api_keys_repo.derive(parent_key_hash=root["key_hash"], name="ws-renewed", scopes=sorted(SCOPES),
+                                      expires_at=ws["expires_at"], derivations_remaining=1, ephemeral=True,
+                                      replacement_chain_id=ws["key_hash"])
+    assert _post(monkeypatch, renewed, RUN) == 429

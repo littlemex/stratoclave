@@ -940,10 +940,25 @@ def derive_my_api_key(
     #
     # devbox#481: which budgets these are depends on the calling key itself,
     # so it is read first. A caller that was derived never touches the owner's.
+    # Read consistently, as authentication does: a key made a moment ago and not
+    # yet on the replica would otherwise count as the owner's own. No row, no
+    # budget spent.
     repo = ApiKeysRepository()
-    parent = repo.get_by_hash(user.api_key_hash)
-    derived_caller = parent is not None and bool(parent.get("parent_key_hash"))
+    parent = repo.get_by_hash(user.api_key_hash, consistent=True)
+    if parent is None:
+        # The caller's own key vanished between authenticating this request
+        # and this read -- same opaque shape every other "the credential
+        # that got me here is no longer good" case in this module uses.
+        raise HTTPException(status_code=401, detail="Invalid API key")
+    derived_caller = bool(parent.get("parent_key_hash"))
     if derived_caller:
+        # A derived key that cannot derive is refused before it spends the
+        # budget it shares with the owner's other derived callers.
+        if int(parent.get("derivations_remaining") or 0) <= 0:
+            raise HTTPException(
+                status_code=403,
+                detail="this key has no derivations_remaining",
+            )
         check_derived_caller_rate_limit(
             user.user_id, str(parent.get("replacement_chain_id") or parent["key_hash"])
         )
@@ -959,12 +974,6 @@ def derive_my_api_key(
             status_code=403,
             detail="an ephemeral derived key may only derive ephemeral keys",
         )
-
-    if parent is None:
-        # The caller's own key vanished between authenticating this request
-        # and this read -- same opaque shape every other "the credential
-        # that got me here is no longer good" case in this module uses.
-        raise HTTPException(status_code=401, detail="Invalid API key")
 
     # littlemex/devbox Issue #139: resolve and validate the key being REPLACED, if any, as
     # early as possible (right after the owner-wide backstop above, before
