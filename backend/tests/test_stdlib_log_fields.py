@@ -188,3 +188,27 @@ def test_more_shapes_a_secret_arrives_in(root_handler, extra):
 def test_a_short_token_of_letters_is_still_a_credential(root_handler):
     assert "AbCdEfGhIjKl" not in _line(
         root_handler, "e", {"error": "sent Bearer AbCdEfGhIj-Kl"}).replace("-", "")
+
+
+@pytest.mark.parametrize("text", [
+    "Authorization: Basic dXNlcjpodW50ZXIyLXBhc3M=",
+    "sent basic dXNlcjpodW50ZXIyLXBhc3M= to it",
+    "login?password=hunter2-pass&x=1",
+    '{"password": "hunter2-pass"}',
+    "PASSWORD=hunter2-pass",
+    "aws_session_token=hunter2-pass-abcdef",
+    "client_secret: hunter2-pass-abcdef",
+    "{b'api_key': b'hunter2-pass-abcdef'}",
+    'api_key=b"hunter2-pass-abcdef"',
+])
+def test_the_remaining_shapes_in_free_text(root_handler, text):
+    line = _line(root_handler, "e", {"error": text})
+    assert "hunter2" not in line and "dXNlcjpodW50ZXIy" not in line
+
+
+@pytest.mark.parametrize("text", [
+    "basic validation failed", "use Basic authentication here",
+    "Invalid password: must contain a digit", "the password was rejected",
+])
+def test_prose_about_credentials_is_kept(root_handler, text):
+    assert json.loads(_line(root_handler, "e", {"error": text}))["error"] == text

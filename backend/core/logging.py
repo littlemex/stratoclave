@@ -3,6 +3,7 @@ Logging Configuration
 
 Structured logging with structlog
 """
+import base64
 import hashlib
 import json
 import logging
@@ -136,9 +137,16 @@ _BEARER = re.compile(r"(?i)\bbearer(?:\s+|%20|\+)([A-Za-z0-9._~+/=%-]{8,})")
 # `x-api-key: value`, `ANTHROPIC_API_KEY=value` and the like written inside a
 # message, also in JSON that was escaped into a string.
 _KEY_IN_TEXT = re.compile(
-    r"(?i)((?:api[-_]?key|secret[-_]access[-_]key)[\\\"']{0,4}\s{0,8}"
-    r"(?:[:=]|%3D|%3A)\s{0,8}[\\\"']{0,4})"
+    r"(?i)((?:api[-_]?key|secret[-_]access[-_]key|session[-_]token|client[-_]secret)"
+    r"[\\\"']{0,4}\s{0,8}(?:[:=]|%3D|%3A)\s{0,8}(?:b(?=[\\\"']))?[\\\"']{0,4})"
     r"[^\s\\\"',;&]{8,}")
+# A password of any length, after `=` or as a quoted field: "password: ..." alone
+# is as often a sentence about passwords.
+_PASSWORD_IN_TEXT = re.compile(
+    r"(?i)((?:password|passwd)(?:[\\\"']{0,4}\s{0,8}(?:=|%3D)\s{0,8}[\\\"']{0,4}"
+    r"|[\\\"']{1,4}\s{0,8}:\s{0,8}b?[\\\"']{1,4}))[^\s\\\"',;&]+")
+# "Basic <base64 of user:password>"; the decoding is what tells it from prose.
+_BASIC = re.compile(r"(?i)\bbasic(?:\s+|%20|\+)([A-Za-z0-9+/]{8,}={0,2})")
 # Words that follow "bearer" in prose. Anything else is taken for a credential.
 _BEARER_PROSE = frozenset(
     {"authentication", "authorization", "credential", "credentials", "token-based"})
@@ -155,9 +163,20 @@ def _redact_bearer(match: re.Match) -> str:
     return "Bearer ***REDACTED***"
 
 
+def _redact_basic(match: re.Match) -> str:
+    token = match[1]
+    try:
+        decoded = base64.b64decode(token + "=" * (-len(token) % 4), validate=True)
+    except ValueError:
+        return match[0]
+    return "Basic ***REDACTED***" if b":" in decoded else match[0]
+
+
 def _scrub(text: str) -> str:
     text = _BEARER.sub(_redact_bearer, text)
+    text = _BASIC.sub(_redact_basic, text)
     text = _KEY_IN_TEXT.sub(r"\1***REDACTED***", text)
+    text = _PASSWORD_IN_TEXT.sub(r"\1***REDACTED***", text)
     text = _URL_PASSWORD.sub(r"\1***REDACTED***@", text)
     return _ADDRESS.sub(
         lambda m: "pii:" + hashlib.sha256(m[0].encode("utf-8", "ignore")).hexdigest()[:8],
