@@ -177,7 +177,9 @@ Table design (iac/lib/dynamodb-stack.ts):
     updated_at: str (ISO)
 
 Constraints:
-  - Maximum 5 active keys per user (revoked_at is None and expires_at > now)
+  - At most 50 active keys per user by default (revoked_at is None and
+    expires_at > now; STRATOCLAVE_MAX_ACTIVE_KEYS_PER_USER), and 5 more made by
+    derived keys
   - Revocation is logical (sets revoked_at, does not delete the row)
 
 Idle timeout (separate from the absolute `expires_at`):
@@ -205,6 +207,7 @@ Idle timeout (separate from the absolute `expires_at`):
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import secrets
 import time
@@ -228,8 +231,14 @@ def _max_active_keys() -> int:
     try:
         value = int(os.getenv(MAX_ACTIVE_KEYS_ENV, ""))
     except ValueError:
-        return _MAX_ACTIVE_KEYS_DEFAULT
-    return value if value > 0 else _MAX_ACTIVE_KEYS_DEFAULT
+        value = 0
+    if value > 0:
+        return value
+    if os.getenv(MAX_ACTIVE_KEYS_ENV):
+        logging.getLogger(__name__).warning(
+            "%s is not a positive integer; using %d",
+            MAX_ACTIVE_KEYS_ENV, _MAX_ACTIVE_KEYS_DEFAULT)
+    return _MAX_ACTIVE_KEYS_DEFAULT
 
 
 MAX_ACTIVE_KEYS_PER_USER = _max_active_keys()
@@ -678,7 +687,7 @@ class ApiKeysRepository:
         URL — it is already shown in the admin UI next to every key —
         and we Query the existing `user-id-index` GSI instead.
 
-        Linear over the user's own keys (≤ 5 active + a few revoked)
+        Linear over the user's own keys (the active cap plus revoked ones)
         so the cost is bounded.
         """
         for item in self.list_by_user(user_id, include_revoked=True):
@@ -1286,7 +1295,7 @@ class ApiKeysRepository:
             force a human login, confirmed against that route's own
             unconditional guard).
 
-        Rate limiting (at most 10 rotations per lineage per hour,
+        Rate limiting (at most 60 rotations per lineage per hour by default,
         Decision A) is the ROUTE's job (`mvp/me_api_keys.py`, via
         `core.rate_limit.check_rotation_rate_limit`), not this method's --
         a 429 is a request-volume throttle, a different kind of refusal

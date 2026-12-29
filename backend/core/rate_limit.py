@@ -248,7 +248,7 @@ SSO_EXCHANGE_RATE_LIMIT = os.getenv("SSO_EXCHANGE_RATE_LIMIT", "20/minute")
 # unrelated users' inference in the same tenant (503/402). 60/minute is generous
 # for legitimate programmatic use while bounding the contention burst well under
 # the ~20-way concurrency the reserve CAS was tuned for.
-BILLING_WRITE_RATE_LIMIT = os.getenv("BILLING_WRITE_RATE_LIMIT", "600/minute")
+BILLING_WRITE_RATE_LIMIT = os.getenv("BILLING_WRITE_RATE_LIMIT", "60/minute")
 
 # Decision A (coordinator + Fable 5.2, 2026-12-22): at most 10 self-service
 # API-key rotations per LINEAGE per hour (see `mvp/me_api_keys.py::
@@ -305,7 +305,7 @@ def check_derive_rate_limit(user_id: str) -> None:
 # different threat shape from `check_derive_rate_limit` above -- it mints
 # no NEW lineage, since `mvp/me_api_keys.py::derive_my_api_key` requires the
 # named `replaces_key_id` to already be a direct, ephemeral child of the
-# calling key before this bucket is even reached. The owner-wide 30/hour
+# calling key before this bucket is even reached. The owner-wide
 # mint budget would otherwise be shared across every concurrently-running
 # job this owner has, and does not scale with job count -- bucketing
 # replacement by a stable per-chain identifier instead gives EACH job its

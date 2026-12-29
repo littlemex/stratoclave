@@ -632,7 +632,7 @@ recorded_at                  tenant_name                         model_id       
 
 ## `api-key`
 
-Long-lived API keys (`sk-stratoclave-...`) let you authenticate non-interactive clients such as Claude Desktop Cowork, CI scripts, or custom SDK integrations. Each user may hold up to a deployment-configured maximum (default: 5 active keys).
+Long-lived API keys (`sk-stratoclave-...`) let you authenticate non-interactive clients such as Claude Desktop Cowork, CI scripts, or custom SDK integrations. Each user may hold up to a deployment-configured maximum (default: 50 active keys).
 
 ### `api-key create`
 

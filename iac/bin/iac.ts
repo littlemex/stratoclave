@@ -896,17 +896,22 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     ...(process.env.STREAM_PING_INTERVAL_SECONDS
       ? { STREAM_PING_INTERVAL_SECONDS: process.env.STREAM_PING_INTERVAL_SECONDS }
       : {}),
-    // Limits on API keys and pool billing writes, when an operator sets them
-    // (backend defaults otherwise; docs/DEPLOYMENT.md).
+    // Limits on API keys and pool billing writes, from CDK context so a tightened
+    // figure survives the next deploy (backend defaults otherwise; DEPLOYMENT.md).
     ...Object.fromEntries(
-      [
-        'STRATOCLAVE_MAX_ACTIVE_KEYS_PER_USER',
-        'STRATOCLAVE_API_KEY_DERIVE_RATE_LIMIT',
-        'STRATOCLAVE_API_KEY_REPLACE_RATE_LIMIT',
-        'STRATOCLAVE_API_KEY_REPLACE_OWNER_RATE_LIMIT',
-        'STRATOCLAVE_API_KEY_ROTATE_RATE_LIMIT',
-        'BILLING_WRITE_RATE_LIMIT',
-      ].flatMap((name) => (process.env[name] ? [[name, process.env[name] as string]] : [])),
+      Object.entries({
+        STRATOCLAVE_MAX_ACTIVE_KEYS_PER_USER: 'maxActiveKeysPerUser',
+        STRATOCLAVE_API_KEY_DERIVE_RATE_LIMIT: 'apiKeyDeriveRateLimit',
+        STRATOCLAVE_API_KEY_REPLACE_RATE_LIMIT: 'apiKeyReplaceRateLimit',
+        STRATOCLAVE_API_KEY_REPLACE_OWNER_RATE_LIMIT: 'apiKeyReplaceOwnerRateLimit',
+        STRATOCLAVE_API_KEY_ROTATE_RATE_LIMIT: 'apiKeyRotateRateLimit',
+        STRATOCLAVE_API_KEY_DERIVED_CALLER_RATE_LIMIT: 'apiKeyDerivedCallerRateLimit',
+        STRATOCLAVE_API_KEY_DERIVED_OWNER_RATE_LIMIT: 'apiKeyDerivedOwnerRateLimit',
+        BILLING_WRITE_RATE_LIMIT: 'billingWriteRateLimit',
+      }).flatMap(([name, key]) => {
+        const value = app.node.tryGetContext(key) as string | number | undefined;
+        return value ? [[name, String(value)]] : [];
+      }),
     ),
     STREAM_MAX_SECONDS:
       process.env.STREAM_MAX_SECONDS ||

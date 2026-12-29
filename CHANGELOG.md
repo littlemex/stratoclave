@@ -39,8 +39,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 - Defaults that stopped ordinary work are more generous, and each can be tightened by the named
   variable: active API keys per user 5 to 50 (`STRATOCLAVE_MAX_ACTIVE_KEYS_PER_USER`), key
   derivations 30 to 300 an hour per owner, replacements of one derived key 12 to 60 an hour,
-  rotations 10 to 60 an hour, pool billing writes 60 to 600 a minute. Spending limits, sign-in
-  rate limits and the limits on derived keys are unchanged.
+  rotations 10 to 60 an hour. Spending limits, sign-in and billing-write rate limits and the
+  limits on derived keys are unchanged.
 
 ### Security
 
