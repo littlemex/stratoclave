@@ -177,7 +177,9 @@ Table design (iac/lib/dynamodb-stack.ts):
     updated_at: str (ISO)
 
 Constraints:
-  - Maximum 5 active keys per user (revoked_at is None and expires_at > now)
+  - At most 50 active keys per user by default (revoked_at is None and
+    expires_at > now; STRATOCLAVE_MAX_ACTIVE_KEYS_PER_USER), and 5 more made by
+    derived keys
   - Revocation is logical (sets revoked_at, does not delete the row)
 
 Idle timeout (separate from the absolute `expires_at`):
@@ -205,6 +207,7 @@ Idle timeout (separate from the absolute `expires_at`):
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import secrets
 import time
@@ -219,7 +222,29 @@ from botocore.exceptions import ClientError, ConnectionError as BotoConnectionEr
 from .client import get_dynamodb_resource
 
 
-MAX_ACTIVE_KEYS_PER_USER = 5
+MAX_ACTIVE_KEYS_ENV = "STRATOCLAVE_MAX_ACTIVE_KEYS_PER_USER"
+_MAX_ACTIVE_KEYS_DEFAULT = 50
+
+
+def _max_active_keys() -> int:
+    """The owner's cap of active keys: a positive integer, else the default."""
+    try:
+        value = int(os.getenv(MAX_ACTIVE_KEYS_ENV, ""))
+    except ValueError:
+        value = 0
+    if value > 0:
+        return value
+    if os.getenv(MAX_ACTIVE_KEYS_ENV):
+        logging.getLogger(__name__).warning(
+            "%s is not a positive integer; using %d",
+            MAX_ACTIVE_KEYS_ENV, _MAX_ACTIVE_KEYS_DEFAULT)
+    return _MAX_ACTIVE_KEYS_DEFAULT
+
+
+MAX_ACTIVE_KEYS_PER_USER = _max_active_keys()
+# Keys made by derived keys are counted apart (devbox#481). That cap guards the
+# owner against whoever holds a derived key, and stays small.
+MAX_ACTIVE_DERIVED_KEYS_PER_USER = 5
 KEY_PREFIX = "sk-stratoclave-"
 # Length of the random portion (excluding the prefix). 32 bytes base58 ≈ 43 chars,
 # but 32 base64url chars provide sufficient entropy (192 bits).
@@ -662,7 +687,7 @@ class ApiKeysRepository:
         URL — it is already shown in the admin UI next to every key —
         and we Query the existing `user-id-index` GSI instead.
 
-        Linear over the user's own keys (≤ 5 active + a few revoked)
+        Linear over the user's own keys (the active cap plus revoked ones)
         so the cost is bounded.
         """
         for item in self.list_by_user(user_id, include_revoked=True):
@@ -1032,11 +1057,13 @@ class ApiKeysRepository:
             return None
 
         parent_user_id = str(parent["user_id"])
+        by_derived = bool(parent.get("parent_key_hash"))
+        cap = MAX_ACTIVE_DERIVED_KEYS_PER_USER if by_derived else MAX_ACTIVE_KEYS_PER_USER
         if not ephemeral and self.count_active(
-            parent_user_id, made_by_derived=bool(parent.get("parent_key_hash"))
-        ) >= MAX_ACTIVE_KEYS_PER_USER:
+            parent_user_id, made_by_derived=by_derived
+        ) >= cap:
             raise ApiKeyLimitExceededError(
-                f"user {parent_user_id} already has {MAX_ACTIVE_KEYS_PER_USER} "
+                f"user {parent_user_id} already has {cap} "
                 "active api keys"
             )
 
@@ -1268,7 +1295,7 @@ class ApiKeysRepository:
             force a human login, confirmed against that route's own
             unconditional guard).
 
-        Rate limiting (at most 10 rotations per lineage per hour,
+        Rate limiting (at most 60 rotations per lineage per hour by default,
         Decision A) is the ROUTE's job (`mvp/me_api_keys.py`, via
         `core.rate_limit.check_rotation_rate_limit`), not this method's --
         a 429 is a request-volume throttle, a different kind of refusal

@@ -72,6 +72,7 @@ from dynamo import (
     ApiKeyLimitExceededError,
     ApiKeyNotFoundError,
     ApiKeysRepository,
+    MAX_ACTIVE_DERIVED_KEYS_PER_USER,
     MAX_ACTIVE_KEYS_PER_USER,
     MAX_DERIVATION_DEPTH_CEILING,
     api_key_to_public_dict,
@@ -173,6 +174,9 @@ class ApiKeyList(BaseModel):
 # #463: large enough that nearly every owner's keys fit in one response.
 KEY_PAGE_DEFAULT = 500
 KEY_PAGE_MAX = 1000
+# Rows asked of the table at a time, however small the page: rows the filter
+# drops (revoked ones) would otherwise cost a round trip every few.
+KEY_QUERY_MIN = 100
 
 
 def _position(item: dict) -> tuple[str, str]:
@@ -225,7 +229,7 @@ class KeyPage:
         return repo.iter_by_user(
             user_id, not_after=None if self.after is None else self.after[0],
             # the page, the cursor's own row, one more and the one that ends it
-            page_size=self.limit + 3)
+            page_size=max(self.limit + 3, KEY_QUERY_MIN))
 
 
 class CreateApiKeyRequest(BaseModel):
@@ -809,8 +813,8 @@ def refresh_my_api_key(
     repo = ApiKeysRepository()
     attempted = repo.get_by_hash(user.api_key_hash)
     if attempted and attempted.get("lineage_id"):
-        # Decision A (coordinator + Fable 5.2, 2026-12-22): at most 10
-        # rotations per LINEAGE per hour, not per key_hash -- the
+        # Decision A (coordinator + Fable 5.2, 2026-12-22): rotations are
+        # limited per LINEAGE per hour, not per key_hash -- the
         # key_hash changes on every rotation, so limiting by it would
         # reset to a fresh bucket each time, the one case this exists to
         # bound (a leaker who holds the tip burning through rotations
@@ -1284,7 +1288,9 @@ def derive_my_api_key(
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
             status_code=409,
-            detail=f"active api key limit ({MAX_ACTIVE_KEYS_PER_USER}) reached: {e}",
+            detail="active api key limit "
+            f"({MAX_ACTIVE_DERIVED_KEYS_PER_USER if derived_caller else MAX_ACTIVE_KEYS_PER_USER})"
+            f" reached: {e}",
         )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))

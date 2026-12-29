@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 pytest.importorskip("moto")
 
 from dynamo import ApiKeysRepository  # noqa: E402
+from mvp import me_api_keys  # noqa: E402
 
 USER = "u-463"
 MINE, THEIRS = "/api/mvp/me/api-keys", f"/api/mvp/admin/users/{USER}/api-keys"
@@ -153,6 +154,7 @@ def _rows_read(monkeypatch):
 
 
 def test_the_admin_listing_reads_about_a_page_not_every_key(client, monkeypatch):
+    monkeypatch.setattr(me_api_keys, "KEY_QUERY_MIN", 1)  # pages as small as asked
     ids = _make(30)
     read = _rows_read(monkeypatch)
     r = client.get(THEIRS, params={"limit": 3})
@@ -169,3 +171,12 @@ def test_keys_made_at_the_same_instant_are_each_listed_once(client, url, monkeyp
     pages = _walk(client, url, limit=3)
     assert [len(p) for p in pages] == [3, 3, 3, 2]
     assert sorted(k for p in pages for k in p) == sorted(ids)
+
+
+def test_a_small_page_over_revoked_keys_does_not_query_row_by_row(client, monkeypatch):
+    """`limit=1` with many revoked rows would otherwise take a query every 4 rows."""
+    live = _make(41, revoked_every=1)
+    assert live == []
+    read = _rows_read(monkeypatch)
+    assert client.get(THEIRS, params={"limit": 1}).json() == []
+    assert len(read) == 1 and sum(read) == 41

@@ -693,6 +693,11 @@ class Hold:
                     "reservation_returned": returnable,
                     "hold_id": self.hold_id,
                     "model_id": self.model_id,
+                    # #407: whose budget a kept reservation stays against, and
+                    # how much: a tenant without a pool has no list of them.
+                    "tenant_id": self.tenant_id,
+                    "user_id": getattr(self.user, "user_id", None),
+                    "reservation_tokens": self.reservation,
                     "error_class": type(exc).__name__ if exc is not None else None,
                     "upstream_status": status_code,
                 },

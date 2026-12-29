@@ -896,10 +896,18 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     ...(process.env.STREAM_PING_INTERVAL_SECONDS
       ? { STREAM_PING_INTERVAL_SECONDS: process.env.STREAM_PING_INTERVAL_SECONDS }
       : {}),
-    // Upstream patience, from CDK context so a tightened figure survives the next
-    // deploy (backend defaults otherwise; DEPLOYMENT.md).
+    // Limits on API keys, pool billing writes and upstream patience, from CDK context so a tightened
+    // figure survives the next deploy (backend defaults otherwise; DEPLOYMENT.md).
     ...Object.fromEntries(
       Object.entries({
+        STRATOCLAVE_MAX_ACTIVE_KEYS_PER_USER: 'maxActiveKeysPerUser',
+        STRATOCLAVE_API_KEY_DERIVE_RATE_LIMIT: 'apiKeyDeriveRateLimit',
+        STRATOCLAVE_API_KEY_REPLACE_RATE_LIMIT: 'apiKeyReplaceRateLimit',
+        STRATOCLAVE_API_KEY_REPLACE_OWNER_RATE_LIMIT: 'apiKeyReplaceOwnerRateLimit',
+        STRATOCLAVE_API_KEY_ROTATE_RATE_LIMIT: 'apiKeyRotateRateLimit',
+        STRATOCLAVE_API_KEY_DERIVED_CALLER_RATE_LIMIT: 'apiKeyDerivedCallerRateLimit',
+        STRATOCLAVE_API_KEY_DERIVED_OWNER_RATE_LIMIT: 'apiKeyDerivedOwnerRateLimit',
+        BILLING_WRITE_RATE_LIMIT: 'billingWriteRateLimit',
         STRATOCLAVE_THROTTLE_MAX_ATTEMPTS: 'throttleMaxAttempts',
         OPENAI_TRANSPORT_NONSTREAM_READ_TIMEOUT_SECONDS: 'openaiNonstreamReadTimeoutSeconds',
       }).flatMap(([name, key]) => {

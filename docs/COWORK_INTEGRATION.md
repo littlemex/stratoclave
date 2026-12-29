@@ -192,7 +192,7 @@ Cowork uses Server-Sent Events (`Accept: text/event-stream`). Stratoclave sets `
 - **Plaintext is never retained server-side.** Only a SHA-256 hash is stored. A leaked database does not leak any API keys.
 - **Revocation is immediate.** The next request to arrive after a revoke is rejected with `401`.
 - **Scope narrowing.** Issue keys with the minimum scopes you need (`messages:send` is usually enough; add `usage:read-self` only if the client needs to query its own usage). Scope narrowing also means that if the owning user is demoted, the key immediately stops being able to do anything the owner cannot do any more.
-- **Per-user active-key limit.** Each user is capped at five active (not revoked, not expired) keys. Revoke before re-issuing if you are near the limit.
+- **Per-user active-key limit.** Each user is capped at 50 active (not revoked, not expired) keys by default. Revoke before re-issuing if you are near the limit.
 - **Blast radius.** A leaked key can only burn the owning user's credit, bounded by the tenant's default credit and any per-user override. The audit log (`api_key_created`, `api_key_revoked`) preserves the full issuance and revocation history.
 - **Delegated issuance.** Admins can issue keys on behalf of another user via `POST /api/mvp/admin/users/{user_id}/api-keys`. The audit log records both the actor and the `on_behalf_of` user. See [ADMIN_GUIDE.md -> API keys](ADMIN_GUIDE.md#api-keys).
 
