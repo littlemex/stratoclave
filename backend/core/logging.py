@@ -3,12 +3,41 @@ Logging Configuration
 
 Structured logging with structlog
 """
+import hashlib
+import json
 import logging
+import math
+import re
 import sys
+from datetime import datetime, timezone
 from typing import Any
 
 import structlog
 from structlog.types import EventDict, Processor
+
+
+#: Field names whose value is never written.
+REDACT_KEYS = frozenset({
+    "auth_token",
+    "token",
+    "access_token",
+    "id_token",
+    "refresh_token",
+    "password",
+    "secret",
+    "api_key",
+    "plaintext_key",
+    "authorization",
+    "aws_secret_access_key",
+    "aws_session_token",
+    "session_token",
+    "client_secret",
+    "x-api-key",
+    "x_api_key",
+    "cookie",
+    "set-cookie",
+    "bearer",
+})
 
 
 def add_app_context(logger: Any, method_name: str, event_dict: EventDict) -> EventDict:
@@ -31,17 +60,6 @@ def mask_sensitive_data(logger: Any, method_name: str, event_dict: EventDict) ->
     """
     import hashlib
 
-    REDACT_KEYS = {
-        "auth_token",
-        "token",
-        "access_token",
-        "id_token",
-        "refresh_token",
-        "password",
-        "secret",
-        "api_key",
-        "plaintext_key",
-    }
     PII_KEYS = {"email", "user_email", "actor_email"}
 
     def _pii_marker(value: str) -> str:
@@ -104,6 +122,100 @@ def _floor_third_party_loggers() -> None:
             logger.setLevel(THIRD_PARTY_LOG_FLOOR)
 
 
+#: What every `LogRecord` carries; anything else on one came from `extra=`.
+_RECORD_ATTRS = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
+# Bounded quantifiers: unbounded ones make this quadratic on long input (the
+# same pattern as `mvp.authz._EMAIL_RE`).
+# `\w` covers non-ASCII letters, so such an address is hashed whole.
+_ADDRESS = re.compile(
+    r"[\w.%+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){0,20}\.[^\W\d_]{2,24}"
+)
+_BEARER = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,4096}")
+_MAX_DEPTH = 8
+_PII_FIELDS = ("email", "user_email", "actor_email")
+
+
+def _scrub(text: str) -> str:
+    text = _BEARER.sub("Bearer ***REDACTED***", text)
+    return _ADDRESS.sub(
+        lambda m: "pii:" + hashlib.sha256(m[0].encode("utf-8", "ignore")).hexdigest()[:8],
+        text)
+
+
+def _clean(value: Any, depth: int = 0) -> Any:
+    """`value` as something `json.dumps` takes, with addresses hashed and secret
+    fields redacted. Done on the values, before serialising: scrubbing the line
+    would also eat the letter of an escape such as `\\n` before an address."""
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if depth >= _MAX_DEPTH:
+        return "<truncated>"
+    try:
+        if isinstance(value, str):
+            return _scrub(value)
+        if isinstance(value, dict):
+            return {
+                _scrub(str(k)): "***REDACTED***" if str(k).lower() in REDACT_KEYS
+                else _clean(v, depth + 1)
+                for k, v in value.items()
+            }
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return [_clean(v, depth + 1) for v in value]
+        return _scrub(str(value))
+    except Exception:  # noqa: BLE001 — a log line must not fail its caller.
+        return "<unprintable>"
+
+
+class _ExtraFieldsFormatter(logging.Formatter):
+    """Renders `extra=` fields of stdlib loggers, which "%(message)s" drops.
+
+    A record without them, which includes everything structlog already rendered,
+    is passed through unchanged."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        extras = {k: v for k, v in vars(record).items() if k not in _RECORD_ATTRS}
+        if not extras:
+            return super().format(record)
+        try:
+            return self._render(record, extras)
+        except Exception:  # noqa: BLE001 — a log line must not fail its caller.
+            try:
+                name = _scrub(str(record.msg))
+            except Exception:  # noqa: BLE001
+                name = "<unprintable>"
+            return json.dumps({"event": name, "logger": record.name,
+                               "error": "log_fields_unrenderable"})
+
+    def _render(self, record: logging.LogRecord, extras: dict) -> str:
+        if "event" in extras:
+            extras["field_event"] = extras.pop("event")
+        event = {
+            **extras,
+            "event": record.getMessage(),
+            "level": record.levelname.lower(),
+            "logger": record.name,
+            "timestamp": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
+        }
+        if record.exc_info:
+            event["exception"] = self.formatException(record.exc_info)
+        # A top-level address field is left to `mask_sensitive_data`, so that its
+        # marker matches the one structlog lines carry.
+        event = {_scrub(str(k)): v if str(k).lower() in _PII_FIELDS and isinstance(v, str)
+                 else _clean(v)
+                 for k, v in event.items()}
+        event = mask_sensitive_data(None, record.levelname.lower(), event)
+        return json.dumps(add_app_context(None, "", event), default=str)
+
+
+def _render_extra_fields() -> None:
+    for handler in logging.getLogger().handlers:
+        # Only the handler `basicConfig` made here; another's format is its own.
+        if getattr(handler.formatter, "_fmt", None) == "%(message)s":
+            handler.setFormatter(_ExtraFieldsFormatter("%(message)s"))
+
+
 def setup_logging(environment: str = "development") -> None:
     """
     Setup structured logging
@@ -158,6 +270,7 @@ def setup_logging(environment: str = "development") -> None:
         # level is set explicitly: INFO events are the operator's signals.
         logging.getLogger().setLevel(logging.INFO)
         _floor_third_party_loggers()
+        _render_extra_fields()
     else:
         # Console output for development
         structlog.configure(
@@ -175,6 +288,7 @@ def setup_logging(environment: str = "development") -> None:
             level=logging.DEBUG,
         )
         _floor_third_party_loggers()
+        _render_extra_fields()
 
 
 def get_logger(name: str) -> structlog.stdlib.BoundLogger:

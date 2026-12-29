@@ -49,6 +49,9 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
+- Log lines from modules that use the standard `logging` module now carry their fields (hold
+  id, outcome, route and so on); only the event name was written. E-mail addresses in them are
+  replaced with a short hash.
 - The pool's hold sweep no longer stops behind retained holds. Ten of them (the number one
   sweep reads) were enough: later holds were then never retained, so never listed or
   resolvable, and holds of calls that never left were never reclaimed, while their amounts
