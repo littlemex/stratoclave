@@ -1007,7 +1007,9 @@ class RetainedResolutionRaced(Exception):
     """The hold stopped being RETAINED between the read and the write."""
 
 
-def list_retained_holds(tenant_id: str, period: str, *, limit: int = 100) -> list[dict]:
+def list_retained_holds(
+    tenant_id: str, period: str, *, limit: Optional[int] = None
+) -> list[dict]:
     """The reservations this tenant/period is holding back, for an operator to act on.
 
     A retained hold has no ending yet, by design, so nothing else surfaces it and
@@ -1051,8 +1053,7 @@ def resolve_retained_hold(
     retained = ledger.get_retained(
         tenant_id=tenant_id, period=period, hold_id=hold_id)
     holds = [
-        h for h in budgets.list_retained_holds(
-            tenant_id=tenant_id, period=period, limit=500)
+        h for h in budgets.list_retained_holds(tenant_id=tenant_id, period=period)
         if str(h.get("hold_id", "")) == hold_id
     ]
     if not holds:
@@ -1578,6 +1579,49 @@ def _log_pool_hold_sweep_summary(
     )
 
 
+# Where this process's sweep has got to in each tenant/period: the last of the
+# leading rows it can never act on (RETAINED) or cannot yet (PENDING). Lost on a
+# restart, which only means walking past them again.
+_sweep_cursor: dict[tuple[str, str], str] = {}
+# Pages of such rows one call may walk, so the reserve path stays bounded.
+_SWEEP_MAX_PAGES = 5
+
+
+def _reclaimable(hold: dict) -> bool:
+    status = hold.get("status")
+    return status is None or str(status) == "ACTIVE"
+
+
+def _next_expired_page(
+    budgets, tenant_id: str, period: str, *, now_epoch: int, limit: int
+) -> list[dict]:
+    """The next expired holds with something to do among them.
+
+    Rows the sweep leaves alone stay at the front of the oldest-first range for
+    good, so reading from the start each time would never get past a pageful of
+    them: nothing behind would be retained or reclaimed again."""
+    key = (tenant_id, period)
+    rows: list[dict] = []
+    for _ in range(_SWEEP_MAX_PAGES):
+        after = _sweep_cursor.get(key)
+        rows = budgets.query_expired_holds(
+            tenant_id=tenant_id, period=period, now_epoch=now_epoch,
+            limit=limit, after_sk=after)
+        skipped = 0
+        while skipped < len(rows) and not _reclaimable(rows[skipped]):
+            skipped += 1
+        if skipped:
+            _sweep_cursor[key] = str(rows[skipped - 1]["sk"])
+        if skipped < len(rows):
+            break
+        if len(rows) < limit:
+            # The end of the range: start over, a PENDING row may have changed.
+            _sweep_cursor.pop(key, None)
+            if after is None:
+                break
+    return rows
+
+
 def _sweep_one_period(budgets, tenant_id: str, period: str, cap: int) -> int:
     """Reclaim up to `cap` expired holds for one tenant/period. See
     `_sweep_expired_holds` for the contract; this is the per-period worker."""
@@ -1597,12 +1641,9 @@ def _sweep_one_period(budgets, tenant_id: str, period: str, cap: int) -> int:
     # already-expired holds, oldest-expiry first, and `Limit` bounds it by
     # expiry — no filter, no risk of an orphan being buried behind live holds.
     # A small headroom over `cap` covers holds a concurrent sweep grabs first.
-    expired = budgets.query_expired_holds(
-        tenant_id=tenant_id,
-        period=period,
-        now_epoch=now_epoch,
-        limit=cap + _SWEEP_MAX_HOLDS,
-    )
+    expired = _next_expired_page(
+        budgets, tenant_id, period, now_epoch=now_epoch,
+        limit=cap + _SWEEP_MAX_HOLDS)
     if not expired:
         _log_pool_hold_sweep_summary(
             tenant_id=tenant_id, period=period, seen=0, reclaimed=0,
