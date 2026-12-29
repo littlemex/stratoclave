@@ -299,6 +299,19 @@ The same deploy also re-applies every other setting the ECS stack reads from the
 
 ---
 
+### Check for a backend from before #418
+
+```bash
+STRATOCLAVE_URL=https://<your endpoint> STRATOCLAVE_KEY=<key with messages:send> \
+  scripts/check-deploy.py --model <an allowed model>
+```
+
+It sends a 501-message request, which makes one billable model call, and a malformed one.
+Exit status 1 means a task answered as code from before #418 does; 2 means nothing was
+learned (the key, the model or the service refused). It detects only that older code, not
+whether a later change is deployed, and one pass reaches only some tasks, so it can miss a
+fleet that is partly replaced.
+
 ## Post-deploy: quota gated stacks
 
 Two more stacks stay off until a second, explicit `cdk deploy` names them: `<Prefix>QuotaReconcilerStack` and `<Prefix>QuotaGrantsStack`. This is a required second pass after the container image step above, not an optional extra for later — skip it and the deployment is missing the two jobs that keep a tenant's spending pool honest over time. What that looks like in practice is below.
