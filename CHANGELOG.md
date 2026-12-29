@@ -52,6 +52,18 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 - Log lines from modules that use the standard `logging` module now carry their fields (hold
   id, outcome, route and so on); only the event name was written. E-mail addresses in them are
   replaced with a short hash.
+- The pool's hold sweep no longer stops behind retained holds. Ten of them (the number one
+  sweep reads) were enough: later holds were then never retained, so never listed or
+  resolvable, and holds of calls that never left were never reclaimed, while their amounts
+  stayed reserved. After upgrading, the backlog moves to *retained* as requests arrive; it is
+  still reserved until an operator resolves it.
+- `GET /api/mvp/admin/tenants/{tenant_id}/pool-retained` lists every retained hold and totals
+  all of them, not the first 100.
+- **A streamed `/v1/messages` response no longer loses events when the client reads more
+  slowly than the model writes.** Events past a 64-slot buffer were dropped: text and tool
+  input could arrive incomplete, a lost usage block left the request's cost unobserved and
+  its reservation kept, and a lost end marker left the stream open. The provider read now
+  waits for the client.
 - A 403 that refuses a model now carries `model` and a `message` saying what would change
   it, instead of only a `reason` (#408). On `/v1/messages` the `error.message` of these
   refusals is now that sentence, not the reason code: match `detail.reason` instead.

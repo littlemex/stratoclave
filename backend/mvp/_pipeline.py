@@ -1007,7 +1007,9 @@ class RetainedResolutionRaced(Exception):
     """The hold stopped being RETAINED between the read and the write."""
 
 
-def list_retained_holds(tenant_id: str, period: str, *, limit: int = 100) -> list[dict]:
+def list_retained_holds(
+    tenant_id: str, period: str, *, limit: Optional[int] = None
+) -> list[dict]:
     """The reservations this tenant/period is holding back, for an operator to act on.
 
     A retained hold has no ending yet, by design, so nothing else surfaces it and
@@ -1051,8 +1053,7 @@ def resolve_retained_hold(
     retained = ledger.get_retained(
         tenant_id=tenant_id, period=period, hold_id=hold_id)
     holds = [
-        h for h in budgets.list_retained_holds(
-            tenant_id=tenant_id, period=period, limit=500)
+        h for h in budgets.list_retained_holds(tenant_id=tenant_id, period=period)
         if str(h.get("hold_id", "")) == hold_id
     ]
     if not holds:
@@ -1179,7 +1180,7 @@ class _RetentionActor:
 
 
 def _retain_instead_of_returning(budgets, tenant_id: str, period: str,
-                                  hold: dict, hold_id: str) -> bool:
+                                  hold: dict, hold_id: str) -> str:
     """Hold this reservation back rather than reclaiming it, if it should be.
 
     Three conditions, all of them facts rather than judgements:
@@ -1193,28 +1194,30 @@ def _retain_instead_of_returning(budgets, tenant_id: str, period: str,
       * the hold is `inline`. An external authorization made no provider call at
         all, so it cannot have been billed by one.
 
-    Returns whether the hold was retained. A False from the status write means
+    Returns "retained", "reclaim", or "keep". A False from the status write means
     something else ended the hold first, and then the caller must go on and reclaim
-    normally rather than treat it as retained.
+    normally rather than treat it as retained. A write that raised says nothing
+    about the call, so the hold is kept as it is for a later sweep: refunding it
+    would assert it was free.
     """
     from . import provider_outcome as _outcome
 
     if not _outcome.unobserved_holds_enforced():
-        return False
+        return "reclaim"
     if not hold.get("provider_invoked_at"):
-        return False
+        return "reclaim"
     if str(hold.get("source") or "inline") != "inline":
-        return False
+        return "reclaim"
     sk = str(hold.get("sk", ""))
     if not sk or not hold_id:
-        return False
+        return "reclaim"
     try:
         if not budgets.hold_retain(tenant_id=tenant_id, sk=sk):
-            return False
-    except Exception:  # noqa: BLE001 — a failed retain falls through to the reclaim.
+            return "reclaim"
+    except Exception:  # noqa: BLE001 — unknown, so neither retained nor refunded.
         logger.warning("pool_hold_retain_failed", tenant_id=tenant_id,
                        period=period, hold_id=hold_id)
-        return False
+        return "keep"
     _reaper_ledger().put_retained(
         tenant_id=tenant_id, period=period, hold_id=hold_id,
         amount_microusd=int(hold.get("amount_microusd", 0)),
@@ -1232,7 +1235,7 @@ def _retain_instead_of_returning(budgets, tenant_id: str, period: str,
         amount_microusd=int(hold.get("amount_microusd", 0)),
         provider_invoked_at=str(hold.get("provider_invoked_at") or ""),
     )
-    return True
+    return "retained"
 
 
 def _redrive_owed_after_late_reclaim(*, budgets, ledger, tenant_id: str,
@@ -1578,6 +1581,45 @@ def _log_pool_hold_sweep_summary(
     )
 
 
+# Where this process's sweep has got to in each tenant/period: the last expired
+# hold it looked at. The sweep walks the range in a ring, so a row it cannot act
+# on (RETAINED, PENDING, or one whose reclaim keeps failing) never stands in the
+# way of the rows behind it. Lost on a restart, which only means starting over.
+_sweep_cursor: dict[tuple[str, str], str] = {}
+# Pages of rows with nothing to do that one call may walk, so the reserve path
+# stays bounded.
+_SWEEP_MAX_PAGES = 5
+
+
+def _reclaimable(hold: dict) -> bool:
+    status = hold.get("status")
+    return status is None or str(status) == "ACTIVE"
+
+
+def _next_expired_page(
+    budgets, tenant_id: str, period: str, *, now_epoch: int, limit: int
+) -> list[dict]:
+    """The next expired holds after the cursor, walking past whole pages that
+    have nothing to do. Stops at the end of the range; the next call starts over."""
+    key = (tenant_id, period)
+    rows: list[dict] = []
+    for page in range(_SWEEP_MAX_PAGES):
+        after = _sweep_cursor.get(key)
+        rows = budgets.query_expired_holds(
+            tenant_id=tenant_id, period=period, now_epoch=now_epoch,
+            limit=limit, after_sk=after)
+        if any(_reclaimable(r) for r in rows):
+            break
+        if len(rows) == limit:
+            _sweep_cursor[key] = str(rows[-1]["sk"])
+            continue
+        _sweep_cursor.pop(key, None)
+        # A cursor left by an earlier call may already be at the end.
+        if not (page == 0 and after is not None and not rows):
+            break
+    return rows
+
+
 def _sweep_one_period(budgets, tenant_id: str, period: str, cap: int) -> int:
     """Reclaim up to `cap` expired holds for one tenant/period. See
     `_sweep_expired_holds` for the contract; this is the per-period worker."""
@@ -1597,12 +1639,9 @@ def _sweep_one_period(budgets, tenant_id: str, period: str, cap: int) -> int:
     # already-expired holds, oldest-expiry first, and `Limit` bounds it by
     # expiry — no filter, no risk of an orphan being buried behind live holds.
     # A small headroom over `cap` covers holds a concurrent sweep grabs first.
-    expired = budgets.query_expired_holds(
-        tenant_id=tenant_id,
-        period=period,
-        now_epoch=now_epoch,
-        limit=cap + _SWEEP_MAX_HOLDS,
-    )
+    expired = _next_expired_page(
+        budgets, tenant_id, period, now_epoch=now_epoch,
+        limit=cap + _SWEEP_MAX_HOLDS)
     if not expired:
         _log_pool_hold_sweep_summary(
             tenant_id=tenant_id, period=period, seen=0, reclaimed=0,
@@ -1611,10 +1650,16 @@ def _sweep_one_period(budgets, tenant_id: str, period: str, cap: int) -> int:
         return 0
 
     client = _low_level_client()
+    examined = 0
     for hold in expired:
         if reclaimed >= cap:
             break
+        examined += 1
         sk = str(hold.get("sk", ""))
+        # Moved on before the row is acted on: whatever happens to it, the next
+        # call continues behind it, and reaches it again after wrapping.
+        if sk:
+            _sweep_cursor[(tenant_id, period)] = sk
         amount = int(hold.get("amount_microusd", 0))
         if not sk:
             continue
@@ -1652,7 +1697,12 @@ def _sweep_one_period(budgets, tenant_id: str, period: str, cap: int) -> int:
         # reaper skips a non-ACTIVE hold, so nothing offers to give it back again,
         # and the retention is resolved deliberately (admin: settle at the figure
         # from the provider's bill, or release when the bill shows nothing).
-        if _retain_instead_of_returning(budgets, tenant_id, period, hold, hold_id):
+        decision = _retain_instead_of_returning(
+            budgets, tenant_id, period, hold, hold_id)
+        if decision == "keep":
+            other_failed += 1
+            continue
+        if decision == "retained":
             retained += 1
             # Exposure just rose. Forced: this is the edge an operator wants, and an
             # outage is a burst of these inside one throttle window.
@@ -1831,6 +1881,8 @@ def _sweep_one_period(budgets, tenant_id: str, period: str, cap: int) -> int:
                 error_code="non_client_error",
             )
             other_failed += 1
+    if examined == len(expired) and len(expired) < cap + _SWEEP_MAX_HOLDS:
+        _sweep_cursor.pop((tenant_id, period), None)  # the end of the range
     _log_pool_hold_sweep_summary(
         tenant_id=tenant_id, period=period, seen=len(expired),
         reclaimed=reclaimed, cancelled=cancelled, other_failed=other_failed,
