@@ -653,7 +653,9 @@ class ApiKeysRepository:
                 return item
         return None
 
-    def count_active(self, user_id: str) -> int:
+    def count_active(
+        self, user_id: str, *, rows: Optional[list[dict[str, Any]]] = None
+    ) -> int:
         """Count the user's *persistent* active keys.
 
         P1-B: ephemeral wrapper keys (minted by `stratoclave claude`)
@@ -664,7 +666,11 @@ class ApiKeysRepository:
         """
         now = _now_iso()
         active = 0
-        for it in self.list_by_user(user_id, include_revoked=False):
+        if rows is None:  # else: the caller has read them already
+            rows = self.list_by_user(user_id, include_revoked=False)
+        for it in rows:
+            if it.get("revoked_at"):
+                continue
             expires_at = it.get("expires_at")
             if expires_at and expires_at <= now:
                 continue

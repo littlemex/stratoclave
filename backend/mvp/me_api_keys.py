@@ -467,8 +467,10 @@ def list_my_api_keys(
     user: AuthenticatedUser = Depends(require_permission("apikeys:read-self")),
 ) -> ApiKeyList:
     repo = ApiKeysRepository()
-    items = repo.list_by_user(user.user_id, include_revoked=include_revoked)
-    active_count = repo.count_active(user.user_id)
+    # One walk for both: the rows only accumulate (paging is a follow-up).
+    rows = repo.list_by_user(user.user_id, include_revoked=True)
+    active_count = repo.count_active(user.user_id, rows=rows)
+    items = rows if include_revoked else [r for r in rows if not r.get("revoked_at")]
     return ApiKeyList(
         keys=[ApiKeySummary(**api_key_to_public_dict(it)) for it in items],
         active_count=active_count,
