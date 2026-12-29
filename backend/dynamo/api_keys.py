@@ -219,7 +219,23 @@ from botocore.exceptions import ClientError, ConnectionError as BotoConnectionEr
 from .client import get_dynamodb_resource
 
 
-MAX_ACTIVE_KEYS_PER_USER = 5
+MAX_ACTIVE_KEYS_ENV = "STRATOCLAVE_MAX_ACTIVE_KEYS_PER_USER"
+_MAX_ACTIVE_KEYS_DEFAULT = 50
+
+
+def _max_active_keys() -> int:
+    """The owner's cap of active keys: a positive integer, else the default."""
+    try:
+        value = int(os.getenv(MAX_ACTIVE_KEYS_ENV, ""))
+    except ValueError:
+        return _MAX_ACTIVE_KEYS_DEFAULT
+    return value if value > 0 else _MAX_ACTIVE_KEYS_DEFAULT
+
+
+MAX_ACTIVE_KEYS_PER_USER = _max_active_keys()
+# Keys made by derived keys are counted apart (devbox#481). That cap guards the
+# owner against whoever holds a derived key, and stays small.
+MAX_ACTIVE_DERIVED_KEYS_PER_USER = 5
 KEY_PREFIX = "sk-stratoclave-"
 # Length of the random portion (excluding the prefix). 32 bytes base58 ≈ 43 chars,
 # but 32 base64url chars provide sufficient entropy (192 bits).
@@ -1032,11 +1048,13 @@ class ApiKeysRepository:
             return None
 
         parent_user_id = str(parent["user_id"])
+        by_derived = bool(parent.get("parent_key_hash"))
+        cap = MAX_ACTIVE_DERIVED_KEYS_PER_USER if by_derived else MAX_ACTIVE_KEYS_PER_USER
         if not ephemeral and self.count_active(
-            parent_user_id, made_by_derived=bool(parent.get("parent_key_hash"))
-        ) >= MAX_ACTIVE_KEYS_PER_USER:
+            parent_user_id, made_by_derived=by_derived
+        ) >= cap:
             raise ApiKeyLimitExceededError(
-                f"user {parent_user_id} already has {MAX_ACTIVE_KEYS_PER_USER} "
+                f"user {parent_user_id} already has {cap} "
                 "active api keys"
             )
 

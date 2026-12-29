@@ -1009,7 +1009,7 @@ class TestRotationRateLimit:
         scope, key, limit, window = calls[0]
         assert scope == "api_key_rotate"
         assert key == "lineage:lineage-abc"
-        assert limit == 10
+        assert limit == 60
         assert window == 3600
 
     def test_check_rotation_rate_limit_propagates_rate_limit_exceeded(self, monkeypatch):

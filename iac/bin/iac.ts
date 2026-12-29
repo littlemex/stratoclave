@@ -896,6 +896,18 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     ...(process.env.STREAM_PING_INTERVAL_SECONDS
       ? { STREAM_PING_INTERVAL_SECONDS: process.env.STREAM_PING_INTERVAL_SECONDS }
       : {}),
+    // Limits on API keys and pool billing writes, when an operator sets them
+    // (backend defaults otherwise; docs/DEPLOYMENT.md).
+    ...Object.fromEntries(
+      [
+        'STRATOCLAVE_MAX_ACTIVE_KEYS_PER_USER',
+        'STRATOCLAVE_API_KEY_DERIVE_RATE_LIMIT',
+        'STRATOCLAVE_API_KEY_REPLACE_RATE_LIMIT',
+        'STRATOCLAVE_API_KEY_REPLACE_OWNER_RATE_LIMIT',
+        'STRATOCLAVE_API_KEY_ROTATE_RATE_LIMIT',
+        'BILLING_WRITE_RATE_LIMIT',
+      ].flatMap((name) => (process.env[name] ? [[name, process.env[name] as string]] : [])),
+    ),
     STREAM_MAX_SECONDS:
       process.env.STREAM_MAX_SECONDS ||
       (cloudfrontOriginMode === 'apigw' ? String(APIGW_STREAM_MAX_SECONDS) : '0'),

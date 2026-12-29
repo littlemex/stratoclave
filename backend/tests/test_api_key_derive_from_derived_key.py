@@ -134,6 +134,8 @@ def test_a_lasting_derived_key_cannot_fill_the_owners_cap_of_active_keys_either(
     monkeypatch.setattr(rl, "API_KEY_DERIVED_CALLER_RATE_LIMIT", "20/hour")
     monkeypatch.setattr(rl, "API_KEY_DERIVED_OWNER_RATE_LIMIT", "40/hour")
     monkeypatch.setattr(rl, "API_KEY_DERIVE_RATE_LIMIT", "20/hour")
+    # The owner's cap made as small as the derived keys', to see they are apart.
+    monkeypatch.setattr("dynamo.api_keys.MAX_ACTIVE_KEYS_PER_USER", 5)
     root, _ = _keys(api_keys_repo, users_repo, monkeypatch, children=0)
     until = _iso(datetime.now(timezone.utc) + timedelta(days=1))
     lasting, _ = api_keys_repo.derive(parent_key_hash=root["key_hash"], name="lasting", scopes=sorted(SCOPES),
