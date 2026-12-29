@@ -856,7 +856,7 @@ so a refused authorize can replay as authorized
   was refused as a reused key. A retry that crosses the billing period boundary
   still finds its original record (the read falls back one period, which the
   authorization's own 24-hour ceiling makes sufficient).
-- **The write verbs are rate-limited per source IP** (`authorize` / `capture` /
+- **The write verbs are rate-limited per signed-in caller** (`authorize` / `capture` /
   `void`; `BILLING_WRITE_RATE_LIMIT`, default `60/minute`, backed by the same
   DynamoDB fixed-window limiter as the auth endpoints). Unlike an inline request
   these calls do no Bedrock work, so an un-capped `authorize → void` loop — even

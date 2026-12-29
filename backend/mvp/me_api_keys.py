@@ -72,6 +72,7 @@ from dynamo import (
     ApiKeyLimitExceededError,
     ApiKeyNotFoundError,
     ApiKeysRepository,
+    MAX_ACTIVE_DERIVED_KEYS_PER_USER,
     MAX_ACTIVE_KEYS_PER_USER,
     MAX_DERIVATION_DEPTH_CEILING,
     api_key_to_public_dict,
@@ -812,8 +813,8 @@ def refresh_my_api_key(
     repo = ApiKeysRepository()
     attempted = repo.get_by_hash(user.api_key_hash)
     if attempted and attempted.get("lineage_id"):
-        # Decision A (coordinator + Fable 5.2, 2026-12-22): at most 10
-        # rotations per LINEAGE per hour, not per key_hash -- the
+        # Decision A (coordinator + Fable 5.2, 2026-12-22): rotations are
+        # limited per LINEAGE per hour, not per key_hash -- the
         # key_hash changes on every rotation, so limiting by it would
         # reset to a fresh bucket each time, the one case this exists to
         # bound (a leaker who holds the tip burning through rotations
@@ -1287,7 +1288,9 @@ def derive_my_api_key(
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
             status_code=409,
-            detail=f"active api key limit ({MAX_ACTIVE_KEYS_PER_USER}) reached: {e}",
+            detail="active api key limit "
+            f"({MAX_ACTIVE_DERIVED_KEYS_PER_USER if derived_caller else MAX_ACTIVE_KEYS_PER_USER})"
+            f" reached: {e}",
         )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))

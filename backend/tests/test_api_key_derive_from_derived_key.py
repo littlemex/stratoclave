@@ -6,6 +6,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from mvp import me_api_keys
 
 from tests.test_api_key_derive import (SOON, _derive_client, _iso, _mint, api_keys_repo, tables,  # noqa: F401
                                        users_repo)
@@ -134,6 +135,8 @@ def test_a_lasting_derived_key_cannot_fill_the_owners_cap_of_active_keys_either(
     monkeypatch.setattr(rl, "API_KEY_DERIVED_CALLER_RATE_LIMIT", "20/hour")
     monkeypatch.setattr(rl, "API_KEY_DERIVED_OWNER_RATE_LIMIT", "40/hour")
     monkeypatch.setattr(rl, "API_KEY_DERIVE_RATE_LIMIT", "20/hour")
+    # The owner's cap made as small as the derived keys', to see they are apart.
+    monkeypatch.setattr("dynamo.api_keys.MAX_ACTIVE_KEYS_PER_USER", 5)
     root, _ = _keys(api_keys_repo, users_repo, monkeypatch, children=0)
     until = _iso(datetime.now(timezone.utc) + timedelta(days=1))
     lasting, _ = api_keys_repo.derive(parent_key_hash=root["key_hash"], name="lasting", scopes=sorted(SCOPES),
@@ -143,3 +146,28 @@ def test_a_lasting_derived_key_cannot_fill_the_owners_cap_of_active_keys_either(
     assert _post(monkeypatch, lasting, RUN) == 201
     # the owner has its five as before: its own key, `lasting`, and three more
     assert [_post(monkeypatch, root, child) for _ in range(5)] == [201] * 3 + [409] * 2
+
+
+def test_the_409_names_the_cap_that_was_reached(
+        api_keys_repo, users_repo, monkeypatch, limits):
+    import core.rate_limit as rl
+
+    for name in ("API_KEY_DERIVED_CALLER_RATE_LIMIT", "API_KEY_DERIVE_RATE_LIMIT",
+                 "API_KEY_DERIVED_OWNER_RATE_LIMIT"):
+        monkeypatch.setattr(rl, name, "20/hour")
+    root, _ = _keys(api_keys_repo, users_repo, monkeypatch, children=0)
+    until = _iso(datetime.now(timezone.utc) + timedelta(days=1))
+    lasting, _ = api_keys_repo.derive(
+        parent_key_hash=root["key_hash"], name="lasting", scopes=sorted(SCOPES),
+        expires_at=until, derivations_remaining=1, ephemeral=False)
+    said = []
+    real = me_api_keys.HTTPException
+
+    def recording(*args, **kwargs):
+        said.append(str(kwargs.get("detail")))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(me_api_keys, "HTTPException", recording)
+    child = {"derivations_remaining": 0, "expires_in_minutes": 30, "scopes": ["messages:send"]}
+    assert [_post(monkeypatch, lasting, child) for _ in range(6)][-1] == 409
+    assert any(d.startswith("active api key limit (5) reached") for d in said), said

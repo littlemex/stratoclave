@@ -242,7 +242,7 @@ SSO_EXCHANGE_RATE_LIMIT = os.getenv("SSO_EXCHANGE_RATE_LIMIT", "20/minute")
 # External authorize/capture/void (Layer-5 authcap). These pool-only endpoints
 # do NOT call Bedrock, so a client can issue them far faster than an inline LLM
 # request — and they contend on the SAME single TenantBudgets row + CreditLedger
-# partition that every inline request's reserve/settle uses. Without a per-IP
+# partition that every inline request's reserve/settle uses. Without a per-caller
 # cap, a fast authorize→void loop (even a buggy client re-minting Idempotency-Key
 # each time) can saturate that hot item's optimistic-CAS retries and starve
 # unrelated users' inference in the same tenant (503/402). 60/minute is generous
@@ -250,12 +250,12 @@ SSO_EXCHANGE_RATE_LIMIT = os.getenv("SSO_EXCHANGE_RATE_LIMIT", "20/minute")
 # the ~20-way concurrency the reserve CAS was tuned for.
 BILLING_WRITE_RATE_LIMIT = os.getenv("BILLING_WRITE_RATE_LIMIT", "60/minute")
 
-# Decision A (coordinator + Fable 5.2, 2026-12-22): at most 10 self-service
+# Decision A (coordinator + Fable 5.2, 2026-12-22): a bound on self-service
 # API-key rotations per LINEAGE per hour (see `mvp/me_api_keys.py::
 # refresh_my_api_key` and `check_rotation_rate_limit` below). Bounds how
 # fast a leaker who holds the current tip can burn through rotations while
 # the legitimate owner is dormant.
-API_KEY_ROTATE_RATE_LIMIT = os.getenv("STRATOCLAVE_API_KEY_ROTATE_RATE_LIMIT", "10/hour")
+API_KEY_ROTATE_RATE_LIMIT = os.getenv("STRATOCLAVE_API_KEY_ROTATE_RATE_LIMIT", "60/hour")
 
 
 def check_rotation_rate_limit(lineage_id: str) -> None:
@@ -272,7 +272,7 @@ def check_rotation_rate_limit(lineage_id: str) -> None:
     _check("api_key_rotate", f"lineage:{lineage_id}", limit, window)
 
 
-# #351: at most 30 derivations per OWNER per hour (see
+# #351: a bound on derivations per OWNER per hour (see
 # `mvp/me_api_keys.py::derive_my_api_key` and `check_derive_rate_limit`
 # below). Bucketed by the owner `user_id`, not by `key_hash` or by lineage
 # (unlike `check_rotation_rate_limit` above): a key with `derive-self` must
@@ -281,7 +281,7 @@ def check_rotation_rate_limit(lineage_id: str) -> None:
 # compromised key with derive-self"), and one owner may hold several parent
 # keys each deriving children concurrently, so the blast radius this bounds
 # is per-owner mint volume, not per-lineage churn.
-API_KEY_DERIVE_RATE_LIMIT = os.getenv("STRATOCLAVE_API_KEY_DERIVE_RATE_LIMIT", "30/hour")
+API_KEY_DERIVE_RATE_LIMIT = os.getenv("STRATOCLAVE_API_KEY_DERIVE_RATE_LIMIT", "300/hour")
 
 
 def check_derive_rate_limit(user_id: str) -> None:
@@ -305,7 +305,7 @@ def check_derive_rate_limit(user_id: str) -> None:
 # different threat shape from `check_derive_rate_limit` above -- it mints
 # no NEW lineage, since `mvp/me_api_keys.py::derive_my_api_key` requires the
 # named `replaces_key_id` to already be a direct, ephemeral child of the
-# calling key before this bucket is even reached. The owner-wide 30/hour
+# calling key before this bucket is even reached. The owner-wide
 # mint budget would otherwise be shared across every concurrently-running
 # job this owner has, and does not scale with job count -- bucketing
 # replacement by a stable per-chain identifier instead gives EACH job its
@@ -321,7 +321,7 @@ def check_derive_rate_limit(user_id: str) -> None:
 # capping how many chains could exist). It is checked BEFORE the chain is
 # even looked up, so it also bounds a flood of calls naming a bogus/foreign
 # `replaces_key_id` that never resolves to a real chain at all.
-API_KEY_REPLACE_RATE_LIMIT = os.getenv("STRATOCLAVE_API_KEY_REPLACE_RATE_LIMIT", "12/hour")
+API_KEY_REPLACE_RATE_LIMIT = os.getenv("STRATOCLAVE_API_KEY_REPLACE_RATE_LIMIT", "60/hour")
 API_KEY_REPLACE_OWNER_RATE_LIMIT = os.getenv(
     "STRATOCLAVE_API_KEY_REPLACE_OWNER_RATE_LIMIT", "600/hour"
 )

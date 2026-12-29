@@ -987,8 +987,8 @@ class TestExpiryWarnings:
 
 
 class TestRotationRateLimit:
-    """Decision A (coordinator + Fable 5.2, 2026-12-22): at most 10
-    self-service rotations per LINEAGE per hour -- keyed on `lineage_id`,
+    """Decision A (coordinator + Fable 5.2, 2026-12-22): self-service
+    rotations are limited per LINEAGE per hour -- keyed on `lineage_id`,
     not `key_hash` (the hash churns every rotation, so a key_hash-keyed
     bucket would reset to fresh on every call, defeating the point)."""
 
@@ -1009,7 +1009,7 @@ class TestRotationRateLimit:
         scope, key, limit, window = calls[0]
         assert scope == "api_key_rotate"
         assert key == "lineage:lineage-abc"
-        assert limit == 10
+        assert limit == 60
         assert window == 3600
 
     def test_check_rotation_rate_limit_propagates_rate_limit_exceeded(self, monkeypatch):

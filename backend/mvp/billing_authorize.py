@@ -324,7 +324,7 @@ def authorize(
     mints, so it is stored in the IDEMP row at write time and a duplicate-key
     replay reconstructs the SAME token deterministically.
 
-    Rate-limited per source IP (`BILLING_WRITE_RATE_LIMIT`, default 60/minute):
+    Rate-limited per signed-in caller (`BILLING_WRITE_RATE_LIMIT`, default 60/minute):
     these pool-only endpoints do not call Bedrock, so an un-capped authorize/void
     loop could saturate the shared TenantBudgets-row CAS and starve inline
     inference in the same tenant."""
@@ -389,7 +389,7 @@ def capture(
     and all races are Phase-2's terminal mutual-exclusion: a second capture, a
     capture-vs-void, or a capture-vs-reaper all resolve by reading the terminal.
 
-    Rate-limited per source IP (`BILLING_WRITE_RATE_LIMIT`) — see `authorize`."""
+    Rate-limited per signed-in caller (`BILLING_WRITE_RATE_LIMIT`) — see `authorize`."""
     _ = request  # the rate limiter reads it from the signature
     hold_id, period, hold_sk = decode_authorization_id(authorization_id)
     tenant_id = user.org_id
@@ -535,7 +535,7 @@ def void(
     """Release an open authorization without charge (RELEASE terminal). Reuses the
     UNMODIFIED `ReservationContext.release_pool`.
 
-    Rate-limited per source IP (`BILLING_WRITE_RATE_LIMIT`) — see `authorize`."""
+    Rate-limited per signed-in caller (`BILLING_WRITE_RATE_LIMIT`) — see `authorize`."""
     _ = request  # the rate limiter reads it from the signature
     hold_id, period, hold_sk = decode_authorization_id(authorization_id)
     tenant_id = user.org_id
