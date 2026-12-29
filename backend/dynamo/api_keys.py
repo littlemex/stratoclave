@@ -594,12 +594,20 @@ class ApiKeysRepository:
     def list_by_user(
         self, user_id: str, *, include_revoked: bool = False
     ) -> list[dict[str, Any]]:
-        resp = self._table.query(
-            IndexName="user-id-index",
-            KeyConditionExpression=Key("user_id").eq(user_id),
-            ScanIndexForward=False,  # newest first
-        )
-        items = resp.get("Items", [])
+        query: dict[str, Any] = {
+            "IndexName": "user-id-index",
+            "KeyConditionExpression": Key("user_id").eq(user_id),
+            "ScanIndexForward": False,  # newest first
+        }
+        items: list[dict[str, Any]] = []
+        while True:
+            # Every page: rows are never removed, so an owner's older keys (and the
+            # ones a revoke-all must reach) lie past the first 1 MB (#457).
+            resp = self._table.query(**query)
+            items.extend(resp.get("Items", []))
+            if not resp.get("LastEvaluatedKey"):
+                break
+            query["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
         if include_revoked:
             return items
         return [it for it in items if not it.get("revoked_at")]
@@ -645,7 +653,10 @@ class ApiKeysRepository:
                 return item
         return None
 
-    def count_active(self, user_id: str, *, made_by_derived: bool = False) -> int:
+    def count_active(
+        self, user_id: str, *, made_by_derived: bool = False,
+        rows: Optional[list[dict[str, Any]]] = None,
+    ) -> int:
         """Count the user's *persistent* active keys.
 
         P1-B: ephemeral wrapper keys (minted by `stratoclave claude`)
@@ -660,7 +671,11 @@ class ApiKeysRepository:
         """
         now = _now_iso()
         active = 0
-        for it in self.list_by_user(user_id, include_revoked=False):
+        if rows is None:  # else: the caller has read them already
+            rows = self.list_by_user(user_id, include_revoked=False)
+        for it in rows:
+            if it.get("revoked_at"):
+                continue
             expires_at = it.get("expires_at")
             if expires_at and expires_at <= now:
                 continue
@@ -854,7 +869,7 @@ class ApiKeysRepository:
             "key_id": build_key_id(plain),
             "user_id": user_id,
             "name": name or "",
-            "scopes": list(scopes),
+            "scopes": list(dict.fromkeys(scopes)),
             "created_at": now,
             "expires_at": expires_at,  # None = no expiry
             "not_after": not_after,
@@ -1027,7 +1042,7 @@ class ApiKeysRepository:
             "key_id": build_key_id(plain),
             "user_id": parent_user_id,
             "name": name or "",
-            "scopes": list(scopes),
+            "scopes": list(dict.fromkeys(scopes)),
             "created_at": now,
             "expires_at": expires_at,
             "not_after": not_after,

@@ -60,6 +60,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
+- Listing, finding, counting and revoking a user's API keys now reads all of them, not the
+  first 1 MB page; a key stores each scope once (#457).
 - Log text also redacts Basic credentials, `password=` values, session tokens and client
   secrets. `scripts/check-deploy.py` uses no proxy for a local http address.
 - A cap change that was applied is reported, and audited, even when its answers came back as
