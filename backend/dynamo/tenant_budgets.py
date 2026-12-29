@@ -389,6 +389,22 @@ def hold_sk_prefix(period: str) -> str:
     return f"HOLD#{period}#"
 
 
+#: `write_off_budget_try_reserve`'s account-wide scope. Not a real `tenant_id` —
+#: every tenant id the gateway mints or accepts is either `tenant-<uuid>` or a
+#: Cognito `sub`/`DEFAULT_ORG_ID` value, none of which can equal this literal, so
+#: it cannot collide with a tenant's own per-day row.
+ACCOUNT_WRITE_OFF_SCOPE = "__stratoclave_account_write_off__"
+
+
+def write_off_budget_sk(day: str) -> str:
+    """SK for one scope's write-off-budget counter row for `day` (UTC, "YYYY-MM-DD").
+
+    A row under the scope's OWN partition (`scope_id` as `tenant_id` — see
+    `write_off_budget_try_reserve`), never under a hold's or a period's, so it
+    shares no key space with anything a sweep or a settle range-queries."""
+    return f"WRITEOFF#{day}"
+
+
 # PENDING protocol marker item (docs/design/pending-protocol.md, PR-1). The
 # marker is the OBSERVABLE proof that a hold's pool debit committed, and the
 # idempotency anchor for the non-transactional reserve. The measured
@@ -2105,6 +2121,63 @@ class TenantBudgetsRepository:
                 break
             kwargs["ExclusiveStartKey"] = lek
         return out[:limit]
+
+    def write_off_budget_try_reserve(
+        self, *, scope_id: str, day: str, amount_microusd: int, cap_microusd: int
+    ) -> bool:
+        """Atomically claim `amount_microusd` of `scope_id`'s write-off budget for
+        `day`, refusing if that would push the day's running total past `cap_microusd`.
+
+        The retained-hold "release" policy (`mvp.retained_hold_resolution`,
+        `docs/design/charge-loss.md` section 5's loss budget) calls this once per
+        scope — the tenant and, separately, a fixed account-wide `scope_id` — before
+        it is allowed to give a retention's budget back for free. `scope_id` is not
+        validated against the tenants table: it is either a real `tenant_id` or the
+        caller's own reserved account-wide sentinel, and this repository has no
+        opinion on which.
+
+        One conditional `UpdateItem`, no transaction: this is a rate-limiting
+        safety valve on an AUTOMATIC path an operator could also have left off
+        entirely, not the money ledger itself (the credit ledger's RELEASE terminal
+        is, and is unaffected by anything here) — so the cost of two scopes
+        (tenant + account) not being claimed atomically together is, at worst, a
+        write-off that was refused when a stricter joint check would also have
+        refused it, or a day's counter that is a few microUSD ahead of what actually
+        released. Both are the safe direction: this may under-count remaining room,
+        never invent room that is not there.
+
+        Returns `False` (refusing the release) when `amount_microusd` alone could
+        never fit under `cap_microusd` (checked before any write, so a first-ever
+        write-off larger than the whole day's cap cannot slip through
+        `attribute_not_exists` on an empty row) or when today's running total has
+        already used up the remainder. Returns `True` once the claim is recorded.
+        A non-positive `amount_microusd` is accepted as a no-op success: there is
+        nothing to reserve against the budget.
+        """
+        if amount_microusd <= 0:
+            return True
+        if cap_microusd <= 0 or amount_microusd > cap_microusd:
+            return False
+        sk = write_off_budget_sk(day)
+        threshold = cap_microusd - amount_microusd
+        try:
+            self._table.update_item(
+                Key={"tenant_id": scope_id, "sk": sk},
+                # Same clause order as this file's `_status_transition`-adjacent
+                # writers and `user_tenants.py`'s credit reversal: ADD then SET.
+                UpdateExpression="ADD spent_microusd :a SET cap_microusd = :cap",
+                ConditionExpression=(
+                    "attribute_not_exists(spent_microusd) OR spent_microusd <= :threshold"),
+                ExpressionAttributeValues={
+                    ":a": int(amount_microusd), ":cap": int(cap_microusd),
+                    ":threshold": int(threshold),
+                },
+            )
+            return True
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                return False
+            raise
 
     def list_holds(self, *, tenant_id: str, period: str) -> list[dict[str, Any]]:
         """All HOLD rows for a tenant/period (any status), strongly consistent.

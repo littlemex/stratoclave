@@ -12,7 +12,9 @@ The verification lives in the test files [`hard-ceiling.md`](hard-ceiling.md) na
 
 Two designs that look reasonable are ruled out here rather than left open: converting an
 unobserved hold into recorded spend after an interval, and a per-error-code billing table in
-code. Section 8 records why, because both are easy to re-propose.
+code. Section 8 records why, because both are easy to re-propose. Section 7 draws the line
+between that rejected design and the operator-chosen, capped, audited automatic resolution
+that ships on top of it once its own precondition is met.
 
 ## Status in the shipped code
 
@@ -33,14 +35,16 @@ As of 2026-08-30:
   decision, at the figure the provider's own record shows (`POST
   /admin/tenants/{t}/pool-retained/{hold_id}/resolve`) or as a release when that
   record shows no charge; both go through the same money primitives a request uses.
-  There is **no automatic release**, by reaper, timer or policy, which is what
-  section 7 forbids.
-  **What still does not exist** is section 7's other half: exposure accounting with
-  saturation alarms. `GET /admin/tenants/{t}/pool-retained` reports `held_microusd`,
-  so the figure is available, but nothing watches it — a provider outage under the
-  flag can saturate a tenant's period budget and the first signal is a refusal.
-  That is the reason the flag is still off by default, and it is the work that would
-  change that.
+  There is **no automatic release** by default, which is what section 7 forbids until its
+  precondition is met.
+  **Section 7's other half — exposure accounting with saturation alarms — now exists**
+  (`backend/mvp/retention_exposure.py`): `held_fraction` and
+  `oldest_retention_age_seconds` are emitted on every change to a tenant's retentions and
+  on a throttled sweep cadence otherwise, with alarms on both. `GET
+  /admin/tenants/{t}/pool-retained` still reports `held_microusd` for a human to read
+  directly. With that precondition met, `backend/mvp/retained_hold_resolution.py` is the
+  policy knob that lets an operator turn on an automatic ending for a retention —
+  see section 7 below for what each setting does and what still gates it.
 - **The per-attempt marker ships** (`attempt_request_metadata`), and the reaper
   records the reaped hold's own facts in its RECLAIM terminal rather than asserting
   a zero.
@@ -237,6 +241,38 @@ measured double-charge hole and satisfies the record-the-failure requirement.
 **Must not ship until the capped write-off budget with per-tenant and account exposure
 accounting and saturation alarms exists:** any automatic release of an unobserved hold, by
 reaper, timer, or policy. An uncapped timed release is the timed-conversion design under a different name.
+
+**That precondition is now met, and this ships on top of it.** The exposure accounting and
+the saturation/staleness alarms are `retention_exposure.py` (see `docs/design/CONTRACTS.md`'s
+entry on the same gap). `backend/mvp/retained_hold_resolution.py` adds the other half: a
+settings file (`backend/mvp/defaults/retained_hold_resolution.json`,
+`STRATOCLAVE_RETAINED_HOLD_RESOLUTION_PATH`) that lets an operator choose, per deployment, how
+a `RETAINED` hold is ended once it is old enough —
+
+- `"manual"` (the bundled default): unchanged from the status above, a retention ends only
+  through the admin resolve endpoint;
+- `"charge_held"`: settle at the full held ceiling. This is a SETTLE, not a release — it moves
+  money already counted against the limit from "open liability" to "settled", which does not
+  change what the ceiling invariant in section 4 binds on, and it is a figure the admin resolve
+  endpoint (`.../pool-retained/{hold_id}/resolve`) already lets an operator enter by hand as
+  `charge_microusd`, refused only when it is ABOVE the reservation; automating it needs no
+  write-off budget, because nothing is given back;
+- `"reconcile"`: settle at the EXACT figure section 6b's invocation-log record reports, when
+  one is found inside the measured delivery-lag window — never a guess, and never the
+  rejected "amount priced at the bound" of section 8's first bullet;
+- `"release"`: the one branch this section restricted. It draws from exactly the capped,
+  per-tenant-AND-account-wide daily write-off budget section 5 asks for
+  (`release_write_off` in the settings file), refuses once that budget is spent for the day,
+  and leaves the hold RETAINED rather than inventing room. `"reconcile"` may also fall through
+  to this when no log record is found — not a different release path, the same cap.
+
+Every branch runs through the SAME `resolve_retained_hold` pipeline the admin endpoint calls,
+on the existing per-request sweep's cadence (`mvp._pipeline._sweep_expired_holds`), audited the
+same way with its own event name so an operator can tell a human's resolution from the
+reaper's. None of this fabricates an amount: `charge_held` was already a figure an operator
+could enter by hand, `reconcile` only ever settles at a figure the provider's own record
+reports, and `release` is bounded by a cap an operator sets, and can leave at `0` to keep
+today's behaviour as it is.
 
 ## 8. What was proposed and discarded
 
