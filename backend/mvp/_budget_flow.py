@@ -147,8 +147,13 @@ async def run_stream(
             # The client went away while the request was in flight. `except
             # Exception` does not cover this, and letting the `finally` settle a
             # zero would treat a call that may have run to completion as free.
+            # Unless it went away while the router was only waiting to retry: then
+            # nothing is in flight (an earlier attempt of unknown cost still keeps
+            # the reservation, in `claim_unobserved`).
+            waiting = getattr(hold.tenants_repo, "waiting_to_retry", False) is True
             ending = hold.claim_unobserved(
-                state=_outcome.SUBMITTED_UNSETTLED, observation=acc,
+                state=_outcome.NOT_SUBMITTED if waiting else _outcome.SUBMITTED_UNSETTLED,
+                observation=acc,
                 status="invoke_error",
             )
             if ending is not None:

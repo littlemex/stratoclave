@@ -73,6 +73,9 @@ class RouteRequest:
     # Called for each failed attempt that may have been billed. Only the last
     # error leaves `route_stream`, and a success carries none.
     on_unknown_cost: Optional[Callable[[], None]] = None
+    # Called with True while the router only waits to try again (nothing is in
+    # flight), and with False before it does.
+    on_waiting: Optional[Callable[[bool], None]] = None
 
 
 @dataclass

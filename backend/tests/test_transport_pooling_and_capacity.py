@@ -621,7 +621,7 @@ class TestopenaiClientPooling:
         CDN_ORIGIN_TIMEOUT_SECONDS = int(
             re.search(r"GATEWAY_FIRST_EVENT_BUDGET_SECONDS = (\d+);", source)[1])
         timeout = _openai_transport.nonstream_timeout()
-        assert timeout.read + timeout.connect < CDN_ORIGIN_TIMEOUT_SECONDS
+        assert timeout.read + timeout.connect + timeout.pool < CDN_ORIGIN_TIMEOUT_SECONDS
         assert timeout.read > 30, "must still allow a slow-but-real completion"
         assert timeout.pool is not None and timeout.pool <= 30
         # The streaming window stays long: bytes flow, so the CDN times each read

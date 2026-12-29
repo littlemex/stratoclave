@@ -39,6 +39,8 @@ def upstream(monkeypatch):
     monkeypatch.setattr(router, "resolve_chain", lambda *a, **k: Chain(targets=(TARGET,)))
     monkeypatch.setattr(router, "_attempt_invoke", attempt)
     monkeypatch.setattr(router, "_cooldowns", {})
+    monkeypatch.setattr(router, "_throttled", set())
+    monkeypatch.setattr(router.random, "uniform", lambda _low, high: high)
     monkeypatch.setattr(router.asyncio, "sleep", sleep)
     return state
 
@@ -52,7 +54,7 @@ def test_the_defaults():
     assert router._THROTTLE_MAX_ATTEMPTS == 5
     assert (router._BASE_DELAY_S, router._MAX_DELAY_S) == (0.5, 8.0)
     assert router._MAX_RETRIES_PER_TARGET == 2  # a 5xx may have been billed
-    assert _openai_transport.DEFAULT_NONSTREAM_READ_TIMEOUT == 100.0
+    assert _openai_transport.DEFAULT_NONSTREAM_READ_TIMEOUT == 95.0
 
 
 def test_a_throttled_only_target_is_retried_with_growing_delays(upstream):
@@ -84,9 +86,30 @@ def test_another_target_is_preferred_to_waiting(upstream, monkeypatch):
     assert _route().target == other and upstream["delays"] == []
 
 
-def test_a_cooled_down_only_target_is_still_tried(upstream):
-    router._mark_cooldown(TARGET)
+def test_a_target_resting_after_a_throttle_is_still_tried(upstream):
+    router._mark_cooldown(TARGET, throttled=True)
     assert _route().target == TARGET
+
+
+def test_a_target_resting_after_another_failure_still_sheds_load(upstream):
+    router._mark_cooldown(TARGET)
+    with pytest.raises(RuntimeError, match="Chain exhausted"):
+        _route()
+    assert upstream["calls"] == 0
+
+
+def test_resting_targets_are_each_tried_once_before_any_wait(upstream, monkeypatch):
+    other = Target(model_id="m", region="us-west-2", cost_tier=1, price_key="k")
+    monkeypatch.setattr(router, "resolve_chain", lambda *a, **k: Chain(targets=(TARGET, other)))
+    for target in (TARGET, other):
+        router._mark_cooldown(target, throttled=True)
+    upstream["answers"] = ["ThrottlingException"]
+    assert _route().target == other and upstream["delays"] == []
+
+
+def test_the_delays_are_jittered(monkeypatch):
+    monkeypatch.setattr(router.random, "uniform", lambda low, _high: low)
+    assert [router._backoff(n) for n in (1, 2, 5, 9)] == [0.25, 0.5, 4.0, 4.0]
 
 
 @pytest.mark.parametrize("value, expected", [("9", 9), ("0", 5), ("x", 5), (None, 5)])

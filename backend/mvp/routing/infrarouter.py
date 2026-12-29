@@ -6,7 +6,9 @@ Sits below _budget_flow.run_stream as the invoke_stream callable.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
+import random
 import time
 
 from botocore.exceptions import ClientError
@@ -31,11 +33,17 @@ from .types import (
 logger = get_logger(__name__)
 
 def _positive_int(name: str, default: int) -> int:
+    raw = os.getenv(name, "")
     try:
-        value = int(os.getenv(name, ""))
+        value = int(raw)
     except ValueError:
-        return default
-    return value if value > 0 else default
+        value = 0
+    if value > 0:
+        return value
+    if raw:
+        logging.getLogger(__name__).warning(
+            "%s is not a positive integer; using %d", name, default)
+    return default
 
 
 # Attempts at one target after an error that may have been billed (a 5xx): few,
@@ -55,7 +63,20 @@ def _is_throttle(exc: Exception) -> bool:
 
 
 def _backoff(attempt_n: int) -> float:
-    return min(_BASE_DELAY_S * (2 ** (attempt_n - 1)), _MAX_DELAY_S)
+    """The delay before the next attempt, with jitter so that callers throttled
+    together do not come back together."""
+    delay = min(_BASE_DELAY_S * (2 ** (attempt_n - 1)), _MAX_DELAY_S)
+    return delay * random.uniform(0.5, 1.0)
+
+
+async def _wait(req: "RouteRequest", seconds: float) -> None:
+    """Sleep between attempts. A cancellation here leaves the caller told that
+    nothing was in flight."""
+    if req.on_waiting:
+        req.on_waiting(True)
+    await asyncio.sleep(seconds)
+    if req.on_waiting:
+        req.on_waiting(False)
 
 # `_bedrock_clients.py`'s own `READ_TIMEOUT_SECONDS` (120s) is the Bedrock
 # client's documented boundary for the longest plausible silent stretch
@@ -159,6 +180,9 @@ CHAIN_DEADLINE_SECONDS = _FIRST_EVENT_TIMEOUT_S + 2.0
 _CHAIN_DEADLINE_S = CHAIN_DEADLINE_SECONDS
 
 _cooldowns: dict[tuple[str, str], float] = {}
+# The targets resting because they throttled: the only rest that is ignored when
+# there is nowhere else to go.
+_throttled: set[tuple[str, str]] = set()
 _COOLDOWN_TTL_S = 15.0
 
 
@@ -168,9 +192,10 @@ def _is_cooled_down(target: Target) -> bool:
     return time.monotonic() < expiry
 
 
-def _mark_cooldown(target: Target) -> None:
+def _mark_cooldown(target: Target, *, throttled: bool = False) -> None:
     key = (target.model_id, target.region)
     _cooldowns[key] = time.monotonic() + _COOLDOWN_TTL_S
+    (_throttled.add if throttled else _throttled.discard)(key)
 
 
 async def _attempt_invoke(target: Target, payload: dict) -> dict:
@@ -351,15 +376,21 @@ async def route_stream(req: RouteRequest) -> RoutedStream:
     deadline = time.monotonic() + _CHAIN_DEADLINE_S
     last_exc: Exception | None = None
 
-    # A cooldown steers to another target; with none left it must not refuse.
-    all_cooled = all(_is_cooled_down(t) for t in chain.targets)
+    # A cooldown steers to another target. With all of them resting from a
+    # throttle it must not refuse; after other failures it still sheds load.
+    all_throttled = all(
+        _is_cooled_down(t) and (t.model_id, t.region) in _throttled for t in chain.targets)
+
+    def _will_try(t: Target) -> bool:
+        return all_throttled or not _is_cooled_down(t)
 
     for index, target in enumerate(chain.targets):
         if time.monotonic() > deadline:
             break
-        if _is_cooled_down(target) and not all_cooled:
+        if not _will_try(target):
             continue
-        nowhere_else = all(_is_cooled_down(t) for t in chain.targets[index + 1:])
+        # Each target is tried once before any waiting: only the last one waits.
+        nowhere_else = not any(_will_try(t) for t in chain.targets[index + 1:])
 
         for attempt_n in range(1, max(_MAX_RETRIES_PER_TARGET, _THROTTLE_MAX_ATTEMPTS) + 1):
             if time.monotonic() > deadline:
@@ -418,20 +449,21 @@ async def route_stream(req: RouteRequest) -> RoutedStream:
                 if disposition == Disposition.FATAL:
                     raise
 
+                delay = _backoff(attempt_n)
                 if (nowhere_else and _is_throttle(e) and attempt_n < _THROTTLE_MAX_ATTEMPTS
-                        and time.monotonic() + _backoff(attempt_n) < deadline):
-                    await asyncio.sleep(_backoff(attempt_n))
+                        and time.monotonic() + delay < deadline):
+                    await _wait(req, delay)
                     last_exc = e
                     continue
 
                 if disposition == Disposition.FAILOVER:
-                    _mark_cooldown(target)
+                    _mark_cooldown(target, throttled=_is_throttle(e))
                     last_exc = e
                     break
 
                 if disposition == Disposition.RETRY_SAME:
                     if attempt_n < _MAX_RETRIES_PER_TARGET:
-                        await asyncio.sleep(_backoff(attempt_n))
+                        await _wait(req, delay)
                         last_exc = e
                         continue
                     else:
