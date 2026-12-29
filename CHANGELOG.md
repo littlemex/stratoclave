@@ -34,6 +34,14 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ## [Unreleased]
 
+### Security
+
+- A key that was itself derived no longer spends its owner's derive limit or replace backstop, an
+  ephemeral one derives only ephemeral keys, and lasting keys made by derived keys count against a
+  cap of their own. Before, one workspace could stop every other key of the same owner from being
+  issued (devbox#481). New limits `STRATOCLAVE_API_KEY_DERIVED_CALLER_RATE_LIMIT` (10/hour) and
+  `STRATOCLAVE_API_KEY_DERIVED_OWNER_RATE_LIMIT` (300/hour). See CONTRACTS C6.17.
+
 ### Added
 
 - `budget_microusd` on `POST /api/mvp/me/api-keys` and `/derive`: a lifetime dollar cap on a

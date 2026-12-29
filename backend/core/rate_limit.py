@@ -349,6 +349,29 @@ def check_key_replace_owner_rate_limit(user_id: str) -> None:
     limit, window = _parse_spec(API_KEY_REPLACE_OWNER_RATE_LIMIT)
     _check("api_key_replace_owner", f"owner:{user_id}", limit, window)
 
+# devbox#481: a caller whose key was itself derived (a devbox workspace's) spends
+# its own budgets, never the two owner-wide ones above: those are what the owner's
+# own keys (devbox's job controller) live on. One budget per calling key, stable
+# across its renewals, and one for all of an owner's derived callers together.
+API_KEY_DERIVED_CALLER_RATE_LIMIT = os.getenv(
+    "STRATOCLAVE_API_KEY_DERIVED_CALLER_RATE_LIMIT", "10/hour"
+)
+API_KEY_DERIVED_OWNER_RATE_LIMIT = os.getenv(
+    "STRATOCLAVE_API_KEY_DERIVED_OWNER_RATE_LIMIT", "300/hour"
+)
+
+
+def check_derived_caller_rate_limit(user_id: str, caller_chain_id: str) -> None:
+    """Both budgets of a derived caller, its own first, so that one refused there
+    spends nothing of the shared one."""
+    from core.rate_limit_ddb import _check, _parse_spec
+
+    limit, window = _parse_spec(API_KEY_DERIVED_CALLER_RATE_LIMIT)
+    _check("api_key_derived_caller", f"key:{caller_chain_id}", limit, window)
+    limit, window = _parse_spec(API_KEY_DERIVED_OWNER_RATE_LIMIT)
+    _check("api_key_derived_owner", f"owner:{user_id}", limit, window)
+
+
 # Sign-in routes keep their OWN per-route address bucket (the `@limiter
 # .limit(LOGIN_RATE_LIMIT)`-style decorator, at the SAME numbers this module
 # always had: 10/minute login, 10/minute respond, 20/minute sso-exchange,
