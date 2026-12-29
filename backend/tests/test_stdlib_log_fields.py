@@ -57,3 +57,54 @@ def test_secrets_are_redacted_and_an_event_field_does_not_replace_the_message(ro
     line = json.loads(_line(root_handler, "the_message", {"token": "abc", "event": "other"}))
     assert line["token"] == "***REDACTED***"
     assert (line["event"], line["field_event"]) == ("the_message", "other")
+
+
+@pytest.mark.parametrize("before", ["\n", "\t", "é", "\\", '"'])
+def test_the_line_stays_json_when_an_address_follows_an_escaped_character(
+        root_handler, before):
+    line = _line(root_handler, "e", {"error": f"x{before}person@example.com"})
+    assert json.loads(line)["error"].startswith(f"x{before}pii:")
+
+
+def test_long_input_does_not_stall_the_address_scrub(root_handler):
+    import time
+
+    started = time.monotonic()
+    _line(root_handler, "e", {"error": "a." * 100_000 + "@"})
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("name", [
+    "token", "api_key", "authorization", "Authorization", "aws_secret_access_key",
+])
+def test_secret_names_are_redacted_at_any_depth(root_handler, name):
+    for extra in ({name: "s3cr3t"}, {"detail": {"headers": [{name: "s3cr3t"}]}}):
+        assert "s3cr3t" not in _line(root_handler, "e", extra)
+
+
+def test_odd_values_never_raise(root_handler):
+    class _Unprintable:
+        def __str__(self):
+            raise RuntimeError("no")
+
+    loop: list = []
+    loop.append(loop)
+    line = json.loads(_line(root_handler, "e", {
+        "a": _Unprintable(), "b": loop, "c": {("t", 1): b"person@example.com"},
+        "d": float("nan"), "e": {1, 2}}))
+    assert line["event"] == "e"
+    assert "person@example.com" not in json.dumps(line)
+
+
+def test_an_address_in_a_key_or_a_traceback_is_hashed(root_handler):
+    try:
+        raise ValueError("person@example.com")
+    except ValueError:
+        import sys
+
+        record = logging.getLogger("x").makeRecord(
+            "x", logging.ERROR, __file__, 1, "e", (), sys.exc_info(),
+            extra={"by": {"person@example.com": 1}})
+    line = root_handler.format(record)
+    json.loads(line)
+    assert "person@example.com" not in line

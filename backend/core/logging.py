@@ -6,6 +6,7 @@ Structured logging with structlog
 import hashlib
 import json
 import logging
+import math
 import re
 import sys
 from datetime import datetime, timezone
@@ -13,6 +14,22 @@ from typing import Any
 
 import structlog
 from structlog.types import EventDict, Processor
+
+
+#: Field names whose value is never written.
+REDACT_KEYS = frozenset({
+    "auth_token",
+    "token",
+    "access_token",
+    "id_token",
+    "refresh_token",
+    "password",
+    "secret",
+    "api_key",
+    "plaintext_key",
+    "authorization",
+    "aws_secret_access_key",
+})
 
 
 def add_app_context(logger: Any, method_name: str, event_dict: EventDict) -> EventDict:
@@ -35,17 +52,6 @@ def mask_sensitive_data(logger: Any, method_name: str, event_dict: EventDict) ->
     """
     import hashlib
 
-    REDACT_KEYS = {
-        "auth_token",
-        "token",
-        "access_token",
-        "id_token",
-        "refresh_token",
-        "password",
-        "secret",
-        "api_key",
-        "plaintext_key",
-    }
     PII_KEYS = {"email", "user_email", "actor_email"}
 
     def _pii_marker(value: str) -> str:
@@ -110,7 +116,45 @@ def _floor_third_party_loggers() -> None:
 
 #: What every `LogRecord` carries; anything else on one came from `extra=`.
 _RECORD_ATTRS = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
-_ADDRESS = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+# Bounded quantifiers: unbounded ones make this quadratic on long input (the
+# same pattern as `mvp.authz._EMAIL_RE`).
+_ADDRESS = re.compile(
+    r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,20}\.[A-Za-z]{2,24}"
+)
+_MAX_DEPTH = 8
+_PII_FIELDS = ("email", "user_email", "actor_email")
+
+
+def _scrub(text: str) -> str:
+    return _ADDRESS.sub(
+        lambda m: "pii:" + hashlib.sha256(m[0].encode("utf-8", "ignore")).hexdigest()[:8],
+        text)
+
+
+def _clean(value: Any, depth: int = 0) -> Any:
+    """`value` as something `json.dumps` takes, with addresses hashed and secret
+    fields redacted. Done on the values, before serialising: scrubbing the line
+    would also eat the letter of an escape such as `\\n` before an address."""
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if depth >= _MAX_DEPTH:
+        return "<truncated>"
+    try:
+        if isinstance(value, str):
+            return _scrub(value)
+        if isinstance(value, dict):
+            return {
+                _scrub(str(k)): "***REDACTED***" if str(k).lower() in REDACT_KEYS
+                else _clean(v, depth + 1)
+                for k, v in value.items()
+            }
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return [_clean(v, depth + 1) for v in value]
+        return _scrub(str(value))
+    except Exception:  # noqa: BLE001 — a log line must not fail its caller.
+        return "<unprintable>"
 
 
 class _ExtraFieldsFormatter(logging.Formatter):
@@ -123,21 +167,29 @@ class _ExtraFieldsFormatter(logging.Formatter):
         extras = {k: v for k, v in vars(record).items() if k not in _RECORD_ATTRS}
         if not extras:
             return super().format(record)
+        try:
+            return self._render(record, extras)
+        except Exception:  # noqa: BLE001 — a log line must not fail its caller.
+            return json.dumps({"event": "log_fields_unrenderable", "logger": record.name})
+
+    def _render(self, record: logging.LogRecord, extras: dict) -> str:
         if "event" in extras:
             extras["field_event"] = extras.pop("event")
-        event = mask_sensitive_data(None, record.levelname.lower(), {
+        event = {
             **extras,
             "event": record.getMessage(),
             "level": record.levelname.lower(),
             "logger": record.name,
             "timestamp": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
-        })
+        }
         if record.exc_info:
             event["exception"] = self.formatException(record.exc_info)
-        line = json.dumps(add_app_context(None, "", event), default=str)
-        # An address can sit inside any value (a session name, an error text).
-        return _ADDRESS.sub(
-            lambda m: "pii:" + hashlib.sha256(m[0].encode()).hexdigest()[:8], line)
+        # A top-level address field is left to `mask_sensitive_data`, so that its
+        # marker matches the one structlog lines carry.
+        event = {k: v if k.lower() in _PII_FIELDS and isinstance(v, str) else _clean(v)
+                 for k, v in event.items()}
+        event = mask_sensitive_data(None, record.levelname.lower(), event)
+        return json.dumps(add_app_context(None, "", event), default=str)
 
 
 def _render_extra_fields() -> None:
