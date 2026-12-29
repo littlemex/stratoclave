@@ -59,7 +59,7 @@ def test_secrets_are_redacted_and_an_event_field_does_not_replace_the_message(ro
     assert (line["event"], line["field_event"]) == ("the_message", "other")
 
 
-@pytest.mark.parametrize("before", ["\n", "\t", "é", "\\", '"'])
+@pytest.mark.parametrize("before", ["\n", "\t", "→", "\\", '"'])
 def test_the_line_stays_json_when_an_address_follows_an_escaped_character(
         root_handler, before):
     line = _line(root_handler, "e", {"error": f"x{before}person@example.com"})
@@ -108,3 +108,40 @@ def test_an_address_in_a_key_or_a_traceback_is_hashed(root_handler):
     line = root_handler.format(record)
     json.loads(line)
     assert "person@example.com" not in line
+
+
+@pytest.mark.parametrize("name", [
+    "x-api-key", "x_api_key", "aws_session_token", "session_token",
+    "client_secret", "cookie", "Set-Cookie", "bearer",
+])
+def test_more_secret_names_are_redacted(root_handler, name):
+    for extra in ({name: "s3cr3t"}, {"headers": {name: "s3cr3t"}}):
+        assert "s3cr3t" not in _line(root_handler, "e", extra)
+
+
+def test_a_bearer_credential_in_free_text_is_redacted(root_handler):
+    line = _line(root_handler, "e", {"error": "sent Authorization: Bearer abc.def-ghi_123456 twice"})
+    assert "abc.def" not in line and "Bearer ***REDACTED***" in line
+
+
+@pytest.mark.parametrize("address", ["jöhn@example.com", "person@exämple.com", "用户@例え.jp"])
+def test_a_non_ascii_address_is_hashed_whole(root_handler, address):
+    value = json.loads(_line(root_handler, "e", {"error": f"<{address}>"}))["error"]
+    assert value.startswith("<pii:") and value.endswith(">") and len(value) == 14
+
+
+def test_an_address_as_a_field_name_is_hashed(root_handler):
+    assert "person@example.com" not in _line(
+        root_handler, "e", {"person@example.com": 1})
+
+
+def test_a_line_that_cannot_be_rendered_still_says_which_event(root_handler, monkeypatch):
+    import core.logging as module
+
+    def _boom(*_a):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(module, "mask_sensitive_data", _boom)
+    line = json.loads(_line(root_handler, "money_moved person@example.com", {"a": 1}))
+    assert line["event"].startswith("money_moved pii:")
+    assert line["error"] == "log_fields_unrenderable"

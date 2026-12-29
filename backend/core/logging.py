@@ -29,6 +29,14 @@ REDACT_KEYS = frozenset({
     "plaintext_key",
     "authorization",
     "aws_secret_access_key",
+    "aws_session_token",
+    "session_token",
+    "client_secret",
+    "x-api-key",
+    "x_api_key",
+    "cookie",
+    "set-cookie",
+    "bearer",
 })
 
 
@@ -118,14 +126,17 @@ def _floor_third_party_loggers() -> None:
 _RECORD_ATTRS = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
 # Bounded quantifiers: unbounded ones make this quadratic on long input (the
 # same pattern as `mvp.authz._EMAIL_RE`).
+# `\w` covers non-ASCII letters, so such an address is hashed whole.
 _ADDRESS = re.compile(
-    r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,20}\.[A-Za-z]{2,24}"
+    r"[\w.%+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){0,20}\.[^\W\d_]{2,24}"
 )
+_BEARER = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,4096}")
 _MAX_DEPTH = 8
 _PII_FIELDS = ("email", "user_email", "actor_email")
 
 
 def _scrub(text: str) -> str:
+    text = _BEARER.sub("Bearer ***REDACTED***", text)
     return _ADDRESS.sub(
         lambda m: "pii:" + hashlib.sha256(m[0].encode("utf-8", "ignore")).hexdigest()[:8],
         text)
@@ -170,7 +181,12 @@ class _ExtraFieldsFormatter(logging.Formatter):
         try:
             return self._render(record, extras)
         except Exception:  # noqa: BLE001 — a log line must not fail its caller.
-            return json.dumps({"event": "log_fields_unrenderable", "logger": record.name})
+            try:
+                name = _scrub(str(record.msg))
+            except Exception:  # noqa: BLE001
+                name = "<unprintable>"
+            return json.dumps({"event": name, "logger": record.name,
+                               "error": "log_fields_unrenderable"})
 
     def _render(self, record: logging.LogRecord, extras: dict) -> str:
         if "event" in extras:
@@ -186,7 +202,8 @@ class _ExtraFieldsFormatter(logging.Formatter):
             event["exception"] = self.formatException(record.exc_info)
         # A top-level address field is left to `mask_sensitive_data`, so that its
         # marker matches the one structlog lines carry.
-        event = {k: v if k.lower() in _PII_FIELDS and isinstance(v, str) else _clean(v)
+        event = {_scrub(str(k)): v if str(k).lower() in _PII_FIELDS and isinstance(v, str)
+                 else _clean(v)
                  for k, v in event.items()}
         event = mask_sensitive_data(None, record.levelname.lower(), event)
         return json.dumps(add_app_context(None, "", event), default=str)
