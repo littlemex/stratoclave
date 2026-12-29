@@ -60,6 +60,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Fixed
 
+- The `provider_attempt_failed` log line names the tenant, the user and the reserved tokens, so
+  a reservation kept after a disconnect can be traced (#407).
 - The admin listing of a user's API keys reads newest first and stops once its page is full
   (at least 100 rows at a time, further when many rows are revoked). The self-service listing
   still reads every row to count the active keys, but holds only its page in memory (#463).
