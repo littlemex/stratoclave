@@ -60,6 +60,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from core.rate_limit import (
     check_derive_rate_limit,
+    check_derived_caller_rate_limit,
     check_key_replace_owner_rate_limit,
     check_key_replace_rate_limit,
     check_rotation_rate_limit,
@@ -936,13 +937,29 @@ def derive_my_api_key(
     # run before any other validation so a flooding caller is stopped as
     # cheaply as possible, the same ordering `check_identity_rate_limit`'s
     # callers use.
-    if body.replaces_key_id is not None:
+    #
+    # devbox#481: which budgets these are depends on the calling key itself,
+    # so it is read first. A caller that was derived never touches the owner's.
+    repo = ApiKeysRepository()
+    parent = repo.get_by_hash(user.api_key_hash)
+    derived_caller = parent is not None and bool(parent.get("parent_key_hash"))
+    if derived_caller:
+        check_derived_caller_rate_limit(
+            user.user_id, str(parent.get("replacement_chain_id") or parent["key_hash"])
+        )
+    elif body.replaces_key_id is not None:
         check_key_replace_owner_rate_limit(user.user_id)
     else:
         check_derive_rate_limit(user.user_id)
 
-    repo = ApiKeysRepository()
-    parent = repo.get_by_hash(user.api_key_hash)
+    if derived_caller and parent.get("ephemeral") and not body.ephemeral:
+        # A key that is not ephemeral counts towards the owner's cap of active
+        # keys, which its other callers need.
+        raise HTTPException(
+            status_code=403,
+            detail="an ephemeral derived key may only derive ephemeral keys",
+        )
+
     if parent is None:
         # The caller's own key vanished between authenticating this request
         # and this read -- same opaque shape every other "the credential
