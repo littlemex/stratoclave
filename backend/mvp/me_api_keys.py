@@ -903,10 +903,9 @@ def derive_my_api_key(
     this docstring) -- it never revokes the key it replaces; that stays
     the caller's own job, on its own schedule.
 
-    Breadth: a derived key counts toward `MAX_ACTIVE_KEYS_PER_USER` the same
-    way an ordinary key does, unless also marked `ephemeral` -- no new
-    carve-out, `ApiKeysRepository.derive()` reuses `count_active()` exactly
-    as `create()` does.
+    Breadth: a derived key counts toward `MAX_ACTIVE_KEYS_PER_USER` unless
+    marked `ephemeral`. Keys derived by a key that was itself derived are
+    counted apart from the owner's (devbox#481, `count_active`).
 
     #424: an optional `models` list limits which models the child may call.
     It is inherited when omitted and only ever narrowed (`_resolve_child_models`),
