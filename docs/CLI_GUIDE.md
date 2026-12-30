@@ -639,7 +639,7 @@ Long-lived API keys (`sk-stratoclave-...`) let you authenticate non-interactive 
 Create a new key. The plaintext value is printed exactly once.
 
 ```bash
-stratoclave api-key create [--name NAME] [--scope SCOPE]... [--expires-days DAYS]
+stratoclave api-key create [--name NAME] [--scope SCOPE]... [--expires-days DAYS] [--audience AUDIENCE]
 ```
 
 | Flag | Default | Description |
@@ -647,6 +647,7 @@ stratoclave api-key create [--name NAME] [--scope SCOPE]... [--expires-days DAYS
 | `--name` | empty | Human-readable label, up to 64 characters, for example `"cowork on macbook"`. |
 | `--scope` | `messages:send`, `usage:read-self` | Permission to embed in the key. Repeatable. Must be a subset of your current roles. |
 | `--expires-days` | `30` | Expiration in days, from `1` to `3650`. Pass `0` for a non-expiring key (discouraged). |
+| `--audience` | none | The one service the key is for: 1 to 128 characters from `A-Z a-z 0-9 . _ : / -`. A key with an audience is refused every model call and all other spending, whatever its scopes, so give it read scopes such as `usage:read-self`. It cannot be changed or removed later. |
 
 Sample output:
 
@@ -659,6 +660,7 @@ Sample output:
 
    key_id     : sk-stratoclave-4f8c...4a7b
    scopes     : messages:send, usage:read-self
+   audience   : (none)
    expires_at : 2026-05-27T00:00:00Z
 
   Paste this value into `Gateway API key` (Claude Desktop cowork)
@@ -682,11 +684,13 @@ active: 2 / 5
   sk-stratoclave-4f8c...4a7b
     name: cowork on macbook
     scopes: messages:send,usage:read-self
+    audience: (none)
     expires_at: 2026-05-27T00:00:00Z
     last_used_at: 2026-04-27T10:15:02Z
   sk-stratoclave-1a2b...9c0d [REVOKED]
     name: ci-pipeline
     scopes: messages:send
+    audience: (none)
     expires_at: no-expiration
     last_used_at: never
 ```
@@ -712,7 +716,7 @@ stratoclave api-key admin-list [--include-revoked]
 stratoclave api-key admin-revoke <key_id>
 ```
 
-`admin-list` output additionally prints `owner=<user_id>` and the key's `name` on the same line.
+`admin-list` output additionally prints `owner=<user_id>` and the key's `name` and `audience` on the same line.
 
 ---
 

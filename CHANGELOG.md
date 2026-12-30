@@ -63,6 +63,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 - `audience` on `POST /api/mvp/me/api-keys`, its admin equivalent and `/derive`: the service a
   key is for, returned by `GET /api/mvp/me` to the key itself. A key with one cannot call models
   or otherwise spend, and what is derived or rotated from it keeps it (CONTRACTS C6.19).
+  `stratoclave api-key create --audience` (and `admin-create`) sets it, and the CLI shows it on
+  creation and in every key listing.
 - Permission `limits:read-self`, held by every shipped role: `GET /api/mvp/me/limit-raises/wall-status`
   accepts it beside `limits:raise-self`, so a key can read the remaining capacity without being
   able to file a raise.

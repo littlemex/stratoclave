@@ -249,6 +249,10 @@ enum ApiKeyAction {
         /// Expiration in days. 0 means no expiration. Default 30.
         #[arg(long = "expires-days")]
         expires_days: Option<u32>,
+        /// The one service this key is for. Such a key cannot call models or
+        /// otherwise spend, whatever its scopes, and the audience cannot be removed.
+        #[arg(long)]
+        audience: Option<String>,
     },
     /// List your own API keys
     List {
@@ -284,6 +288,9 @@ enum ApiKeyAction {
         scopes: Vec<String>,
         #[arg(long = "expires-days")]
         expires_days: Option<u32>,
+        /// The one service this key is for (see `create`).
+        #[arg(long)]
+        audience: Option<String>,
     },
 }
 
@@ -1335,7 +1342,8 @@ async fn dispatch_api_key(action: ApiKeyAction) -> ExitCode {
             name,
             scopes,
             expires_days,
-        } => wrap(mvp::api_keys::create(name, scopes, expires_days).await),
+            audience,
+        } => wrap(mvp::api_keys::create(name, scopes, expires_days, audience).await),
         ApiKeyAction::List { include_revoked } => {
             wrap(mvp::api_keys::list(include_revoked).await)
         }
@@ -1355,8 +1363,10 @@ async fn dispatch_api_key(action: ApiKeyAction) -> ExitCode {
             name,
             scopes,
             expires_days,
+            audience,
         } => wrap(
-            mvp::api_keys::admin_create_on_behalf(&user_id, name, scopes, expires_days).await,
+            mvp::api_keys::admin_create_on_behalf(&user_id, name, scopes, expires_days, audience)
+                .await,
         ),
     }
 }

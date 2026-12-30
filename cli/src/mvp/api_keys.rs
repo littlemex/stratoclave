@@ -1,6 +1,6 @@
 //! Phase C: CLI operations for long-lived API keys.
 //!
-//! `stratoclave api-key create [--name N] [--scope S]... [--expires-days D]`
+//! `stratoclave api-key create [--name N] [--scope S]... [--expires-days D] [--audience A]`
 //! `stratoclave api-key list [--include-revoked]`
 //! `stratoclave api-key revoke <key_hash>`
 //!
@@ -15,21 +15,110 @@ use serde_json::{json, Value};
 
 use super::api::ApiClient;
 
-pub async fn create(
+/// The body of either create route. An audience that was given is always sent, so that one the
+/// server refuses is an error and never a key without the limit.
+fn create_body(
     name: Option<String>,
     scopes: Vec<String>,
     expires_days: Option<u32>,
-) -> Result<()> {
-    let client = ApiClient::new()?;
-    let mut body = json!({
-        "name": name.unwrap_or_default(),
-    });
+    audience: Option<String>,
+) -> Value {
+    let mut body = json!({ "name": name.unwrap_or_default() });
     if !scopes.is_empty() {
         body["scopes"] = json!(scopes);
     }
     if let Some(d) = expires_days {
         body["expires_in_days"] = json!(d);
     }
+    if let Some(a) = audience {
+        body["audience"] = json!(a);
+    }
+    body
+}
+
+fn text<'a>(key: &'a Value, field: &str, absent: &'a str) -> &'a str {
+    key.get(field).and_then(|v| v.as_str()).unwrap_or(absent)
+}
+
+/// The audience as the server states it. No audience can be spelled `(none)`.
+fn audience(key: &Value) -> &str {
+    text(key, "audience", "(none)")
+}
+
+fn scopes(key: &Value, separator: &str) -> String {
+    key.get("scopes")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(separator)
+        })
+        .unwrap_or_default()
+}
+
+fn revoked_tag(key: &Value) -> &'static str {
+    if text(key, "revoked_at", "").is_empty() {
+        ""
+    } else {
+        " [REVOKED]"
+    }
+}
+
+/// What a create prints under the plaintext.
+fn created_details(key: &Value) -> String {
+    format!(
+        "   key_id     : {}\n   scopes     : {}\n   audience   : {}\n   expires_at : {}",
+        text(key, "key_id", ""),
+        scopes(key, ", "),
+        audience(key),
+        text(key, "expires_at", "no expiration"),
+    )
+}
+
+fn own_key_entry(key: &Value) -> String {
+    format!(
+        "  {}{}\n    name: {}\n    scopes: {}\n    audience: {}\n    expires_at: {}\n    last_used_at: {}",
+        text(key, "key_id", ""),
+        revoked_tag(key),
+        text(key, "name", ""),
+        scopes(key, ","),
+        audience(key),
+        text(key, "expires_at", "no-expiration"),
+        text(key, "last_used_at", "never"),
+    )
+}
+
+fn admin_key_line(key: &Value) -> String {
+    format!(
+        "  {}{}  owner={}  name={}  audience={}",
+        text(key, "key_id", ""),
+        revoked_tag(key),
+        text(key, "user_id", ""),
+        text(key, "name", ""),
+        audience(key),
+    )
+}
+
+fn user_key_line(key: &Value) -> String {
+    format!(
+        "  {}{}  name={}  scopes={}  audience={}",
+        text(key, "key_id", ""),
+        revoked_tag(key),
+        text(key, "name", ""),
+        scopes(key, ","),
+        audience(key),
+    )
+}
+
+pub async fn create(
+    name: Option<String>,
+    scopes: Vec<String>,
+    expires_days: Option<u32>,
+    audience: Option<String>,
+) -> Result<()> {
+    let client = ApiClient::new()?;
+    let body = create_body(name, scopes, expires_days, audience);
     let res: Value = client
         .post_json("/api/mvp/me/api-keys", &body)
         .await
@@ -38,22 +127,6 @@ pub async fn create(
         .get("plaintext_key")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("response missing plaintext_key"))?;
-    let key_id = res.get("key_id").and_then(|v| v.as_str()).unwrap_or("");
-    let expires_at = res
-        .get("expires_at")
-        .and_then(|v| v.as_str())
-        .unwrap_or("no expiration");
-    let scopes = res
-        .get("scopes")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .unwrap_or_default();
-
     println!();
     println!("  ==========================================================");
     println!("   API Key created (save this now — it won't be shown again)");
@@ -61,9 +134,7 @@ pub async fn create(
     println!();
     println!("   {plain}");
     println!();
-    println!("   key_id     : {key_id}");
-    println!("   scopes     : {scopes}");
-    println!("   expires_at : {expires_at}");
+    println!("{}", created_details(&res));
     println!();
     println!("  Paste this value into `Gateway API key` (Claude Desktop cowork)");
     println!("  or use it directly as `Authorization: Bearer <key>`.");
@@ -117,35 +188,8 @@ pub async fn list(include_revoked: bool) -> Result<()> {
         println!("  (no api keys)");
         return Ok(());
     }
-    for k in keys {
-        let key_id = k.get("key_id").and_then(|v| v.as_str()).unwrap_or("");
-        let name = k.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let expires = k
-            .get("expires_at")
-            .and_then(|v| v.as_str())
-            .unwrap_or("no-expiration");
-        let revoked = k
-            .get("revoked_at")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let last_used = k
-            .get("last_used_at")
-            .and_then(|v| v.as_str())
-            .unwrap_or("never");
-        let scopes = k
-            .get("scopes")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|s| s.as_str())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            })
-            .unwrap_or_default();
-        let status_tag = if revoked.is_empty() { "" } else { " [REVOKED]" };
-        println!(
-            "  {key_id}{status_tag}\n    name: {name}\n    scopes: {scopes}\n    expires_at: {expires}\n    last_used_at: {last_used}"
-        );
+    for k in &keys {
+        println!("{}", own_key_entry(k));
     }
     Ok(())
 }
@@ -213,13 +257,8 @@ pub async fn admin_list_all(include_revoked: bool) -> Result<()> {
         println!("(no api keys in system)");
         return Ok(());
     }
-    for k in keys {
-        let key_id = k.get("key_id").and_then(|v| v.as_str()).unwrap_or("");
-        let user_id = k.get("user_id").and_then(|v| v.as_str()).unwrap_or("");
-        let name = k.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let revoked = k.get("revoked_at").and_then(|v| v.as_str()).unwrap_or("");
-        let status_tag = if revoked.is_empty() { "" } else { " [REVOKED]" };
-        println!("  {key_id}{status_tag}  owner={user_id}  name={name}");
+    for k in &keys {
+        println!("{}", admin_key_line(k));
     }
     Ok(())
 }
@@ -260,22 +299,8 @@ pub async fn admin_list_user(user_id: &str, include_revoked: bool) -> Result<()>
         println!("(user {user_id} has no api keys)");
         return Ok(());
     }
-    for k in keys {
-        let key_id = k.get("key_id").and_then(|v| v.as_str()).unwrap_or("");
-        let name = k.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let revoked = k.get("revoked_at").and_then(|v| v.as_str()).unwrap_or("");
-        let scopes = k
-            .get("scopes")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|s| s.as_str())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            })
-            .unwrap_or_default();
-        let status_tag = if revoked.is_empty() { "" } else { " [REVOKED]" };
-        println!("  {key_id}{status_tag}  name={name}  scopes={scopes}");
+    for k in &keys {
+        println!("{}", user_key_line(k));
     }
     Ok(())
 }
@@ -290,15 +315,10 @@ pub async fn admin_create_on_behalf(
     name: Option<String>,
     scopes: Vec<String>,
     expires_days: Option<u32>,
+    audience: Option<String>,
 ) -> Result<()> {
     let client = ApiClient::new()?;
-    let mut body = json!({ "name": name.unwrap_or_default() });
-    if !scopes.is_empty() {
-        body["scopes"] = json!(scopes);
-    }
-    if let Some(d) = expires_days {
-        body["expires_in_days"] = json!(d);
-    }
+    let body = create_body(name, scopes, expires_days, audience);
     let path = format!("/api/mvp/admin/users/{user_id}/api-keys");
     let res: Value = client
         .post_json(&path, &body)
@@ -308,35 +328,68 @@ pub async fn admin_create_on_behalf(
         .get("plaintext_key")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("response missing plaintext_key"))?;
-    let key_id = res.get("key_id").and_then(|v| v.as_str()).unwrap_or("");
-    let granted = res
-        .get("scopes")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .unwrap_or_default();
-    let expires_at = res
-        .get("expires_at")
-        .and_then(|v| v.as_str())
-        .unwrap_or("no expiration");
     println!();
     println!("  API key issued for user {user_id} (shown once):");
     println!("   {plain}");
-    println!("   key_id     : {key_id}");
-    println!("   scopes     : {granted}");
-    println!("   expires_at : {expires_at}");
+    println!("{}", created_details(&res));
     println!();
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{every_page, next_page, page_path};
+    use super::{
+        admin_key_line, create_body, created_details, every_page, next_page, own_key_entry,
+        page_path, user_key_line,
+    };
+    use crate::{ApiKeyAction, Cli, Commands};
+    use clap::Parser;
     use serde_json::json;
+
+    #[test]
+    fn both_create_commands_accept_an_audience() {
+        let action = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Some(Commands::ApiKey { action }) => action,
+            _ => panic!("not an api-key command"),
+        };
+        let own = action(&["stratoclave", "api-key", "create", "--audience", "svc.example"]);
+        assert!(matches!(own, ApiKeyAction::Create { audience: Some(a), .. } if a == "svc.example"));
+        let admin =
+            action(&["stratoclave", "api-key", "admin-create", "u1", "--audience", "svc.example"]);
+        assert!(
+            matches!(admin, ApiKeyAction::AdminCreate { audience: Some(a), .. } if a == "svc.example")
+        );
+        let without = action(&["stratoclave", "api-key", "create"]);
+        assert!(matches!(without, ApiKeyAction::Create { audience: None, .. }));
+    }
+
+    #[test]
+    fn the_request_names_an_audience_only_when_one_was_given() {
+        // An empty value is sent for the server to refuse: dropping it would mint a key that spends.
+        for given in ["svc.example", ""] {
+            let body = create_body(None, vec![], None, Some(given.into()));
+            assert_eq!(body, json!({"name": "", "audience": given}));
+        }
+        let body = create_body(Some("n".into()), vec!["usage:read-self".into()], Some(7), None);
+        assert_eq!(
+            body,
+            json!({"name": "n", "scopes": ["usage:read-self"], "expires_in_days": 7})
+        );
+    }
+
+    #[test]
+    fn every_view_of_a_key_shows_its_audience() {
+        let views = [created_details, own_key_entry, admin_key_line, user_key_line];
+        let with = json!({"key_id": "k", "audience": "svc.example"});
+        // A server that predates the field, and one that answers null.
+        let without = [json!({"key_id": "k"}), json!({"key_id": "k", "audience": null})];
+        for view in views {
+            assert!(view(&with).contains("svc.example"), "{}", view(&with));
+            for key in &without {
+                assert!(view(key).contains("(none)"), "{}", view(key));
+            }
+        }
+    }
 
     #[test]
     fn a_cursor_that_comes_back_ends_the_walk_with_an_error() {
