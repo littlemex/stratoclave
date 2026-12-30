@@ -44,6 +44,7 @@ from .me_api_keys import (
     IDLE_TIMEOUT_MAX_MINUTES,
     KEY_PAGE_DEFAULT,
     KEY_PAGE_MAX,
+    KeyAudience,
     KeyPage,
 )
 from .routing import key_budget
@@ -83,6 +84,8 @@ class AdminCreateApiKeyRequest(BaseModel):
     # #347: the key's lifetime dollar cap. The owner's and tenant's limits apply
     # as they do without it.
     budget_microusd: Optional[int] = Field(default=None, ge=0, le=10**12)
+    # See CreateApiKeyRequest.audience (me_api_keys.py).
+    audience: Optional[KeyAudience] = None
 
     @model_validator(mode="after")
     def _idle_timeout_requires_an_absolute_expiry(self) -> "AdminCreateApiKeyRequest":
@@ -272,6 +275,7 @@ def create_api_key_on_behalf(
             idle_timeout_minutes=body.idle_timeout_minutes,
             derivations_remaining=body.derivations_remaining,
             budget_microusd=body.budget_microusd,
+            audience=body.audience,
         )
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
@@ -295,6 +299,7 @@ def create_api_key_on_behalf(
             "on_behalf_of": user_id,
             "derivations_remaining": body.derivations_remaining,
             "budget_microusd": body.budget_microusd,
+            "audience": body.audience,
         },
     )
     return CreateApiKeyResponse(
@@ -305,6 +310,7 @@ def create_api_key_on_behalf(
         expires_at=expires_at,
         created_at=item["created_at"],
         budget_microusd=body.budget_microusd,
+        audience=body.audience,
     )
 
 

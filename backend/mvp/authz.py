@@ -154,6 +154,16 @@ _MODEL_LIMITED_PERMISSIONS = frozenset({
     "apikeys:read-self", "apikeys:revoke-self", "apikeys:refresh-self",
 })
 
+# All a key with an audience may do, whatever its scopes: read, and look after
+# itself (derive and refresh keep the audience). A list of what is allowed, not of
+# what spends, so that a scope added later is refused until it is listed here.
+_AUDIENCED_PERMISSIONS = frozenset({
+    "accounts:read", "apikeys:read", "apikeys:read-self", "billing:read",
+    "entitlements:read", "models:discover", "tenants:read-all", "tenants:read-own",
+    "usage:read-all", "usage:read-own-tenant", "usage:read-self", "users:read",
+    "apikeys:derive-self", "apikeys:refresh-self", "apikeys:revoke-self",
+})
+
 
 def _key_grants(user: AuthenticatedUser, permission: str) -> bool:
     """Whether an API key itself carries `permission`. A missing scope list
@@ -161,6 +171,8 @@ def _key_grants(user: AuthenticatedUser, permission: str) -> bool:
     # #347: a capped key likewise: it must not mint, or manage, its way past it.
     limited = user.key_models is not None or bool(user.key_budget_ids)
     if limited and permission not in _MODEL_LIMITED_PERMISSIONS:
+        return False
+    if user.key_audience is not None and permission not in _AUDIENCED_PERMISSIONS:
         return False
     return _permission_matches(user.key_scopes or [], permission)
 

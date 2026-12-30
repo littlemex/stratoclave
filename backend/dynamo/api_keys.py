@@ -122,6 +122,10 @@ Table design (iac/lib/dynamodb-stack.ts):
     allowed_models: list[str] or absent  #424. Models a derived key may call, as
                              registry spellings. Absent = not limited; empty =
                              nothing. Written by derive(), copied by rotate().
+    audience: str or absent  The service this key is for. A key that has one
+                             cannot spend (mvp/authz.py::_key_grants). Set by
+                             create() or derive(), never changed or removed:
+                             inherited by derive(), copied by rotate().
     derivations_remaining: int  #351. How many MORE times this specific key
                              may itself be the parent of a derive() call.
                              Default 0 (every row create() has ever written
@@ -799,6 +803,7 @@ class ApiKeysRepository:
         idle_timeout_minutes: Optional[int] = None,
         derivations_remaining: int = 0,
         budget_microusd: Optional[int] = None,
+        audience: Optional[str] = None,
     ) -> tuple[dict[str, Any], str]:
         """Create a new API key. Returns a (DB item, plaintext) tuple.
 
@@ -929,6 +934,7 @@ class ApiKeysRepository:
             "derivations_remaining": derivations_remaining,
             # #347: names this key's own dollar counter; `None` = no cap.
             "budget_id": None if budget_microusd is None else str(uuid.uuid4()),
+            "audience": audience,
         }
         # DynamoDB cannot store None; drop keys whose value is None.
         db_item = {k: v for k, v in item.items() if v is not None}
@@ -966,6 +972,7 @@ class ApiKeysRepository:
         allowed_models: Optional[list[str]] = None,
         budget_microusd: Optional[int] = None,
         budget_id: Optional[str] = None,
+        audience: Optional[str] = None,
     ) -> Optional[tuple[dict[str, Any], str]]:
         """#351: mint a CHILD key narrower than `parent_key_hash`'s own key.
 
@@ -1038,6 +1045,12 @@ class ApiKeysRepository:
         if parent is None or parent.get("revoked_at"):
             return None
 
+        parent_audience = parent.get("audience")
+        if audience is None:
+            audience = parent_audience
+        elif parent_audience is not None and audience != parent_audience:
+            raise ValueError("a derived key keeps its parent's audience")
+
         parent_user_id = str(parent["user_id"])
         by_derived = bool(parent.get("parent_key_hash"))
         cap = MAX_ACTIVE_DERIVED_KEYS_PER_USER if by_derived else MAX_ACTIVE_KEYS_PER_USER
@@ -1095,6 +1108,7 @@ class ApiKeysRepository:
             "budget_id": (
                 str(uuid.uuid4()) if budget_microusd is not None else budget_id
             ),
+            "audience": audience,
         }
         db_item = {k: v for k, v in item.items() if v is not None}
 
@@ -1412,6 +1426,7 @@ class ApiKeysRepository:
             "allowed_models": old.get("allowed_models"),
             # #347: and draws on the same counter, so rotating resets nothing.
             "budget_id": old.get("budget_id"),
+            "audience": old.get("audience"),
         }
         db_new_item = {k: v for k, v in new_item.items() if v is not None}
 
@@ -2131,4 +2146,5 @@ def to_public_dict(item: dict[str, Any]) -> dict[str, Any]:
         # (`mvp/me_api_keys.py::derive_my_api_key`), never on this public
         # shape.
         "derivations_remaining": int(item.get("derivations_remaining") or 0),
+        "audience": item.get("audience"),
     }

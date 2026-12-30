@@ -2,6 +2,11 @@
  "_comment": "Every guarantee-shaped sentence in README.md, docs/SCOPE.md and docs/design/hard-ceiling.md, with the reason it may say that. Enforced by backend/tests/test_claims_are_anchored.py (contract C10). contract:<clause> resolves in docs/design/CONTRACTS.md; evidence:<text> appears in docs/EVIDENCE.md; boundary:<why> requires the sentence to carry its own limit; descriptive:<why> means it makes no claim about this gateway; debt:<clause> means it is true as qualified and the clause is what would make it unconditional.",
  "claims": [
   {
+   "id": "cl-643abcdbe7df",
+   "claim": "A key with an audience cannot spend, whatever its scopes: it is granted the read permissions among them plus `apikeys:derive-self`, `apikeys:refresh-self` and `apikeys:revoke-self`, and every other permission is refused with 403, `messages:send` and `responses:send` (which also gate the model listings) included.",
+   "anchor": "contract:C6.19@6a7de781"
+  },
+  {
    "id": "cl-ba4c1d516f6e",
    "claim": "So does a reservation on a tenant without a pool that never ends, or whose settle gives up after repeated write conflicts (`key_budget_update_failed`), and one with a pool whose key settle gives up while the pool's succeeds.",
    "anchor": "contract:C6.18@47979365"

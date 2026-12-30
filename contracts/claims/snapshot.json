@@ -1,6 +1,9 @@
 {
  "_": "Standing set ratchet over claim identities (CONTRACT-claim-coverage, C2/C3/B8). A claim id may leave `claims` only by moving to `retired` with a typed disposition; append-mostly, checked by backend/tests/test_claim_obligations_ratchet.py.",
  "claims": {
+  "cl-643abcdbe7df": {
+   "first_seen": "added with the API key audience: such a key cannot spend (C6.19)"
+  },
   "cl-ba4c1d516f6e": {
    "first_seen": "added by #347: when a key reservation stays charged (C6.18)"
   },
@@ -2195,7 +2198,8 @@
     "C6.15": "E",
     "C6.16": "E",
     "C6.17": "E",
-    "C6.18": "E"
+    "C6.18": "E",
+    "C6.19": "E"
    }
   },
   "retired": {},

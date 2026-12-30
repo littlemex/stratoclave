@@ -52,6 +52,9 @@ class MeResponse(BaseModel):
     # i18n: SPA uses this as the authoritative source on bootstrap,
     # overriding any cached value in sessionStorage / navigator.language.
     locale: Locale = DEFAULT_LOCALE
+    # The service the calling API key is for; null for a key without one and for
+    # a signed-in session.
+    audience: Optional[str] = None
 
 
 class UpdateMeRequest(BaseModel):
@@ -120,6 +123,7 @@ def me(user: AuthenticatedUser = Depends(get_current_user)) -> MeResponse:
         remaining_credit=summary["remaining_credit"],
         tenant=tenant,
         locale=_resolve_locale(row.get("locale") if row else None),
+        audience=(user.key_audience if user.auth_kind == "api_key" else None),
     )
 
 

@@ -536,6 +536,19 @@ refresh itself and, with `apikeys:read-self` or `apikeys:revoke-self`, list or
 revoke any of its owner's keys, not only itself. Every other permission is refused to it,
 whatever scopes it inherited.
 
+A key can name the service it is for: `audience` on `POST /api/mvp/me/api-keys`,
+on the admin equivalent and on `/derive`, 1 to 128 characters from
+`A-Z a-z 0-9 . _ : / -`, compared exactly. A service that receives such a key calls
+`GET /api/mvp/me` with it and checks that `audience` is its own name (`null` = the
+key has none, or the caller is a signed-in session). A key with an audience cannot
+spend, whatever its scopes: it is granted the read permissions among them plus
+`apikeys:derive-self`, `apikeys:refresh-self` and `apikeys:revoke-self`, and every
+other permission is refused with 403, `messages:send` and `responses:send` (which
+also gate the model listings) included. A derived, replacing or rotated key keeps
+the audience; asking `/derive` for a different one is a 403. A key without an
+audience may give one to its child. Issue such keys once the whole
+deployment runs a version that knows `audience`: an older one ignores the stored field.
+
 ---
 
 ## Authorization (RBAC)

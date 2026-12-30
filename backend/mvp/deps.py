@@ -106,6 +106,9 @@ class AuthenticatedUser:
     key_models: Optional[list[str]] = None
     # #347: the dollar counters the key draws on: its own and its ancestors'.
     key_budget_ids: list[str] = field(default_factory=list)
+    # The service the key is for, its own or its ancestors'. `None` = not limited
+    # to one; any other value, readable or not, means the key cannot spend.
+    key_audience: Optional[str] = None
 
     @property
     def is_admin(self) -> bool:
@@ -745,6 +748,15 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         for row in [ancestor_items[h] for h in ancestor_hashes] + [item]
         if row.get("budget_id")
     ]
+    # A child has its parent's audience, so a chain names at most one.
+    audiences = {
+        str(row["audience"])
+        for row in [ancestor_items[h] for h in ancestor_hashes] + [item]
+        if row.get("audience") is not None
+    }
+    if len(audiences) > 1:
+        raise _reject("audience_conflict")
+    key_audience = audiences.pop() if audiences else None
     if ancestor_hashes:
         scope_sets = [set(scopes)]
         expiry_candidates = [expires_at] if expires_at else []
@@ -775,6 +787,7 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         key_not_after=not_after,
         key_models=key_models,
         key_budget_ids=key_budget_ids,
+        key_audience=key_audience,
     )
 
 

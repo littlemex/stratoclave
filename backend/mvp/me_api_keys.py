@@ -134,6 +134,10 @@ STATIC_KEY_MAX_EXPIRES_DAYS = 365
 REFRESHABLE_KEY_MAX_EXPIRES_DAYS = 90
 REFRESHABLE_KEY_DEFAULT_EXPIRES_DAYS = 30
 
+# The service a key is for: a name or a URL, compared exactly.
+KeyAudience = Annotated[str, StringConstraints(
+    min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:/-]+$")]
+
 
 # ---------------------------------------------------------------
 # Schemas
@@ -161,6 +165,7 @@ class ApiKeySummary(BaseModel):
     # key without a cap. Replacements and rotations of a key share one figure.
     budget_microusd: Optional[int] = None
     budget_used_microusd: Optional[int] = None
+    audience: Optional[str] = None
 
 
 class ApiKeyList(BaseModel):
@@ -266,6 +271,9 @@ class CreateApiKeyRequest(BaseModel):
     # #347: this key's lifetime dollar cap, in micro-USD. Omitted = none of
     # its own; 0 refuses every request.
     budget_microusd: Optional[int] = Field(default=None, ge=0, le=10**12)
+    # The service this key is for. A key that has one cannot call models or
+    # otherwise spend, whatever its scopes.
+    audience: Optional[KeyAudience] = None
 
     @model_validator(mode="after")
     def _idle_timeout_requires_an_absolute_expiry(self) -> "CreateApiKeyRequest":
@@ -296,6 +304,7 @@ class CreateApiKeyResponse(BaseModel):
     expires_at: Optional[str] = None
     created_at: str
     budget_microusd: Optional[int] = None
+    audience: Optional[str] = None
 
 
 class RefreshApiKeyRequest(BaseModel):
@@ -330,6 +339,7 @@ class RefreshApiKeyResponse(BaseModel):
     created_at: str
     previous_key_id: str
     state: str = "pending"
+    audience: Optional[str] = None
 
 
 class DeriveApiKeyRequest(BaseModel):
@@ -390,6 +400,9 @@ class DeriveApiKeyRequest(BaseModel):
     # #347: this key's lifetime dollar cap, in micro-USD. Omitted = none of
     # its own; 0 refuses every request.
     budget_microusd: Optional[int] = Field(default=None, ge=0, le=10**12)
+    # See CreateApiKeyRequest.audience. Omitted = the parent's (or the replaced
+    # key's); one of those cannot be changed.
+    audience: Optional[KeyAudience] = None
 
     @model_validator(mode="after")
     def _exactly_one_expiry_unit(self) -> "DeriveApiKeyRequest":
@@ -446,6 +459,7 @@ class DeriveApiKeyResponse(BaseModel):
     # derived from, without this response ever carrying a raw key_hash.
     parent_key_id: str
     budget_microusd: Optional[int] = None
+    audience: Optional[str] = None
 
 
 # ---------------------------------------------------------------
@@ -654,6 +668,7 @@ def create_my_api_key(
             idle_timeout_minutes=body.idle_timeout_minutes,
             derivations_remaining=body.derivations_remaining,
             budget_microusd=body.budget_microusd,
+            audience=body.audience,
         )
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
@@ -676,10 +691,12 @@ def create_my_api_key(
             "idle_timeout_minutes": body.idle_timeout_minutes,
             "on_behalf_of": user.user_id,
             "derivations_remaining": body.derivations_remaining,
+            "audience": body.audience,
         },
     )
     return CreateApiKeyResponse(
         budget_microusd=body.budget_microusd,
+        audience=body.audience,
         key_id=item["key_id"],
         plaintext_key=plaintext,
         name=item.get("name") or "",
@@ -899,6 +916,7 @@ def refresh_my_api_key(
         created_at=new_item["created_at"],
         state=new_item.get("state") or "pending",
         previous_key_id=previous_key_id,
+        audience=new_item.get("audience"),
     )
 
 
@@ -1256,6 +1274,19 @@ def derive_my_api_key(
             )
         carried_budget_id = str(replacement_target["budget_id"])
 
+    # The caller's audience was read over its whole chain at authentication.
+    audience = body.audience
+    for kept in (user.key_audience, (replacement_target or {}).get("audience")):
+        if kept is None:
+            continue
+        if audience is not None and audience != kept:
+            raise HTTPException(
+                status_code=403,
+                detail="a derived key keeps the audience of its parent and of "
+                "the key it replaces; it cannot be changed",
+            )
+        audience = str(kept)
+
     if body.expires_in_minutes is not None:
         expires_at = (
             datetime.now(timezone.utc) + timedelta(minutes=body.expires_in_minutes)
@@ -1284,6 +1315,7 @@ def derive_my_api_key(
             allowed_models=child_models,
             budget_microusd=body.budget_microusd,
             budget_id=carried_budget_id,
+            audience=audience,
         )
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
@@ -1322,6 +1354,7 @@ def derive_my_api_key(
             "derivations_remaining": body.derivations_remaining,
             "derived": True,
             "models": child_models,
+            "audience": audience,
             # littlemex/devbox Issue #139: None except on a replace-shaped call, where it is
             # the masked key_id this new child stands in for, so an audit
             # trail can follow one job's key across however many times it
@@ -1340,6 +1373,7 @@ def derive_my_api_key(
         created_at=item["created_at"],
         derivations_remaining=body.derivations_remaining,
         models=child_models,
+        audience=audience,
         budget_microusd=(
             body.budget_microusd if carried_budget_id is None
             else key_budget.read_limit_microusd(carried_budget_id)

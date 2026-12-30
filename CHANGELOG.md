@@ -60,6 +60,9 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Added
 
+- `audience` on `POST /api/mvp/me/api-keys`, its admin equivalent and `/derive`: the service a
+  key is for, returned by `GET /api/mvp/me` to the key itself. A key with one cannot call models
+  or otherwise spend, and what is derived or rotated from it keeps it (CONTRACTS C6.19).
 - `budget_microusd` on `POST /api/mvp/me/api-keys` and `/derive`: a lifetime dollar cap on a
   key, refused with 402 `key_budget_exhausted`. Derived keys also spend their parents' caps.
   A capped key gets inference and self-service permissions only.
