@@ -37,6 +37,8 @@ Locale = Literal["en", "ja"]
 class TenantSummary(BaseModel):
     tenant_id: str
     name: Optional[str] = None
+    # null only when no tenant record exists.
+    status: Optional[Literal["active", "archived"]] = None
 
 
 class MeResponse(BaseModel):
@@ -104,11 +106,15 @@ def me(user: AuthenticatedUser = Depends(get_current_user)) -> MeResponse:
     summary = user_tenants_repo.credit_summary(user.user_id, user.org_id)
 
     tenant = None
-    tenant_rec = TenantsRepository().get(user.org_id)
+    tenant_rec = TenantsRepository().get_including_archived(user.org_id)
     if tenant_rec:
+        # An archived tenant keeps answering without its name, which is how
+        # callers told the two apart before `status`.
+        archived = tenant_rec.get("status") == "archived"
         tenant = TenantSummary(
             tenant_id=tenant_rec["tenant_id"],
-            name=tenant_rec.get("name"),
+            name=None if archived else tenant_rec.get("name"),
+            status="archived" if archived else "active",
         )
     else:
         tenant = TenantSummary(tenant_id=user.org_id)

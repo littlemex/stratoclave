@@ -66,6 +66,8 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 - Permission `limits:read-self`, held by every shipped role: `GET /api/mvp/me/limit-raises/wall-status`
   accepts it beside `limits:raise-self`, so a key can read the remaining capacity without being
   able to file a raise.
+- `GET /api/mvp/me` returns the tenant's `status`, `active` or `archived` (null when the tenant
+  has no record). An archived tenant's `name` is still null.
 - `budget_microusd` on `POST /api/mvp/me/api-keys` and `/derive`: a lifetime dollar cap on a
   key, refused with 402 `key_budget_exhausted`. Derived keys also spend their parents' caps.
   A capped key gets inference and self-service permissions only.
