@@ -318,7 +318,7 @@ class TestRotateRepository:
     def test_lineage_pointer_rows_are_excluded_from_list_all(
         self, api_keys_repo, users_repo
     ):
-        """`list_all()` is the admin "every key" listing -- a pointer
+        """`iter_all()` feeds the admin "every key" listing -- a pointer
         row is bookkeeping, not a key anyone issued, and must never
         surface there."""
         item, _ = _mint(
@@ -328,7 +328,7 @@ class TestRotateRepository:
         )
         api_keys_repo.rotate(item["key_hash"])
 
-        items, _ = api_keys_repo.list_all(limit=100)
+        items = list(api_keys_repo.iter_all())
         for it in items:
             assert it.get("record_type") != "lineage_pointer"
         hashes = {it.get("key_hash") for it in items}
