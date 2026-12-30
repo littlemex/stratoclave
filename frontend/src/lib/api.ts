@@ -135,8 +135,15 @@ export interface MeResponse {
   credit_used: number
   remaining_credit: number
   currency: string
-  tenant: { tenant_id: string; name?: string | null } | null
+  tenant: {
+    tenant_id: string
+    name?: string | null
+    // null = no tenant record.
+    status?: 'active' | 'archived' | null
+  } | null
   locale: Locale
+  // The service the calling API key is for; null for a signed-in session.
+  audience?: string | null
 }
 
 export interface UpdateMeResponse {
@@ -895,6 +902,8 @@ export interface ApiKeySummary {
   revoked_at?: string | null
   last_used_at?: string | null
   created_by?: string | null
+  // The service this key is for. A key that has one cannot spend.
+  audience?: string | null
 }
 
 export interface ApiKeyList {
@@ -908,6 +917,7 @@ export interface CreateApiKeyRequest {
   name?: string
   scopes?: string[]
   expires_in_days?: number | null
+  audience?: string | null
 }
 
 export interface CreateApiKeyResponse {
@@ -917,6 +927,7 @@ export interface CreateApiKeyResponse {
   scopes: string[]
   expires_at?: string | null
   created_at: string
+  audience?: string | null
 }
 
 export interface TeamLeadMember {
