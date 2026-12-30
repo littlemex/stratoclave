@@ -60,6 +60,10 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Added
 
+- `GET /api/mvp/me` returns the tenant's `status`, `active` or `archived` (null when the tenant
+  has no record). An archived tenant's `name` is still null.
+- `GET /api/mvp/me/limit-raises/wall-status` returns `pool_state` (`none`, `period_row_missing`,
+  `present`), so a missing period row no longer reads as a tenant without a pool.
 - `budget_microusd` on `POST /api/mvp/me/api-keys` and `/derive`: a lifetime dollar cap on a
   key, refused with 402 `key_budget_exhausted`. Derived keys also spend their parents' caps.
   A capped key gets inference and self-service permissions only.

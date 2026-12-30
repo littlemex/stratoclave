@@ -1026,6 +1026,9 @@ export const api = {
         remaining_microusd: number
         remaining_grant_cap_microusd: number
       } | null
+      // Why `pool` is null: no pool at all, or this period's row is not there
+      // yet (requests are refused meanwhile). Optional for an older backend.
+      pool_state?: 'none' | 'period_row_missing' | 'present'
       // `null` when the wall does not apply to the caller's tenant -- the
       // per-user ceiling is configured per tenant, and one that never set a
       // default has no personal ceiling to raise. Same reading `pool` gives.
