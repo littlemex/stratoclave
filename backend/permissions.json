@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-23.1",
+  "version": "2026-12-30.1",
   "roles": {
     "admin": {
       "description": "Root: manages all tenants, users, SSO trusted accounts, and API keys.",
@@ -37,6 +37,7 @@
         "messages:send",
         "responses:send",
         "limits:raise-self",
+        "limits:read-self",
         "limits:approve-own",
         "models:discover"
       ]
@@ -51,7 +52,8 @@
         "apikeys:create-self",
         "apikeys:revoke-self",
         "apikeys:refresh-self",
-        "limits:raise-self"
+        "limits:raise-self",
+        "limits:read-self"
       ]
     }
   }

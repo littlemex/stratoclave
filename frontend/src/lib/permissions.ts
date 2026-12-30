@@ -63,6 +63,8 @@ export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
     // approval to tenant ownership inside the transaction, and the routes
     // `limits:approve` reaches do not.
     'limits:raise-self',
+    // Seeing one's own remaining capacity.
+    'limits:read-self',
     'limits:approve-own',
     // See discovered records, their blockers and their evidence -- not the
     // authority to act on one (`models:promote`, admin-only).
@@ -76,6 +78,8 @@ export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
     // Every end user may ask for more of their own tenant's money ceiling; only an
     // approver may decide it.
     'limits:raise-self',
+    // Seeing one's own remaining capacity.
+    'limits:read-self',
     'usage:read-self',
     'apikeys:read-self',
     'apikeys:create-self',

@@ -2096,7 +2096,7 @@
   {
    "id": "cl-e78d97513fdc",
    "claim": "The **self-service request view** (`frontend/src/pages/MeLimitRaises.tsx`, route `/me/limit-raises`) shows the walls that apply to the caller before any refusal — a new endpoint, `GET /me/limit-raises/wall-status`, reduced to exactly enough for a requester to see whether asking makes sense (no `manual_limit`, no seat internals: those are an approver's business) — and the caller's own requests, joined to their decision (R24: a decided request states its approved amount and expiry, never the bare status word).",
-   "anchor": "contract:C14.28@12e264c6,C14.30@5e0cf804",
+   "anchor": "contract:C14.28@12e264c6,C14.30@a06c03d7",
    "note": "C14.28 covers the request-decision join; C14.30 covers the wall-status endpoint"
   },
   {
