@@ -45,9 +45,7 @@ impl ApiClient {
     }
 
     async fn send(&self, req: RequestBuilder) -> Result<Response> {
-        let req = req.bearer_auth(&self.tokens.access_token);
-        let resp = req.send().await.context("HTTP request failed")?;
-        Ok(resp)
+        send_without_url(req.bearer_auth(&self.tokens.access_token)).await
     }
 
     pub async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
@@ -128,9 +126,22 @@ impl ApiClient {
     }
 }
 
+/// A request whose failure does not print the URL: its query can carry a cursor, and error text
+/// ends up in terminals, logs and bug reports.
+async fn send_without_url(req: RequestBuilder) -> Result<Response> {
+    req.send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("HTTP request failed")
+}
+
 async fn handle_response<T: DeserializeOwned>(resp: Response) -> Result<T> {
     let status = resp.status();
-    let text = resp.text().await.context("Read HTTP response body")?;
+    let text = resp
+        .text()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("Read HTTP response body")?;
     if status.is_success() {
         serde_json::from_str::<T>(&text).with_context(|| {
             format!(
@@ -227,6 +238,14 @@ mod tests {
     }
 
     // ---- parse_detail ----
+
+    #[tokio::test]
+    async fn a_request_that_fails_does_not_print_its_url() {
+        // Nothing listens on the discard port of the loopback interface.
+        let req = reqwest::Client::new().get("http://127.0.0.1:9/keys?cursor=c2VjcmV0");
+        let error = format!("{:?}", super::send_without_url(req).await.unwrap_err());
+        assert!(!error.contains("c2VjcmV0") && !error.contains("/keys"), "{error}");
+    }
 
     #[test]
     fn parse_detail_extracts_plain_string_detail() {
