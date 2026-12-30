@@ -1,3 +1,4 @@
+# ruff: noqa: F811 -- `env` is an imported fixture, named again as a parameter.
 """An API key may carry an `audience`: the name of the service it is for.
 
 Such a key says who its holder is and reads what its scopes allow. It cannot
