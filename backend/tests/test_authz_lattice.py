@@ -44,6 +44,9 @@ CONCRETE = [
     # ladder here is read-breadth only (see `tenants:update-own` below for
     # the same precedent) and neither of these is a read.
     "limits:approve", "limits:approve-own", "limits:raise-self",
+    # Seeing one's own remaining capacity. No edge from `limits:raise-self`: the
+    # route that shows it names both.
+    "limits:read-self",
     "messages:send", "responses:send",
     # Discovered-model operator surfaces: seeing a discovered record, its
     # blockers and its evidence is one authority; creating a promotion
@@ -148,11 +151,14 @@ def test_universe_is_complete():
     mvp_dir = Path(__file__).resolve().parent.parent / "mvp"
     found: set[str] = set()
     pat = re.compile(r'require_permission\("([^"]+)"\)')
+    any_of = re.compile(r'require_any_permission\(([^)]*)\)')
     # rglob (not glob): recurse into subpackages (mvp/routing, mvp/observability,
     # ...) so a permission-gated endpoint added in a subdir can't slip the
     # universe-completeness net.
     for py in mvp_dir.rglob("*.py"):
         found.update(pat.findall(py.read_text()))
+        for names in any_of.findall(py.read_text()):
+            found.update(re.findall(r'"([^"]+)"', names))
     # Non-vacuity: if the grep finds nothing (dir moved/renamed, code relocated,
     # a require_scope-style helper introduced) the "missing" check would pass
     # while verifying nothing. Assert we actually found the known literals.

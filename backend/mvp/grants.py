@@ -88,7 +88,10 @@ from dynamo.tenant_budgets import (
 )
 from limits import MAX_POOL_BUDGET_USD_CENTS
 
-from .authz import is_tenant_owner, log_audit_event, owned_tenant_or_404, require_permission
+from .authz import (
+    is_tenant_owner, log_audit_event, owned_tenant_or_404, require_any_permission,
+    require_permission,
+)
 from .deps import AuthenticatedUser
 from .reserve_limits import RESERVE_LIMITS, is_grantable_wall
 
@@ -2272,7 +2275,8 @@ def _guard(fn, *args, **kwargs):
 # --- the requester -------------------------------------------------------
 @router.get("/me/limit-raises/wall-status")
 def own_tenant_wall_status(
-    actor: AuthenticatedUser = Depends(require_permission("limits:raise-self")),
+    actor: AuthenticatedUser = Depends(
+        require_any_permission("limits:read-self", "limits:raise-self")),
 ) -> dict[str, Any]:
     """R12: "the walls that apply to the caller and their remaining
     capacity" -- reachable BEFORE any refusal, not only from a 402's hint.
