@@ -1699,7 +1699,7 @@ def _redact_error_line(line: str) -> str:
         error["message"] = sanitize_exception_message(error["message"])
     elif isinstance(error, str):
         parsed["error"] = sanitize_exception_message(error)
-    return "data: " + json.dumps(parsed, ensure_ascii=False)
+    return "data: " + json.dumps(parsed)     # ASCII: a lone surrogate must still encode
 
 
 # ---------------------------------------------------------------------------

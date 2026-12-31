@@ -644,6 +644,10 @@ class TestopenaiStreamFraming:
             out = self._drain(_stream(_sse({"error": error})))
             assert "123456789012" not in out and "no access to [ARN]" in out
 
+    def test_a_lone_surrogate_in_an_error_still_reaches_the_caller(self):
+        out = self._drain(['data: {"error": {"message": "bad \\ud800 input"}}', ""])
+        assert '"bad \\ud800 input"' in out
+
     def test_an_event_that_is_no_error_is_forwarded_byte_for_byte(self):
         line = 'data: {"choices": [{"delta": {"content": "123456789012"}}],   "error": null}'
         assert self._drain([line, ""]) == line + "\n\n"
