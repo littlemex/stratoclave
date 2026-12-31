@@ -637,6 +637,17 @@ class TestopenaiStreamFraming:
         out = self._drain(["event: delta", "data: {\"choices\": [1]}", "data: tail", ""])
         assert out == "event: delta\ndata: {\"choices\": [1]}\ndata: tail\n\n"
 
+    def test_an_error_event_is_sanitized(self):
+        """#514: as an error response is, and as the Responses stream is."""
+        secret = "arn:aws:bedrock:us-east-2:123456789012:inference-profile/x"
+        for error in ({"message": f"no access to {secret}"}, f"no access to {secret}"):
+            out = self._drain(_stream(_sse({"error": error})))
+            assert "123456789012" not in out and "no access to [ARN]" in out
+
+    def test_an_event_that_is_no_error_is_forwarded_byte_for_byte(self):
+        line = 'data: {"choices": [{"delta": {"content": "123456789012"}}],   "error": null}'
+        assert self._drain([line, ""]) == line + "\n\n"
+
     def test_comment_keepalive_is_preserved(self):
         out = self._drain([": ping", "", "data: [DONE]", ""])
         assert out.startswith(": ping\n\n")
