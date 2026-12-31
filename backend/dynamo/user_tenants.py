@@ -196,10 +196,10 @@ class UserTenantsRepository:
             resp = self._table.update_item(
                 Key={"user_id": user_id, "tenant_id": tenant_id},
                 UpdateExpression=(
-                    "SET #s = :active, role = :role, total_credit = :total, "
+                    "SET #s = :active, #role = :role, total_credit = :total, "
                     "credit_used = :zero, credit_source = :src, updated_at = :now"
                 ),
-                ExpressionAttributeNames={"#s": "status"},
+                ExpressionAttributeNames={"#s": "status", "#role": "role"},
                 ExpressionAttributeValues={
                     ":active": "active",
                     ":role": role,
