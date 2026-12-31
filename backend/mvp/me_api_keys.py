@@ -60,7 +60,7 @@ from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from core.forwarded_port import has_private_entry
+from core.forwarded_port import has_cloudfront_entry, has_private_entry
 from core.rate_limit import (
     check_derive_rate_limit,
     check_derived_caller_rate_limit,
@@ -146,6 +146,8 @@ class ApiKeySummary(BaseModel):
     name: str = ""
     user_id: str
     scopes: list[str] = []
+    # #487: the entries the key is limited to; `None` for every entry.
+    entries: Optional[list[str]] = None
     created_at: Optional[str] = None
     expires_at: Optional[str] = None
     revoked_at: Optional[str] = None
@@ -251,6 +253,11 @@ def _resolve_entries(
             status_code=422,
             detail="this deployment has no private entry: a key limited to it could not be used",
         )
+    if entries == ["cloudfront"] and not has_cloudfront_entry():
+        raise HTTPException(
+            status_code=422,
+            detail="this deployment has no CloudFront entry: a key limited to it could not be used",
+        )
     return entries
 
 
@@ -317,7 +324,6 @@ class CreateApiKeyResponse(BaseModel):
     plaintext_key: str
     name: str = ""
     scopes: list[str]
-    entries: Optional[list[str]] = None
     entries: Optional[list[str]] = None
     expires_at: Optional[str] = None
     created_at: str

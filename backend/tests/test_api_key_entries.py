@@ -117,3 +117,22 @@ def test_what_may_be_asked_for(monkeypatch):
     assert _resolve_entries(["private"], None) == ["private"]                 # narrowed
     with pytest.raises(HTTPException):
         _resolve_entries(["private", "cloudfront"], ["private"])              # never widened
+
+
+def test_a_list_shows_which_keys_are_limited(both, api_keys_repo, users_repo):
+    from dynamo.api_keys import to_public_dict
+    from mvp.me_api_keys import ApiKeySummary
+
+    item, _ = _mint(api_keys_repo, users_repo, entries=["private"])
+    assert ApiKeySummary(**to_public_dict(item)).model_dump()["entries"] == ["private"]
+
+
+def test_a_cloudfront_only_key_is_refused_where_no_request_can_come_that_way(monkeypatch):
+    from mvp.me_api_keys import _resolve_entries
+    monkeypatch.setenv("STRATOCLAVE_PRIVATE_LISTENER_PORT", "443")
+    monkeypatch.delenv("STRATOCLAVE_BOTH_CLOUDFRONT_PORT", raising=False)      # `private` entry mode
+    with pytest.raises(HTTPException) as refused:
+        _resolve_entries(["cloudfront"], None)
+    assert refused.value.status_code == 422
+    monkeypatch.setenv("STRATOCLAVE_BOTH_CLOUDFRONT_PORT", "80")               # `both`
+    assert _resolve_entries(["cloudfront"], None) == ["cloudfront"]

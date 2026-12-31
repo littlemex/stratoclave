@@ -116,6 +116,11 @@ def has_private_entry() -> bool:
     return bool(os.environ.get(_PRIVATE_PORT_ENV, "").strip())
 
 
+def has_cloudfront_entry() -> bool:
+    """Whether any request can arrive through CloudFront: not so in `private` mode."""
+    return not has_private_entry() or bool(_configured_cloudfront_port())
+
+
 def request_entry(request: Request | None) -> str | None:
     """`"private"`, `"cloudfront"`, or `None` where it cannot be told.
 
