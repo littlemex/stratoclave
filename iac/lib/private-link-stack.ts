@@ -181,33 +181,42 @@ export class PrivateLinkStack extends cdk.Stack {
       cloudWatchMetricsEnabled: true,
       metricName: name,
     });
-    // A constant key needs a scope-down statement. Without a CloudFront leg
-    // that is "every path": nothing a caller sends may take it out of the count.
+    const exactly = (
+      fieldToMatch: wafv2.CfnWebACL.FieldToMatchProperty,
+      searchString: string,
+    ): wafv2.CfnWebACL.StatementProperty => ({
+      byteMatchStatement: {
+        fieldToMatch,
+        positionalConstraint: 'EXACTLY',
+        searchString,
+        textTransformations: [{ priority: 0, type: 'NONE' }],
+      },
+    });
+    const not = (statement: wafv2.CfnWebACL.StatementProperty) => ({ notStatement: { statement } });
+    // Both load balancers in front of this ALB check `/health` through this
+    // web ACL, with no header of ours. Counted, their checks are answered 429
+    // once the limit is reached and every target turns unhealthy, the
+    // CloudFront leg's too.
+    const notHealth = not(exactly({ uriPath: {} }, '/health'));
     const counted: wafv2.CfnWebACL.StatementProperty = rate.cloudFrontSecret
       ? {
-          notStatement: {
-            statement: {
-              byteMatchStatement: {
-                fieldToMatch: {
-                  singleHeader: {
-                    Name: 'x-stratoclave-origin-verify',
-                  } as unknown as wafv2.CfnWebACL.SingleHeaderProperty,
-                },
-                positionalConstraint: 'EXACTLY',
-                searchString: rate.cloudFrontSecret,
-                textTransformations: [{ priority: 0, type: 'NONE' }],
-              },
-            },
+          andStatement: {
+            statements: [
+              notHealth,
+              not(
+                exactly(
+                  {
+                    singleHeader: {
+                      Name: 'x-stratoclave-origin-verify',
+                    } as unknown as wafv2.CfnWebACL.SingleHeaderProperty,
+                  },
+                  rate.cloudFrontSecret,
+                ),
+              ),
+            ],
           },
         }
-      : {
-          byteMatchStatement: {
-            fieldToMatch: { uriPath: {} },
-            positionalConstraint: 'STARTS_WITH',
-            searchString: '/',
-            textTransformations: [{ priority: 0, type: 'NONE' }],
-          },
-        };
+      : notHealth;
     const acl = new wafv2.CfnWebACL(this, 'RateLimitWebAcl', {
       name: `${prefix}-private-rate-limit`,
       scope: 'REGIONAL',

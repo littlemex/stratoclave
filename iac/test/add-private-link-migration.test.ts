@@ -17,6 +17,8 @@ const REGION = 'us-east-1';
 type Resource = { Type: string; Properties?: Record<string, unknown> };
 type Stacks = Record<string, Record<string, Resource>>;
 
+const HEALTH = { FieldToMatch: { UriPath: {} }, PositionalConstraint: 'EXACTLY', SearchString: '/health' };
+
 function synth(entry: 'cloudfront' | 'both', extra: Record<string, string> = {}): Stacks {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratoclave-add-private-'));
   try {
@@ -120,7 +122,7 @@ describe('adding the PrivateLink leg to a cloudfront + apigw deployment', () => 
     });
     const acl = Object.values(only['stratoclave-private-link']).find((r) => r.Type === 'AWS::WAFv2::WebACL');
     const rule = (acl?.Properties?.Rules as any[])[0].Statement.RateBasedStatement;
-    expect(rule.ScopeDownStatement.ByteMatchStatement.FieldToMatch).toEqual({ UriPath: {} });
+    expect(rule.ScopeDownStatement.NotStatement.Statement.ByteMatchStatement).toMatchObject(HEALTH);
   });
 
   test('the rate limit counts everything that did not come through CloudFront, in one bucket', () => {
@@ -128,8 +130,11 @@ describe('adding the PrivateLink leg to a cloudfront + apigw deployment', () => 
     const rule = (acl?.Properties?.Rules as any[])[0].Statement.RateBasedStatement;
     expect(rule.AggregateKeyType).toBe('CONSTANT');
     expect(rule.Limit).toBe(3000);
-    expect(rule.ScopeDownStatement.NotStatement.Statement.ByteMatchStatement.FieldToMatch.SingleHeader.Name).toBe(
-      'x-stratoclave-origin-verify',
+    const [health, cloudFront] = rule.ScopeDownStatement.AndStatement.Statements.map(
+      (s: any) => s.NotStatement.Statement.ByteMatchStatement,
     );
+    // the balancers' own checks pass this ACL: counted, they would be blocked
+    expect(health).toMatchObject(HEALTH);
+    expect(cloudFront.FieldToMatch.SingleHeader.Name).toBe('x-stratoclave-origin-verify');
   });
 });

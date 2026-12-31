@@ -1958,7 +1958,8 @@ unset by default) puts a regional web ACL on the ALB and answers 429 above it.
 PrivateLink hides the caller's address, so **all private callers share one
 count**; per-key and per-tenant limits still apply as before. Requests that
 came through CloudFront are not counted (they carry the origin secret), so
-under `both` this needs the `apigw` origin.
+under `both` this needs the `apigw` origin. `/health` is not counted either:
+the load balancers check it through the same web ACL.
 
 ### The ALB has two front doors
 
