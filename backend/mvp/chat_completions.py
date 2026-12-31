@@ -46,7 +46,7 @@ from . import provider_outcome as _provider_outcome
 from .task_tag import asserted as _asserted_task_tag
 from ._bedrock_clients import deployment_client
 from ._timing import RequestTiming, phase as _timed_phase
-from .anthropic import _selected_bedrock_model
+from .anthropic import _utf8_len, _selected_bedrock_model
 from ._pipeline import (
     NoChainCapabilityRejection,
     release_pool as _release_pool,
@@ -146,8 +146,9 @@ class StreamOptions(BaseModel):
     include_usage: Optional[bool] = None
 
 
-_MAX_CHAT_MESSAGES = 500
-_MAX_CHAT_CONTENT_CHARS = 200_000
+# #416/#417: no character cap (the body cap in `main.py` bounds memory, the
+# model's context window bounds input), and a count guard no real session reaches.
+_MAX_CHAT_MESSAGES = 100_000
 _MAX_STOP = 64
 _MAX_TOOLS = 10_000
 # One source for the output cap default: the request-model field default, the
@@ -245,6 +246,38 @@ def _refuse_non_object_functions(body) -> None:
     for entry in [*calls, *(body.tools or []), getattr(body, "tool_choice", None)]:
         if isinstance(entry, dict) and entry.get("function") is not None:
             _function_of(entry)
+
+
+def _chat_input_chars(body) -> int:
+    """UTF-8 bytes of input text the reservation is sized from, the unit
+    `/v1/messages` counts in."""
+    char_count = 0
+    for m in body.messages:
+        if isinstance(m.content, str):
+            char_count += _utf8_len(m.content)
+        elif m.role == "tool" and m.content is not None:
+            char_count += _utf8_len(json.dumps(m.content))  # forwarded as its JSON
+        elif isinstance(m.content, list):
+            for part in m.content:
+                if isinstance(part, dict):
+                    text = part.get("text", "")
+                    if isinstance(text, str):
+                        char_count += _utf8_len(text)
+        if m.tool_calls:
+            for tc in m.tool_calls:
+                fn = tc.get("function", {}) if isinstance(tc, dict) else {}
+                if not isinstance(fn, dict):
+                    continue  # refused further down, with a 400
+                args = fn.get("arguments", "")
+                name = fn.get("name", "")
+                if isinstance(name, str):
+                    char_count += _utf8_len(name)
+                char_count += _utf8_len(args if isinstance(args, str) else json.dumps(args))
+    if body.tools:
+        char_count += sum(
+            _utf8_len(json.dumps(t, ensure_ascii=False)) for t in body.tools
+        )
+    return char_count
 
 
 def _convert_chat_messages(
@@ -678,27 +711,7 @@ def chat_completions(
                 "code": "max_tokens_exceeds_model_limit",
             }})
 
-    char_count = 0
-    for m in body.messages:
-        if isinstance(m.content, str):
-            char_count += len(m.content)
-        elif isinstance(m.content, list):
-            for part in m.content:
-                if isinstance(part, dict):
-                    text = part.get("text", "")
-                    if isinstance(text, str):
-                        char_count += len(text)
-        if m.tool_calls:
-            for tc in m.tool_calls:
-                fn = tc.get("function", {}) if isinstance(tc, dict) else {}
-                if not isinstance(fn, dict):
-                    continue  # refused further down, with a 400
-                args = fn.get("arguments", "")
-                char_count += len(args) if isinstance(args, str) else 0
-    if body.tools:
-        char_count += sum(len(json.dumps(t)) for t in body.tools)
-    if char_count > _MAX_CHAT_CONTENT_CHARS:
-        raise HTTPException(status_code=400, detail={"error": {"message": f"content exceeds {_MAX_CHAT_CONTENT_CHARS} char cap", "type": "invalid_request_error", "code": "content_too_large"}})
+    char_count = _chat_input_chars(body)
     input_est = max(char_count // 3, 0)
     # `max_tokens` defaults to 4096, so it is ALWAYS set; a caller using the modern
     # OpenAI spelling sends `max_completion_tokens`, which arrives as an extra

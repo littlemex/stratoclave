@@ -17,7 +17,7 @@ VERIFY_SHRINK=1 make verify-models      # reduce a failure to a short sequence (
 | `test_pool_holds.py` | A hold's life: reserve, settle, release, lost call, crash, retried settle, expiry, sweep (also with throttled status writes), operator resolution, a request after a retried or failed-over attempt. Settled plus reserved stays within the limit; reserved equals the holds; a hold is charged once; a call of unknown cost is never refunded by the machinery; after expiry and sweeping, only retained holds remain, and resolving them empties reserved; the caller's key cap stays consistent and ends up charged what the pool was (more, after a retried success). |
 | `test_concurrent_holds.py` | Threads running requests, endings (also a second settle from a copy of the request's state) and the sweep at once, for a key with a capped parent, with a pool and without: no counter passes its limit, reserved equals the holds, each request is charged once (also one the sweep returned before it ended), and after expiry only holds of unknown cost remain. Writes are serialised in moto as DynamoDB serialises them. |
 | `test_stream_relay.py` | The queue between the provider reader and the event loop: any speeds, any length, an error anywhere. Nothing is dropped or reordered, the stream ends, and a consumer that leaves stops the reader. |
-| `test_request_bounds.py` | Message count and size bounds, the shared body cap, and route parity (strict xfail until the OpenAI-shaped routes get the same bounds). |
+| `test_request_bounds.py` | Message count and size bounds, the shared body cap, and the same counts and sizes on all three routes. |
 
 The models always run on moto: any `AWS_ENDPOINT_URL*` setting is removed first.
 

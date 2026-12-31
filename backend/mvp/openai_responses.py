@@ -43,6 +43,7 @@ from core.error_handler import sanitize_exception_message
 from core.logging import get_logger
 from dynamo import UserTenantsRepository
 
+from .anthropic import _utf8_len
 from . import _money, _openai_transport
 from . import _responses_wire as _wire
 from ._responses_wire import (  # re-exported: this module's own tests name them
@@ -185,9 +186,13 @@ def _codex_enabled() -> bool:
 # that affect *our* invariants: model allowlist, body size, image/file
 # rejection, and the reservation math inputs.
 
-_MAX_INPUT_CHARS = 200_000          # mirrors Anthropic route's body cap
-_MAX_INPUT_ITEMS = 500              # absurd-upper-bound guard
-_MAX_TOTAL_INPUT_TEXT_CHARS = 200_000  # aggregate cap across list items
+# Upstream statuses that refuse the caller's request.
+_REQUEST_REFUSED = frozenset({400, 413, 422})
+
+# No character caps: the upstream API has none, and an agent's history passes
+# 200,000 characters quickly (#417). Memory is bounded by the request body cap in
+# `main.py`, input size by the model's context window.
+_MAX_INPUT_ITEMS = 100_000          # pathological-input guard (#416)
 _MIN_RESERVATION_TOKENS_OPENAI = 8192
 
 
@@ -225,51 +230,9 @@ class OpenAIResponsesRequest(BaseModel):
         # not blocked at the IAM layer (the OpenAI-compatible endpoint accepts them) but
         # token accounting for image tokens is not modelled by stratoclave
         # yet — letting them through would silently undercount credit.
-        #
-        # The per-element + aggregate length checks are belt-and-suspenders
-        # against the ASGI body cap in `main.MaxBodySizeASGIMiddleware`:
-        # the middleware bounds total request bytes, but a future relaxation
-        # of that cap should not silently widen the per-route surface here.
         _refuse_images_and_files(v)
-        if isinstance(v, str):
-            if len(v) > _MAX_INPUT_CHARS:
-                raise ValueError(
-                    f"input exceeds maximum length of {_MAX_INPUT_CHARS} characters"
-                )
-            return v
-        if isinstance(v, list):
-            if len(v) > _MAX_INPUT_ITEMS:
-                raise ValueError(
-                    f"input exceeds maximum item count of {_MAX_INPUT_ITEMS}"
-                )
-            total_text_chars = 0
-            for item in v:
-                if not isinstance(item, dict):
-                    continue
-                content = item.get("content")
-                blocks = content if isinstance(content, list) else None
-                # Walk the text-bearing blocks, enforce per-block + aggregate caps.
-                for block in blocks or []:
-                    if isinstance(block, dict):
-                        text = block.get("text", "")
-                        if isinstance(text, str):
-                            if len(text) > _MAX_INPUT_CHARS:
-                                raise ValueError(
-                                    f"input element exceeds {_MAX_INPUT_CHARS} characters"
-                                )
-                            total_text_chars += len(text)
-                    elif isinstance(block, str):
-                        if len(block) > _MAX_INPUT_CHARS:
-                            raise ValueError(
-                                f"input element exceeds {_MAX_INPUT_CHARS} characters"
-                            )
-                        total_text_chars += len(block)
-                    if total_text_chars > _MAX_TOTAL_INPUT_TEXT_CHARS:
-                        raise ValueError(
-                            f"aggregate input text exceeds "
-                            f"{_MAX_TOTAL_INPUT_TEXT_CHARS} characters"
-                        )
-            return v
+        if isinstance(v, list) and len(v) > _MAX_INPUT_ITEMS:
+            raise ValueError(f"input exceeds maximum item count of {_MAX_INPUT_ITEMS}")
         # Anything else (None, ints, etc.) is rejected by Bedrock; let it
         # through so the upstream error message is the canonical one.
         return v
@@ -321,7 +284,7 @@ def _binary_part_chars(kind: str, item: dict) -> int:
 
 
 def _input_text_chars(value: Any) -> int:
-    """Characters of every string in a Responses `input`: items keep text under
+    """UTF-8 bytes of every string in a Responses `input`: items keep text under
     many keys, so all are counted. `encrypted_content` is opaque and is not, and
     an encoded part counts `_binary_part_chars`.
 
@@ -331,7 +294,7 @@ def _input_text_chars(value: Any) -> int:
     while pending:
         item = pending.pop()
         if isinstance(item, str):
-            total += len(item)
+            total += _utf8_len(item)
         elif isinstance(item, list):
             pending.extend(item)
         elif isinstance(item, dict):
@@ -349,7 +312,7 @@ def _input_text_chars(value: Any) -> int:
 def _estimate_reservation_tokens(body: OpenAIResponsesRequest) -> int:
     """Estimate the upfront credit debit for a Responses request.
 
-    Uses the same `chars // 3` heuristic as the Anthropic route for input
+    Uses the same `UTF-8 bytes // 3` heuristic as the Anthropic route for input
     tokens (BPE-free, deliberately conservative for mixed JP/EN text).
     Output budget is `max_output_tokens × reasoning_multiplier`, floored
     at `_MIN_RESERVATION_TOKENS_OPENAI = 8192` to keep tiny requests
@@ -359,10 +322,10 @@ def _estimate_reservation_tokens(body: OpenAIResponsesRequest) -> int:
     chars = _input_text_chars(body.input)
     instructions = getattr(body, "instructions", None)
     if isinstance(instructions, str):
-        chars += len(instructions)
+        chars += _utf8_len(instructions)
     tools = getattr(body, "tools", None)
     if tools:
-        chars += len(json.dumps(tools, ensure_ascii=False))
+        chars += _utf8_len(json.dumps(tools, ensure_ascii=False))
 
     multiplier = _reasoning_multiplier(body)
 
@@ -993,12 +956,14 @@ async def create_response(
         ending = hold.claim_unobserved(status_code=resp.status_code)
         if ending is not None:
             await ending.awaited()
-        # Map upstream 4xx to our 502 (the client did not directly cause
-        # this — it's a downstream/IAM/region issue from the proxy's
-        # perspective). 4xx-vs-5xx upstream classification is left to the
-        # error message after sanitisation.
+        # A status that says the REQUEST was refused (an oversized history is the
+        # common one, now that no cap here stops it first) is passed on: as a 502
+        # a client retries it unchanged instead of compacting. Everything else is
+        # the gateway's own upstream problem and stays 502.
         raise HTTPException(
-            status_code=502,
+            status_code=(
+                resp.status_code if resp.status_code in _REQUEST_REFUSED else 502
+            ),
             detail=f"Bedrock OpenAI error: {_format_openai_error(resp)}",
         )
 
@@ -1165,7 +1130,11 @@ async def _stream_response(
                         {
                             "type": "error",
                             "error": {
-                                "type": "api_error",
+                                "type": (
+                                    "invalid_request_error"
+                                    if resp.status_code in _REQUEST_REFUSED
+                                    else "api_error"
+                                ),
                                 "message": f"Bedrock OpenAI error: {sanitized}",
                             },
                         },

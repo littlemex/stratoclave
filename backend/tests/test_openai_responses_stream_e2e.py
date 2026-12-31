@@ -745,3 +745,23 @@ def test_the_route_settles_the_decomposed_legs_not_the_raw_input(
         f"cache count is still being billed at the full input rate as well"
     )
     assert last["actual_output_tokens"] == out, last
+
+
+@pytest.mark.parametrize("upstream, seen", [(400, 400), (413, 413), (500, 502), (403, 502)])
+def test_a_refused_request_keeps_its_status(
+    monkeypatch, install_openai_stream, stub_auth_user, record_reservation_endings,
+    upstream, seen,
+):
+    app = install_openai_stream(
+        b'{"error":{"message":"context_length_exceeded"}}', status=upstream
+    )
+    _override_auth(app, stub_auth_user, monkeypatch)
+
+    from fastapi.testclient import TestClient
+
+    resp = TestClient(app).post(
+        "/openai/v1/responses",
+        json={"model": "openai.gpt-5.6-sol", "input": "hi", "stream": False},
+    )
+    assert resp.status_code == seen, resp.text
+    assert "context_length_exceeded" in resp.text
