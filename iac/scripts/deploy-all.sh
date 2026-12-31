@@ -334,12 +334,27 @@ get_stack_output() {
 }
 
 stack_exists() {
-  local stack_name=$1
-  aws cloudformation describe-stacks \
+  local stack_name=$1 out rc
+  set +e
+  out=$(aws cloudformation describe-stacks \
     --stack-name "$stack_name" \
     --region "$REGION" \
     --query "Stacks[0].StackStatus" \
-    --output text 2>/dev/null | grep -qvE "DELETE_COMPLETE|ROLLBACK_COMPLETE"
+    --output text 2>&1)
+  rc=$?
+  set -e
+  if [ "$rc" -ne 0 ]; then
+    case "$out" in
+      *"does not exist"*) return 1 ;;
+      *)
+        # Any other failure says nothing about the stack. Read as "no stack",
+        # it would let a guard pass that is there to stop this run.
+        log_error "cannot tell whether stack $stack_name exists: $out"
+        exit 1
+        ;;
+    esac
+  fi
+  case "$out" in DELETE_COMPLETE|ROLLBACK_COMPLETE) return 1 ;; esac
 }
 
 # Shared, memoized read of this account/region's VPC Block Public Access

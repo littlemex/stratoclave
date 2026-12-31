@@ -156,6 +156,12 @@ assert_eq "both on apigw, redeployed without naming the origin: REFUSED" "1" "$?
 ( STRATOCLAVE_CLOUDFRONT_ORIGIN="apigw" ENTRY="both" CLOUDFRONT_ORIGIN="apigw" check_entry_mode_stack_guard >/dev/null 2>&1 )
 assert_eq "both on apigw, origin named: allowed" "0" "$?"
 
+echo "=== check_entry_mode_stack_guard: a lookup that fails for another reason stops the run ==="
+printf '#!/bin/bash\necho "An error occurred (Throttling): Rate exceeded" >&2\nexit 254\n' > "$STUB_DIR/aws"
+chmod +x "$STUB_DIR/aws"
+( ENTRY="both" CLOUDFRONT_ORIGIN="vpc" check_entry_mode_stack_guard >/dev/null 2>&1 )
+assert_eq "throttled lookup: REFUSED, not read as a fresh prefix" "1" "$?"
+
 echo "=== check_entry_mode_stack_guard: --dry-run warns but does not exit ==="
 stub_live_stacks "$FRONTEND_STACK"
 ( DRY_RUN=true ENTRY="private" check_entry_mode_stack_guard > /dev/null 2>&1 )

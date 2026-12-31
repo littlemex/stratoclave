@@ -1924,7 +1924,14 @@ Keep every other variable and context value as in the last deploy.
 **Rollback.** This cuts every client on the private leg. AWS refuses to delete
 an endpoint service that has accepted connections, so reject them first:
 
+With `ENVIRONMENT=production` the PrivateLink load balancer has deletion
+protection, and the destroy would fail part way: turn it off first. The destroy
+also deletes the ALB access logs this leg added, the only record of who called
+over it; copy them first if you need them.
+
 ```bash
+aws elbv2 modify-load-balancer-attributes --load-balancer-arn <arn of <prefix>-nlb> \
+  --attributes Key=deletion_protection.enabled,Value=false
 aws ec2 describe-vpc-endpoint-connections --filters Name=service-id,Values=<service-id>
 aws ec2 reject-vpc-endpoint-connections --service-id <service-id> --vpc-endpoint-ids <ids>
 (cd iac && npx cdk destroy <prefix>-private-link)   # with the variables above still set
@@ -1964,7 +1971,8 @@ PrivateLink hides the caller's address, so **all private callers share one
 count**; per-key and per-tenant limits still apply as before. Requests that
 came through CloudFront are not counted (they carry the origin secret), so
 under `both` this needs the `apigw` origin. `/health` is not counted either:
-the load balancers check it through the same web ACL.
+the load balancers check it through the same web ACL, so a private caller can
+call `/health` without this limit.
 
 ### The ALB has two front doors
 
