@@ -1982,9 +1982,9 @@ here is the order, and what each side hands the other.
 is accepted only over PrivateLink and answered 403 through CloudFront, so a copy
 that leaves the private network does not work from the internet. Derived keys
 inherit the list and can only narrow it. A backend older than this ignores the
-list: keep that in mind when rolling an image back. The CLI has no
-option for it yet, and a key cannot make keys this way; create one with your
-signed-in session (the `access_token` in `~/.stratoclave/mvp_tokens.json` after
+list: keep that in mind when rolling an image back. The CLI does not
+have an option for it yet. Make one with your signed-in session, not with a key
+(the `access_token` in `~/.stratoclave/mvp_tokens.json` after
 `stratoclave auth login`):
 
 ```bash
