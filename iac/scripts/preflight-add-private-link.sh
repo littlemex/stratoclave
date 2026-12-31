@@ -74,11 +74,13 @@ case "$protected" in
           || fail "deletion protection is off but ENVIRONMENT=production: the deploy would change the resource tier" ;;
   *) fail "cannot read the internal ALB's deletion protection, so the resource tier is unknown" ;;
 esac
-waf_there="$(stack_status "$PREFIX-waf-$REGION" us-east-1)"
+# The WAF stack lives in us-east-1; its name carries the body's region only when that is another one.
+waf_stack="$PREFIX-waf"; [ "$REGION" = us-east-1 ] || waf_stack="$PREFIX-waf-$REGION"
+waf_there="$(stack_status "$waf_stack" us-east-1)"
 waf_wanted="$(echo "${ENABLE_WAF:-true}" | tr '[:upper:]' '[:lower:]')"
 if [ "$waf_wanted" != false ]; then ok "ENABLE_WAF is on"
 elif [ -z "$waf_there" ]; then ok "ENABLE_WAF=false and there is no WAF stack"
-else fail "ENABLE_WAF=false but $PREFIX-waf-$REGION is there or unreadable"; fi
+else fail "ENABLE_WAF=false but $waf_stack is there or unreadable"; fi
 
 # --- the origin secret, compared and never printed ---
 dist="$(q cloudformation describe-stacks --stack-name "$PREFIX-frontend" --query "Stacks[0].Outputs[?OutputKey=='CloudFrontDistributionId']|[0].OutputValue")"

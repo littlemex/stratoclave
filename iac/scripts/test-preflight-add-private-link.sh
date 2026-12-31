@@ -17,7 +17,7 @@ case "$1 $2" in
       *CloudFrontDistributionId*) echo D1 ;;
       *-private-link*) [ -n "${THROTTLED:-}" ] && { echo "Throttling: Rate exceeded" >&2; exit 254; }
                        [ -n "${HAS_PRIVATE:-}" ] && echo CREATE_COMPLETE || { echo "Stack does not exist" >&2; exit 254; } ;;
-      *-waf*) case "$args" in *"t-waf-us-east-1"*) echo CREATE_COMPLETE ;; *) echo "Stack does not exist" >&2; exit 254 ;; esac ;;
+      *-waf*) case "$args" in *"--stack-name t-waf "*|*"--stack-name t-waf-eu-west-1 "*) echo CREATE_COMPLETE ;; *) echo "Stack does not exist" >&2; exit 254 ;; esac ;;
       *-apigw-ingress*) [ -n "${NO_APIGW:-}" ] && { echo "Stack does not exist" >&2; exit 254; } || echo CREATE_COMPLETE ;;
       *) echo UPDATE_COMPLETE ;;
     esac ;;
@@ -50,7 +50,8 @@ run PROTECTED=false ENVIRONMENT=development; check "a development deployment" 0 
 run PROTECTED=false; check "a development deployment deployed as production" 1 "$RC"
 run PROTECTED=None; check "protection unreadable" 1 "$RC"
 run THROTTLED=1; check "a lookup that failed is not 'no stack'" 1 "$RC"
-run ENABLE_WAF=false; check "WAF stack (named with the region) and ENABLE_WAF=false" 1 "$RC"
+run ENABLE_WAF=false; check "WAF stack in us-east-1 and ENABLE_WAF=false" 1 "$RC"
+run ENABLE_WAF=false STRATOCLAVE_REGION=eu-west-1; case "$OUT" in *"t-waf-eu-west-1 is there"*) PASS=$((PASS + 1)) ;; *) FAIL=$((FAIL + 1)); echo "[FAIL] the WAF stack of another region is not found" ;; esac
 run DENIED=1; case "$OUT" in *"recovery not checked"*) PASS=$((PASS + 1)) ;; *) FAIL=$((FAIL + 1)); echo "[FAIL] unlisted tables read as covered" ;; esac
 run STRATOCLAVE_ORIGIN_VERIFY_SECRET=other; check "another origin secret" 1 "$RC"
 run STRATOCLAVE_PRIVATE_DOMAIN=elsewhere.example.net; check "a certificate that does not name the domain" 1 "$RC"
