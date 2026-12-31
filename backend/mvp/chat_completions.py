@@ -1590,7 +1590,7 @@ def _openai_chat_completion(
                     event: list[str] = []
 
                     def _render(lines: list[str]) -> bytes:
-                        return ("\n".join(lines) + "\n\n").encode()
+                        return ("\n".join(map(_redact_error_line, lines)) + "\n\n").encode()
 
                     def _is_ours(lines: list[str]) -> bool:
                         """True when this event is the terminal usage-only chunk that
@@ -1680,6 +1680,26 @@ def _openai_chat_completion(
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive",
                  "X-Accel-Buffering": "no", **corr},
     )
+
+
+def _redact_error_line(line: str) -> str:
+    """A streamed `data:` line with its error text sanitized (#514); every other line unchanged."""
+    if not line.startswith("data:") or '"error"' not in line:
+        return line
+    try:
+        parsed = json.loads(line[5:].strip())
+    except json.JSONDecodeError:
+        return line
+    error = parsed.get("error") if isinstance(parsed, dict) else None
+    if not error:
+        return line
+    from core.error_handler import sanitize_exception_message
+
+    if isinstance(error, dict) and isinstance(error.get("message"), str):
+        error["message"] = sanitize_exception_message(error["message"])
+    elif isinstance(error, str):
+        parsed["error"] = sanitize_exception_message(error)
+    return "data: " + json.dumps(parsed)     # ASCII: a lone surrogate must still encode
 
 
 # ---------------------------------------------------------------------------
