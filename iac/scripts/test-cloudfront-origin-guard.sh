@@ -94,6 +94,7 @@ assert_true  "private + public is allowed"      cfo_check_combo "private" "publi
 assert_false "private + vpc is refused"         cfo_check_combo "private" "vpc"
 assert_false "private + vpc-expand is refused"  cfo_check_combo "private" "vpc-expand"
 assert_true  "both + vpc is allowed"            cfo_check_combo "both" "vpc"
+assert_true  "both + apigw is allowed"          cfo_check_combo "both" "apigw"
 assert_false "both + public is refused"         cfo_check_combo "both" "public"
 assert_false "both + vpc-expand is refused"     cfo_check_combo "both" "vpc-expand"
 assert_true  "cloudfront + public is allowed"   cfo_check_combo "cloudfront" "public"

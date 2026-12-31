@@ -40,6 +40,7 @@ from fastapi import Depends, Header, HTTPException, Request, Response, status
 from jwt import PyJWKClient
 from jwt.exceptions import PyJWTError
 
+from core.forwarded_port import authenticating, current_entry
 from dynamo import (
     ApiKeysRepository,
     AncestorChainCheckUnavailable,
@@ -104,6 +105,8 @@ class AuthenticatedUser:
     # intersected over its ancestor chain. `None` means not limited (and is
     # the only value on the JWT path); an empty list allows nothing.
     key_models: Optional[list[str]] = None
+    # #487: the entries this key may be used on, over its chain; None = all.
+    key_entries: Optional[list[str]] = None
     # #347: the dollar counters the key draws on: its own and its ancestors'.
     key_budget_ids: list[str] = field(default_factory=list)
 
@@ -348,6 +351,12 @@ def _parent_still_tip(repo: ApiKeysRepository, item: dict) -> bool:
     return bool(pointer) and pointer.get("current_key_hash") == parent_hash
 
 
+def _effective_entries(rows: list[dict]) -> Optional[list[str]]:
+    """The entries every row of a key's chain allows; None where none names any."""
+    limits = [set(map(str, row["entries"])) for row in rows if row.get("entries") is not None]
+    return sorted(set.intersection(*limits)) if limits else None
+
+
 def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
     """Validate a `sk-stratoclave-*` plaintext key and return the owner's AuthenticatedUser.
 
@@ -519,6 +528,29 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
             ancestor_expires_at = ancestor_item.get("expires_at")
             if ancestor_expires_at and ancestor_expires_at <= now_iso:
                 raise _reject("ancestor_expired")
+
+    # #487: a key limited to some entries, itself or by an ancestor. Checked
+    # once the chain has proved valid and before anything below writes (idle
+    # state, promotion, last_used_at): a leaked copy tried from outside must not
+    # keep the key alive. `entry` None matches no limit.
+    key_entries = _effective_entries([item] + [ancestor_items[h] for h in ancestor_hashes])
+    entry = current_entry()
+    if key_entries is not None and entry not in key_entries:
+        _log.warning("api_key_entry_refused", extra={"entry": entry or "unknown"})
+        try:
+            from .authz import log_audit_event
+
+            log_audit_event(
+                event="api_key_entry_refused",
+                actor_id="system:entry-check",
+                actor_email="",
+                target_id=item.get("key_id") or "",
+                target_type="api_key",
+                details={"victim_user_id": str(item.get("user_id") or ""), "entry": entry or "unknown"},
+            )
+        except Exception:
+            _log.exception("api_key_entry_audit_failed")
+        raise HTTPException(status_code=403, detail="This API key may not be used on this entry")
 
     # Idle timeout (separate from the absolute expires_at above): rejects a key
     # that has gone unused for longer than idle_timeout_minutes, even though its
@@ -775,6 +807,7 @@ def _authenticate_api_key(plain_key: str) -> AuthenticatedUser:
         key_not_after=not_after,
         key_models=key_models,
         key_budget_ids=key_budget_ids,
+        key_entries=key_entries,
     )
 
 
@@ -860,7 +893,8 @@ def get_current_user(
     """The authenticated caller, recorded on `request.state.rate_principal` so the
     rate limiter buckets this request by the verified user rather than by an
     address or a header the caller chose (`core.rate_limit._request_key`)."""
-    user = _resolve_current_user(authorization, x_api_key)
+    with authenticating(request):
+        user = _resolve_current_user(authorization, x_api_key)
     if request is not None:
         request.state.rate_principal = user.user_id
     if response is not None and user.auth_kind == "api_key" and user.key_not_after:

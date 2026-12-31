@@ -597,6 +597,16 @@ const stsAudiencesEffective =
     ? [stsAudiences, privateUrl].filter((s) => s.length > 0).join(',')
     : stsAudiences;
 
+// Under `both` with a VPC origin, CloudFront's requests carry nothing a
+// PrivateLink caller could not also send or leave out, so the private limit
+// could not tell them apart and would count the console's users too.
+if (entryConfig.mode === 'both' && entryConfig.privateEntry.rateLimitPer5Min !== undefined &&
+    cloudfrontOriginMode !== 'apigw') {
+  throw new Error(
+    'STRATOCLAVE_PRIVATE_RATE_LIMIT under STRATOCLAVE_ENTRY=both needs STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw.',
+  );
+}
+
 // --- 5b. Private-entry publication (STRATOCLAVE_ENTRY=private or both): an
 // internal NLB + VPC endpoint service fronting the internal ALB above. See
 // lib/private-link-stack.ts for why this shape is the one PrivateLink
@@ -636,6 +646,16 @@ if (entryConfig.mode === 'private' || entryConfig.mode === 'both') {
     albHttpsListener: albStack.httpsListener,
     privateUrl: privateUrl!,
     allowedPrincipals: entryConfig.privateEntry.allowedPrincipals,
+    supportedRegions: entryConfig.privateEntry.supportedRegions,
+    ...(entryConfig.privateEntry.rateLimitPer5Min !== undefined
+      ? {
+          rateLimit: {
+            alb: albStack.alb,
+            per5Min: entryConfig.privateEntry.rateLimitPer5Min,
+            cloudFrontSecret: originVerifySecret,
+          },
+        }
+      : {}),
     // Parity with AlbStack's own deletionProtection prop, both driven by isProd.
     deletionProtection: isProd,
     description: `[${prefix}] Internal NLB + VPC endpoint service (PrivateLink publication)`,
@@ -1024,6 +1044,9 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     // by default — the fail-closed behaviour across a version-skewed
     // rolling deploy. Only a backend new enough to read the two variables
     // above ever trusts XFF on the CloudFront leg specifically.
+    // #487: the port of the listener PrivateLink reaches, so that a key limited
+    // to the private entry can be told apart from one arriving from CloudFront.
+    ...(entryConfig.mode !== 'cloudfront' ? { STRATOCLAVE_PRIVATE_LISTENER_PORT: '443' } : {}),
     ...(entryConfig.mode === 'both'
       ? {
           STRATOCLAVE_BOTH_CLOUDFRONT_PORT: String(BOTH_MODE_CLOUDFRONT_LISTENER_PORT),

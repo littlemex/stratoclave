@@ -54,12 +54,13 @@ import base64
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Iterator, Optional
+from typing import Annotated, Iterator, Literal, Optional
 
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from core.forwarded_port import has_cloudfront_entry, has_private_entry
 from core.rate_limit import (
     check_derive_rate_limit,
     check_derived_caller_rate_limit,
@@ -145,6 +146,8 @@ class ApiKeySummary(BaseModel):
     name: str = ""
     user_id: str
     scopes: list[str] = []
+    # #487: the entries the key is limited to; `None` for every entry.
+    entries: Optional[list[str]] = None
     created_at: Optional[str] = None
     expires_at: Optional[str] = None
     revoked_at: Optional[str] = None
@@ -232,11 +235,39 @@ class KeyPage:
             page_size=max(self.limit + 3, KEY_QUERY_MIN))
 
 
+def _resolve_entries(
+    requested: Optional[list[str]], allowed: Optional[list[str]]
+) -> Optional[list[str]]:
+    """#487: the entries of a new key. Omitted takes `allowed` (the parent's, or
+    None for no limit); a given list may only narrow it."""
+    if requested is None:
+        return allowed
+    entries = sorted(set(requested))
+    if allowed is not None and not set(entries) <= set(allowed):
+        raise HTTPException(
+            status_code=422,
+            detail=f"entries may only narrow the parent key's, which are {sorted(allowed)}",
+        )
+    if "private" in entries and not has_private_entry():
+        raise HTTPException(
+            status_code=422,
+            detail="this deployment has no private entry: a key limited to it could not be used",
+        )
+    if entries == ["cloudfront"] and not has_cloudfront_entry():
+        raise HTTPException(
+            status_code=422,
+            detail="this deployment has no CloudFront entry: a key limited to it could not be used",
+        )
+    return entries
+
+
 class CreateApiKeyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(default="", max_length=64)
     scopes: Optional[list[str]] = Field(default=None, max_length=32)
+    # #487: limit the key to these entries. Omitted: every entry (a derived key: its parent's).
+    entries: Optional[list[Literal["private", "cloudfront"]]] = Field(default=None, min_length=1, max_length=2)
     # None or 0 = no expiry; any other value specifies days (1..3650).
     expires_in_days: Optional[int] = Field(default=DEFAULT_EXPIRES_DAYS, ge=0, le=3650)
     # P1-B: ephemeral wrapper keys minted by `stratoclave claude`. These
@@ -293,6 +324,7 @@ class CreateApiKeyResponse(BaseModel):
     plaintext_key: str
     name: str = ""
     scopes: list[str]
+    entries: Optional[list[str]] = None
     expires_at: Optional[str] = None
     created_at: str
     budget_microusd: Optional[int] = None
@@ -326,6 +358,7 @@ class RefreshApiKeyResponse(BaseModel):
     key_id: str
     plaintext_key: str
     scopes: list[str]
+    entries: Optional[list[str]] = None
     expires_at: Optional[str] = None
     created_at: str
     previous_key_id: str
@@ -350,6 +383,8 @@ class DeriveApiKeyRequest(BaseModel):
     # Omitted (None) = inherit the parent's own scopes, verbatim. Never
     # defaults to something NARROWER or WIDER than the parent chose.
     scopes: Optional[list[str]] = Field(default=None, max_length=32)
+    # #487: limit the key to these entries. Omitted: every entry (a derived key: its parent's).
+    entries: Optional[list[Literal["private", "cloudfront"]]] = Field(default=None, min_length=1, max_length=2)
     # Exactly one of these two must be given (see the validator below) --
     # the caller states a number, the route only bounds it against the
     # parent's own `expires_at`. `expires_in_minutes` exists specifically for
@@ -436,6 +471,7 @@ class DeriveApiKeyResponse(BaseModel):
     plaintext_key: str
     name: str = ""
     scopes: list[str]
+    entries: Optional[list[str]] = None
     expires_at: Optional[str] = None
     created_at: str
     derivations_remaining: int
@@ -567,6 +603,7 @@ def create_my_api_key(
         )
 
     scopes = _resolve_scopes(user, body.scopes)
+    entries = _resolve_entries(body.entries, None)
     is_refreshable = "apikeys:refresh-self" in scopes
     rotation_ttl_days: Optional[int] = None
     if body.ephemeral:
@@ -654,6 +691,7 @@ def create_my_api_key(
             idle_timeout_minutes=body.idle_timeout_minutes,
             derivations_remaining=body.derivations_remaining,
             budget_microusd=body.budget_microusd,
+            entries=entries,
         )
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
@@ -679,6 +717,7 @@ def create_my_api_key(
         },
     )
     return CreateApiKeyResponse(
+        entries=entries,
         budget_microusd=body.budget_microusd,
         key_id=item["key_id"],
         plaintext_key=plaintext,
@@ -895,6 +934,7 @@ def refresh_my_api_key(
         key_id=new_item["key_id"],
         plaintext_key=plaintext,
         scopes=list(new_item.get("scopes") or []),
+        entries=new_item.get("entries"),
         expires_at=new_item.get("expires_at"),
         created_at=new_item["created_at"],
         state=new_item.get("state") or "pending",
@@ -1256,6 +1296,15 @@ def derive_my_api_key(
             )
         carried_budget_id = str(replacement_target["budget_id"])
 
+    # #487: within the caller's list over its chain, and within the replaced key's.
+    allowed_entries = user.key_entries
+    if replacement_target is not None and replacement_target.get("entries") is not None:
+        target_entries = {str(e) for e in replacement_target["entries"]}
+        allowed_entries = sorted(
+            target_entries if allowed_entries is None else target_entries & set(allowed_entries)
+        )
+    child_entries = _resolve_entries(body.entries, allowed_entries)
+
     if body.expires_in_minutes is not None:
         expires_at = (
             datetime.now(timezone.utc) + timedelta(minutes=body.expires_in_minutes)
@@ -1282,6 +1331,7 @@ def derive_my_api_key(
             ephemeral=body.ephemeral,
             replacement_chain_id=replacement_chain_id,
             allowed_models=child_models,
+            entries=child_entries,
             budget_microusd=body.budget_microusd,
             budget_id=carried_budget_id,
         )
@@ -1332,6 +1382,7 @@ def derive_my_api_key(
         },
     )
     return DeriveApiKeyResponse(
+        entries=child_entries,
         key_id=item["key_id"],
         plaintext_key=plaintext,
         name=item.get("name") or "",

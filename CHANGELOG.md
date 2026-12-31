@@ -34,6 +34,13 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ## [Unreleased]
 
+### Added
+
+- **A PrivateLink leg next to CloudFront** (#486). `STRATOCLAVE_ENTRY=both` takes the API Gateway
+  origin (safe under VPC Block Public Access); a `cloudfront` deployment on that origin can gain the
+  leg under the same prefix (`STRATOCLAVE_ENTRY_MIGRATION=add-private-link`); optional
+  `STRATOCLAVE_PRIVATE_RATE_LIMIT` and `STRATOCLAVE_PRIVATE_SUPPORTED_REGIONS`.
+
 ### Changed
 
 - The admin listing of every API key is ordered newest first, returns full pages (revoked keys no

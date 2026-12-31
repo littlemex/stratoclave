@@ -20,6 +20,7 @@ except Exception:
     pass
 
 # Set up logging first.
+from core.forwarded_port import authenticating
 from core.logging import setup_logging
 
 environment = os.getenv("ENVIRONMENT", "production")
@@ -32,6 +33,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.datastructures import Headers
+from starlette.requests import Request
 
 from core.logging import get_logger
 from middleware.correlation import CorrelationIDMiddleware
@@ -458,7 +460,9 @@ class MaxBodySizeASGIMiddleware:
                     refusal = (413, _too_large_body(path, limit))
                     raise _BodyRefused()
                 if large and not verified and received_total > MAX_BODY_BYTES:
-                    refusal = await _credential_refusal(headers, path)
+                    # The entry goes with the context into the checking thread.
+                    with authenticating(Request(scope)):
+                        refusal = await _credential_refusal(headers, path)
                     if refusal is not None:
                         raise _BodyRefused()
                     verified = True
