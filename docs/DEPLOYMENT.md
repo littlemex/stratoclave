@@ -2077,9 +2077,16 @@ curl -H 'X-Forwarded-Port: 80' -H 'X-Forwarded-Port: 80' \
      "https://<private-host>/<rate-limited-route>"
 ```
 
-**Result:** not yet run against a real deployment. Record the outcome here
-(the raw header list the task logged, and whether the request was
-classified as CloudFront or PrivateLink) once it has been.
+**Result, through CloudFront** (2026-12-31, a `both` deployment on the API
+Gateway origin): the command above was not run as written, and the raw header
+list was not logged. Instead, keys limited to one entry showed how each request
+was classified. With no forged header, with `X-Forwarded-Port: 443`, with
+`80, 443`, and with 443 beside forged `X-Forwarded-Proto` and
+`X-Forwarded-For`, a `cloudfront`-only key answered 200 and a `private`-only key
+403: the request was classified as CloudFront in all four cases. On the private side (the internal
+NLB, called from a task inside the VPC rather than through a consumer's
+endpoint), with no header, `80`, or `443, 80` forged, a `private`-only key
+answered 200 and a `cloudfront`-only key 403.
 
 The match is positive, not a deny-list: only a request whose
 `X-Forwarded-Port` carries EXACTLY ONE value, equal to the configured
