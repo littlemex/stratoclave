@@ -33,8 +33,17 @@ Stratoclave ships three roles, stored in the `stratoclave-users` DynamoDB table 
 | Role        | Scope |
 | ----------- | ----- |
 | `admin`     | Everything. Manage users, tenants, trusted accounts, SSO invites, API keys, view global usage, set credits. |
-| `team_lead` | Manage only tenants they own: invite or remove members, adjust credits, view per-tenant usage. Cannot see other tenants. |
+| `team_lead` | Create tenants and manage only those they own: see the members and the usage, and set what they may spend. Assigning a user to a tenant is an administrator's action. Cannot see other tenants. |
 | `user`      | Send messages, view their own usage, rotate their own API keys. Cannot see other users. |
+
+**Service users and seats.** In a seat-tracked tenant pool every member counts as a seat, except a user created with
+`"kind": "service"` (`POST /api/mvp/admin/users`). The kind is set when the membership is first made and follows the
+user between tenants; it is not changed by creating the same user again. Limits of this:
+- Users who already exist keep their seat; there is no conversion.
+- A user provisioned by SSO sign-up takes a seat, a machine identity included.
+- A seat-tracked pool whose members are all service users has no seats, so its ceiling is $0: set a figure for it.
+- The kind is in the audit record of the creation, not in the user list.
+- Redeploy the backend and the quota reconciler together: older code counts service users as seats.
 
 **Tenant isolation.** Every user belongs to exactly one active tenant at a time. A `team_lead` can only see the tenants they own. An `admin` can see all tenants. The `default-org` tenant is seeded automatically on first backend startup and cannot be deleted; it is the fallback for users with no explicit tenant assignment.
 

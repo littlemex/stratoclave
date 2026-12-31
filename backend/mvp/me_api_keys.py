@@ -1028,11 +1028,8 @@ def derive_my_api_key(
     It is inherited when omitted and only ever narrowed (`_resolve_child_models`),
     and a replacement is held to the replaced key's list as well.
 
-    Not implemented here, and explicitly out of scope for #351 (blocked on
-    #347): a per-key dollar ceiling (`budget_microusd`) that decrements
-    every ancestor's counter on each reservation. A derived key inherits no
-    money-ceiling narrowing beyond whatever the owner's and tenant's
-    existing quotas already give every key equally.
+    #347: an optional `budget_microusd` caps the child in dollars, and a
+    derived key is also charged against every cap above it (CONTRACTS C6.18).
     """
     if user.auth_kind != "api_key" or not user.api_key_hash:
         raise HTTPException(

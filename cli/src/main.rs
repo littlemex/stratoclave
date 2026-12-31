@@ -246,7 +246,7 @@ enum ApiKeyAction {
         /// Defaults to messages:send + usage:read-self when omitted.
         #[arg(long = "scope")]
         scopes: Vec<String>,
-        /// Expiration in days. 0 means no expiration. Default 30.
+        /// Expiration in days, 1 to 365 (90 with apikeys:refresh-self). Default 30.
         #[arg(long = "expires-days")]
         expires_days: Option<u32>,
     },

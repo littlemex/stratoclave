@@ -219,6 +219,8 @@ ALL_SCOPES: tuple[str, ...] = (
     # ownership check on its routes. There is no implication edge between them:
     # the ladder here is read breadth, and neither of these is a read.
     "limits:approve", "limits:approve-own", "limits:raise-self",
+    # Seeing one's own remaining capacity, for a caller that files nothing.
+    "limits:read-self",
     "messages:send", "responses:send",
     # Discovery's own authority, separate from `entitlements:*` above for the
     # same reason `entitlements:grant`/`entitlements:read` are split from each
@@ -273,6 +275,18 @@ def require_permission(permission: str) -> Callable[..., AuthenticatedUser]:
     def _dep(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
         if not user_has_permission(user, permission):
             raise HTTPException(status_code=403, detail=f"Missing permission: {permission}")
+        return user
+
+    return _dep
+
+
+def require_any_permission(*permissions: str) -> Callable[..., AuthenticatedUser]:
+    """`require_permission` for a read that more than one permission admits to."""
+
+    def _dep(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
+        if not any(user_has_permission(user, p) for p in permissions):
+            raise HTTPException(
+                status_code=403, detail=f"Missing permission: {' or '.join(permissions)}")
         return user
 
     return _dep

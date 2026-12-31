@@ -89,6 +89,15 @@ describe('QuotaReconcilerStack', () => {
     });
   });
 
+  test('the rollover also runs from the first minute of a month (#503)', () => {
+    // rate(1 day) counts from the rule's creation: without this a new month's rows can be a day late.
+    const rules = Object.values(template.findResources('AWS::Events::Rule')) as any[];
+    const monthly = rules.filter((r) => r.Properties.ScheduleExpression === 'cron(0/5 0 1 * ? *)');
+    expect(monthly).toHaveLength(1);
+    expect(monthly[0].Properties.Targets).toHaveLength(1);
+    expect(JSON.stringify(monthly[0].Properties.Targets)).toContain('PeriodRollover');
+  });
+
   test('a daily schedule triggers the reconciler', () => {
     template.hasResourceProperties('AWS::Events::Rule', {
       Name: Match.stringLikeRegexp('quota-reconciler'),

@@ -558,7 +558,7 @@ export OPENAI_API_KEY=$STRATOCLAVE_API_KEY</pre></div>
           <thead><tr><th data-t="tn.role">Role</th><th data-t="tn.can">What they can do</th></tr></thead>
           <tbody>
             <tr><td><span class="role adm" translate="no">admin</span></td><td data-t="tn.r1">Every tenant: create tenants and users, set pools, quotas and model access, approve new models, see all usage.</td></tr>
-            <tr><td><span class="role lead" translate="no">team_lead</span></td><td data-t="tn.r2">Only the tenants they own: invite and remove members, adjust members' quotas, see the tenant's usage.</td></tr>
+            <tr><td><span class="role lead" translate="no">team_lead</span></td><td data-t="tn.r2">Only the tenants they own: set the tenant's pool budget and members' quotas, see the members and the tenant's usage. An admin assigns users to tenants.</td></tr>
             <tr><td><span class="role" translate="no">user</span></td><td data-t="tn.r3">Themselves: call models, issue and revoke their own API keys, see their own usage, ask for more.</td></tr>
           </tbody>
         </table>
@@ -1104,6 +1104,21 @@ stratoclave opencode --model openai.gpt-6.2-sol -- run "Review this module"</pre
       <div class="chip"><b data-t="ag.c3">Revocable mid-task</b><span data-t="ag.c3p"><code>stratoclave api-key revoke &lt;key_id&gt;</code> revokes a key, whether a person or an agent wrapper is holding it; revocation takes effect on its next request.</span></div>
       <div class="chip"><b data-t="ag.c4">No separate control plane</b><span data-t="ag.c4p">An agent's key is a row in the same <code>ApiKeys</code> table as a person's key, and it writes to the same audit log; there is nothing separate to run.</span></div>
     </div>
+
+    <div class="sec-head rv" style="margin-top:40px">
+      <h3 style="font-size:24px;margin-bottom:10px" data-t="ag.d.h">An agent can hand its subagent a smaller key</h3>
+      <p class="lede" data-t="ag.d.lede">A program that holds its own key can derive a narrower one over the HTTP API, with fewer models, a shorter life and a dollar limit of its own. The CLI and the console have no command for this yet.</p>
+    </div>
+    <div class="codewrap rv"><pre class="term wrap">curl -sS "$STRATOCLAVE_URL/api/mvp/me/api-keys/derive" \
+  -H "Authorization: Bearer $STRATOCLAVE_API_KEY" -H 'content-type: application/json' \
+  -d '{"expires_in_minutes":30,"ephemeral":true,"derivations_remaining":0,
+       "scopes":["messages:send"],"models":["claude-haiku-4-5"],"budget_microusd":2000000}'</pre></div>
+    <div class="chips rv" style="margin-top:20px">
+      <div class="chip"><b data-t="ag.d.c1">Narrower than its parent</b><span data-t="ag.d.c1p">The calling key needs <code>apikeys:derive-self</code>, which <code>admin</code> and <code>team_lead</code> can grant, and a derivation left to use. The child's scopes, models and expiry stay within the parent's, and revoking the parent stops the child.</span></div>
+      <div class="chip"><b data-t="ag.d.c2">A dollar limit per job</b><span data-t="ag.d.c2p">Past <code>budget_microusd</code> the call gets <code>402 key_budget_exhausted</code>. A capped key cannot use some Responses features whose cost the gateway cannot size.</span></div>
+      <div class="chip"><b data-t="ag.d.c3">It can check itself</b><span data-t="ag.d.c3p"><code>GET /api/mvp/me/permissions</code> returns the key's scopes and expiry, and a model refusal says what would change the answer.</span></div>
+      <div class="chip"><b data-t="ag.d.c4">Long sessions</b><span data-t="ag.d.c4p">On <code>/v1/messages</code>: up to 100,000 messages in a 10 MiB body, extended thinking, and a keepalive while the model is silent. Behind API Gateway, a stream ends with an <code>error</code> event before the 15-minute cut.</span></div>
+    </div>
   </div>
 </section>
 
@@ -1130,6 +1145,8 @@ make down</pre>
         <p class="muted" style="font-size:15px" data-t="start.a.p">One script builds the VPC, DynamoDB, ALB, WAF, CloudFront with S3, API Gateway, Cognito and Fargate with AWS CDK v2. By default, CloudFront reaches the backend through API Gateway rather than a public ALB, and Fargate tasks keep no public IP of their own — the stack keeps serving under VPC Block Public Access in its <code>block-ingress</code> mode. cdk-nag checks every synth.</p>
         <div class="codewrap"><div class="codehead"><button class="copy" type="button" data-t="copy">Copy</button></div>
 <pre class="term">cd stratoclave/iac
+# keep this value; every later deploy needs the same one
+export STRATOCLAVE_ORIGIN_VERIFY_SECRET=$(openssl rand -hex 32)
 npm install
 ./scripts/deploy-all.sh</pre>
         </div>
@@ -1526,7 +1543,7 @@ Object.assign(window.__JA, {
 'tn.example': '数字は例です。1 件のリクエストは、3 つの段のすべてから同じトランザクションで確保されるか、どこからも確保されないかのどちらかです。',
 'tn.role': '役割', 'tn.can': 'できること',
 'tn.r1': 'すべてのテナント。テナントとユーザーの作成、プール、枠、使えるモデルの設定、新しいモデルの承認、全体の使用量の確認。',
-'tn.r2': '自分が持つテナントだけ。メンバーの招待と削除、メンバーの枠の調整、テナントの使用量の確認。',
+'tn.r2': '自分が持つテナントだけ。テナントのプール予算とメンバーの枠の調整、メンバーとテナントの使用量の確認。ユーザーをテナントに割り当てるのは管理者。',
 'tn.r3': '自分自身。モデルの呼び出し、自分の API キーの発行と失効、自分の使用量の確認、上限の申請。',
 'tn.ask.h': '足りなくなったら申請する。上げた枠は期限が来れば戻る',
 'tn.ask1': '拒否されたメンバーが、コンソールから上限の引き上げを申請します。',
@@ -1723,6 +1740,16 @@ Object.assign(window.__JA, {
   'ag.s2p': 'その鍵からの呼び出しも、テナントのドルのプール、起動した人のトークンの枠、モデルのドルの枠という 3 つを、他のすべての呼び出しと同じ 1 回の原子的な取引で確保します。1 つのエージェントの工程に絞った鍵でも、起動した本人がもともと使える額を超えて使うことはできません。',
   'ag.s3': 'ログに名前が残り、匿名にならない',
   'ag.s3p': 'Bedrock の呼び出しログと自前エンドポイントのアクセスログは、どちらも sc_user を受け取ります。エージェントの支出も、人が自分で呼んだときと同じように、起動した人の名目の下に記録されます。',
+  'ag.d.h': 'エージェントは、サブエージェントにより小さい鍵を渡せる',
+  'ag.d.lede': '自分の鍵を持つプログラムは、HTTP API で、使えるモデルを絞り、寿命を短くし、専用のドル上限を付けた子の鍵を作れます。CLI とコンソールには、まだこのためのコマンドがありません。',
+  'ag.d.c1': '親より狭い',
+  'ag.d.c1p': '呼び出す鍵には <code>apikeys:derive-self</code> (付けられるのは <code>admin</code> と <code>team_lead</code>) と、残りの派生回数が必要です。子の権限、モデル、期限は親の範囲に収まり、親を失効させると子も止まります。',
+  'ag.d.c2': '仕事ごとのドル上限',
+  'ag.d.c2p': '<code>budget_microusd</code> を超える呼び出しは <code>402 key_budget_exhausted</code> になります。上限付きの鍵は、ゲートウェイが費用を見積もれない一部の Responses の機能を使えません。',
+  'ag.d.c3': '鍵が自分を確かめられる',
+  'ag.d.c3p': '<code>GET /api/mvp/me/permissions</code> は鍵の権限と期限を返します。モデルを断る応答には、何を変えれば通るかが書かれます。',
+  'ag.d.c4': '長いセッション',
+  'ag.d.c4p': '<code>/v1/messages</code> では、10 MiB の本文に最大 100,000 件のメッセージ、拡張思考、モデルが沈黙している間の keepalive に対応します。API Gateway を通る場合は、15 分で切られる前に <code>error</code> イベントでストリームを終えます。',
   'ag.c1': '3 つのうち 2 つの互換 API',
   'ag.c1p': 'Claude Code は Anthropic の Messages API を話し、codex は OpenAI の Responses API を話します。どちらも同じゲートウェイ、同じ予算、同じ台帳に届きます。',
   'ag.c2': '人と同じ地域の範囲に収まる',

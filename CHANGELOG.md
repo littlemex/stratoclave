@@ -9,9 +9,9 @@ in [`docs/design/CONTRACTS.md`](docs/design/CONTRACTS.md); a release note here s
 point at a clause rather than restate it, because a guarantee written in two places
 drifts in one of them.
 
-## What 1.0 promises
+## What 2.0 promises
 
-Leaving 0.x means committing to a compatibility surface, so this is what it is.
+This is the compatibility surface. It is the one 1.0 committed to, restated for 2.x.
 
 - **The clause levels in [`CONTRACTS.md`](docs/design/CONTRACTS.md) are the surface.** A
   clause's guarantee level (**P** machine-checked, **E** a test fails if violated, **B**
@@ -22,20 +22,81 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
   is CORRECT — that is a human reading the clause, and it is named as such.
 - **The HTTP surface is the second half of it.** The three inference routes, their
   request and response shapes, and the scope names that authorize them do not change
-  incompatibly within 1.x.
+  incompatibly within 2.x.
 - **What is NOT covered.** Internal storage layout, the DynamoDB item shapes, the
   environment variable set beyond what [`DEPLOYMENT.md`](docs/DEPLOYMENT.md) documents,
   and anything named in the open items list at the bottom of `CONTRACTS.md`. The open
   items are the honest list of what is known to be incomplete; they are expected to
-  move within 1.x.
+  move within 2.x.
 - **Defaults may change in a minor release**, and when a default changes the entry here
   says so under *Changed* with the variable that restores the previous behaviour. A
   default is a judgement about what is safe, not an interface.
 
 ## [Unreleased]
 
+## [2.0.0] — 2026-12-31
+
+A major release because some requests and deploys that worked on 1.7.0 are now
+refused or behave differently. Read the upgrade notes before deploying.
+
+### Upgrade notes
+
+Deploying:
+
+- **CloudFront now reaches the backend through API Gateway by default** (`STRATOCLAVE_CLOUDFRONT_ORIGIN`
+  unset means `apigw`, not `vpc`; #353). Set `STRATOCLAVE_ORIGIN_VERIFY_SECRET` to a random
+  string of at least 32 characters (`openssl rand -hex 32`), keep it, and pass the same value on
+  every deploy: `cdk synth` stops without it. This includes a first install. A deployment that
+  still has a public ALB is refused until it has gone through the `vpc` migration steps, or pins
+  `STRATOCLAVE_CLOUDFRONT_ORIGIN`. `STRATOCLAVE_ENTRY=both` still defaults to `vpc`. See
+  [API Gateway origin](docs/DEPLOYMENT.md#api-gateway-origin-bpa-safe).
+- **ECS egress now defaults to `isolated`** (`STRATOCLAVE_ECS_EGRESS`; #353). A deployment on
+  `public` egress deploys `isolated-expand` first and then `isolated`, or pins `public`. See
+  [Isolated ECS egress](docs/DEPLOYMENT.md#isolated-ecs-egress).
+- **SSO sign-ins use a separate, confidential Cognito app client, and a PreAuthentication
+  trigger refuses a sign-in through the wrong client** (#361). Deploy the Cognito and ECS stacks
+  together. Anything of yours that checks `client_id` on access tokens has to accept both.
+- **Redeploy the quota stacks if you use them**: the month rollover gains a schedule for the first
+  hour of a month (#503).
+- **Temporary AWS credentials need CLI 0.2.2 or later and `sts:GetScopedCredentials`**; details
+  under *Changed*.
+
+Clients and keys:
+
+- **A new API key must expire** (#345). `expires_in_days` of `0` or `null` on
+  `POST /api/mvp/me/api-keys` is a 422. The maximum is 365 days, or 90 for a key with
+  `apikeys:refresh-self`. Keys that already have no expiry keep working. `stratoclave api-key
+  create --expires-days 0` is refused too.
+- **A model refusal's `error.message` on `/v1/messages` is now a sentence**; match `detail.reason`.
+- **An API key can no longer manage privileged users, roles, SSO invites or trusted accounts**
+  (403). Use an interactive session.
+- **Per-user key listings are paged** (500 by default) and the admin listing's cursor format
+  changed. A client that needs every key follows the cursor.
+- **The default model is now Claude Opus 5.6**, and `max_tokens` bounds are per model. See
+  *Changed* and *Fixed*.
+
+### Known limits
+
+- **A long-context request is not charged at the long-context rate.** Above a model's threshold
+  Bedrock bills more than the gateway records, so dollar pools and caps can be overspent by the
+  difference (CONTRACTS.md, "Not guaranteed").
+- `/v1/chat/completions` and `/openai/v1/responses` still refuse more than 500 messages or items;
+  the larger limits are on `/v1/messages` only (#421 is not in this release).
+
 ### Added
 
+- **The server, CLI, console and CDK versions are all 2.0.0** (the CLI was 0.2.2).
+- **API Gateway origin and isolated ECS egress**, which keep a deployment serving under VPC Block
+  Public Access (#353). Under `block-bidirectional`, Cognito sign-in is still blocked.
+- **Self-service key rotation**, `POST /api/mvp/me/api-keys/refresh`, for a key granted
+  `apikeys:refresh-self`; reuse of a replaced key revokes its lineage (#349).
+- **An optional idle timeout per API key** (`idle_timeout_minutes`; #343).
+- **`stratoclave opencode`**, a wrapper for opencode that routes each model by the gateway's own
+  catalog (#364, #368).
+- **A key can be limited to an entry** (`entries`: `private`, `cloudfront`; #487). Used anywhere
+  else it is answered 403; derived keys inherit the list and can only narrow it. A backend older
+  than this ignores the list, so keep that in mind when rolling an image back. The CLI has no
+  option for it yet.
 - **A PrivateLink leg next to CloudFront** (#486). `STRATOCLAVE_ENTRY=both` takes the API Gateway
   origin (safe under VPC Block Public Access); a `cloudfront` deployment on that origin can gain the
   leg under the same prefix (`STRATOCLAVE_ENTRY_MIGRATION=add-private-link`); optional
@@ -67,6 +128,14 @@ Leaving 0.x means committing to a compatibility surface, so this is what it is.
 
 ### Added
 
+- `kind: "service"` on `POST /api/mvp/admin/users`: that user takes no seat in a seat-tracked tenant pool.
+- Permission `limits:read-self`, held by every shipped role: `GET /api/mvp/me/limit-raises/wall-status`
+  accepts it beside `limits:raise-self`, so a key can read the remaining capacity without being
+  able to file a raise.
+- `GET /api/mvp/me` returns the tenant's `status`, `active` or `archived` (null when the tenant
+  has no record). An archived tenant's `name` is still null.
+- `GET /api/mvp/me/limit-raises/wall-status` returns `pool_state` (`none`, `period_row_missing`,
+  `present`), so a missing period row no longer reads as a tenant without a pool.
 - `budget_microusd` on `POST /api/mvp/me/api-keys` and `/derive`: a lifetime dollar cap on a
   key, refused with 402 `key_budget_exhausted`. Derived keys also spend their parents' caps.
   A capped key gets inference and self-service permissions only.

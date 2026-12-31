@@ -256,7 +256,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Stratoclave",
     description="Bedrock proxy gateway with tenant-level RBAC (Phase 2)",
-    version="0.2.0",
+    version="2.0.0",
     lifespan=lifespan,
 )
 

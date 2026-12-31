@@ -88,7 +88,10 @@ from dynamo.tenant_budgets import (
 )
 from limits import MAX_POOL_BUDGET_USD_CENTS
 
-from .authz import is_tenant_owner, log_audit_event, owned_tenant_or_404, require_permission
+from .authz import (
+    is_tenant_owner, log_audit_event, owned_tenant_or_404, require_any_permission,
+    require_permission,
+)
 from .deps import AuthenticatedUser
 from .reserve_limits import RESERVE_LIMITS, is_grantable_wall
 
@@ -2272,7 +2275,8 @@ def _guard(fn, *args, **kwargs):
 # --- the requester -------------------------------------------------------
 @router.get("/me/limit-raises/wall-status")
 def own_tenant_wall_status(
-    actor: AuthenticatedUser = Depends(require_permission("limits:raise-self")),
+    actor: AuthenticatedUser = Depends(
+        require_any_permission("limits:read-self", "limits:raise-self")),
 ) -> dict[str, Any]:
     """R12: "the walls that apply to the caller and their remaining
     capacity" -- reachable BEFORE any refusal, not only from a 402's hint.
@@ -2286,17 +2290,21 @@ def own_tenant_wall_status(
     no seat internals, nothing an approver-only surface shows -- just enough
     for a requester to see whether asking makes sense before she asks.
 
-    `None` (not a 404) when the tenant has no pool row for the period: a
-    tenant that has not opted into pool budgeting has no wall to report on,
-    which is a fact this endpoint states rather than an error a client has
-    to special-case.
+    `pool` is `None` (not a 404) when there is no pool row for the period, and
+    `pool_state` says which of the two that is: `"none"`, the tenant has not
+    opted into pool budgeting and has no wall to report on; or
+    `"period_row_missing"`, it was pooled and this period's row is not there yet,
+    which admission refuses with 503 `pool_period_row_missing`. Otherwise
+    `"present"`.
     """
     period = period_at(_now_epoch())
     user_dollar = _own_user_dollar_wall_status(actor, period)
-    row = TenantBudgetsRepository().get(actor.org_id, period, consistent_read=True)
+    budgets = TenantBudgetsRepository()
+    row = budgets.get(actor.org_id, period, consistent_read=True)
     if row is None:
+        state = "period_row_missing" if budgets.previously_pooled(actor.org_id, period) else "none"
         return {"tenant_id": actor.org_id, "period": period, "pool": None,
-                "user_dollar": user_dollar}
+                "pool_state": state, "user_dollar": user_dollar}
     limit = int(row.get("pool_limit_microusd", 0))
     reserved = int(row.get("pool_reserved_microusd", 0))
     settled = int(row.get("pool_settled_microusd", 0))
@@ -2305,6 +2313,7 @@ def own_tenant_wall_status(
     return {
         "tenant_id": actor.org_id,
         "period": period,
+        "pool_state": "present",
         "pool": {
             "status": str(row.get("status", "active")),
             "pool_limit_microusd": limit,
