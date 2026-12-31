@@ -100,4 +100,4 @@ done
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "$FAILS check(s) failed. Do not deploy."; exit 1; fi
-echo "All checks passed. Next: (cd iac && npx cdk diff --all) and read it: nothing may be replaced or destroyed."
+echo "All checks passed. Next: (cd iac && npx cdk diff --all) and read it: nothing may be destroyed, and only the backend task definition may say "replace"."
