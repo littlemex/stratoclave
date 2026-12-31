@@ -10,7 +10,7 @@ Runnable on one machine against your own Bedrock — no always-on AWS infrastruc
 An AWS account with Bedrock access is still required; Bedrock usage is billed normally.
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
-[![Status: 1.0](https://img.shields.io/badge/status-1.0-blue.svg)](#project-status)
+[![Status: 2.0](https://img.shields.io/badge/status-2.0-blue.svg)](#project-status)
 [![Backend: Python 3.11](https://img.shields.io/badge/backend-Python_3.11-3776AB.svg)](./backend)
 [![CLI: Rust](https://img.shields.io/badge/cli-Rust-dea584.svg)](./cli)
 [![Infra: AWS CDK v2](https://img.shields.io/badge/infra-AWS_CDK_v2-FF9900.svg)](./iac)
@@ -76,7 +76,7 @@ Desktop Cowork), an OpenAI `Chat Completions`-compatible endpoint at
 `/v1/chat/completions` (for the OpenAI SDK, on the same Bedrock converse
 backend), and an OpenAI Responses API-compatible endpoint at
 `/openai/v1/responses` (for the `codex` CLI, backed by the OpenAI-compatible
-models on Bedrock's OpenAI-compatible endpoint — GPT-5.6 Sol/Terra and xAI Grok 4.6). Every route enforces per-user token
+models on Bedrock's OpenAI-compatible endpoint, such as GPT-5.6, GPT-6 and xAI Grok 4.6). Every route enforces per-user token
 quotas and optional per-tenant **dollar pool** and **per-model** budgets with
 atomic DynamoDB reservations; **streaming** Bedrock calls additionally get
 retry + cross-region failover with quota-driven per-model fallback (the
@@ -386,9 +386,10 @@ for where a broker is the better choice.
   default — CommonRuleSet, KnownBadInputs, IpReputation, and a per-IP
   rate-limit rule (an optional IP-allowlist rule makes five). The S3 origin
   uses **Origin Access Control** with a bucket policy scoped by both
-  `aws:SourceArn` and `aws:SourceAccount`, and the ALB security group only
-  accepts the AWS-managed CloudFront origin-facing prefix list — direct ALB
-  DNS probes fail at L4. The Fargate task's own egress is locked to TCP/443
+  `aws:SourceArn` and `aws:SourceAccount`. By default the ALB is internal and
+  CloudFront reaches it through API Gateway and a VPC Link
+  ([API Gateway origin](./docs/DEPLOYMENT.md#api-gateway-origin-bpa-safe)).
+  The Fargate task's own egress is locked to TCP/443
   and UDP/53 (`allowAllOutbound: false`).
 - **Auditable by construction.** Every privileged action is emitted as a
   structured JSON log to CloudWatch, keyed by the correlation ID the backend
@@ -402,6 +403,44 @@ for where a broker is the better choice.
   of this claim, is deliberately still at level B**: only two writers are checked, nothing
   sweeps every logging call, and third-party loggers are a separate residual the clause
   names as an open item.
+
+## For agents
+
+A coding agent or a batch job can hold a key of its own instead of a person's
+sign-in. The `stratoclave claude`, `codex` and `opencode` wrappers do this for one
+subprocess: a 30-minute key, revoked when the process exits. A program that manages
+its own keys uses the HTTP API. The CLI and the web console have no command for
+derived keys or key dollar caps yet.
+
+| Need | What to use |
+|---|---|
+| Give a subagent less than you hold | `POST /api/mvp/me/api-keys/derive` with a key that has `apikeys:derive-self` (`admin` and `team_lead` roles), created with `derivations_remaining` above zero. The child's scopes and expiry stay within the parent's, and revoking a parent also stops its descendants ([CONTRACTS.md](./docs/design/CONTRACTS.md) C6.17) |
+| Limit which models a child calls | `models` on the derive request; a child can only narrow the list |
+| Put a dollar limit on one job | `budget_microusd` on key creation or derive. A call over the limit gets `402` `key_budget_exhausted`. Some Responses features whose cost cannot be sized are unavailable to a capped key; see [`CHANGELOG.md`](./CHANGELOG.md) |
+| Keep a leaked key from working from the internet | `"entries": ["private"]` on key creation or derive, on a deployment with a private entry ([how](./docs/DEPLOYMENT.md#connecting-a-client-through-privatelink)) |
+| See what a key has spent | `GET /api/mvp/me/api-keys/by-key-id/{key_id}` |
+| Learn the key's own scopes and expiry | `GET /api/mvp/me/permissions` (`key_scopes`, `key_expires_at`) |
+| Replace a key without a human | `POST /api/mvp/me/api-keys/refresh`, for a key granted `apikeys:refresh-self` |
+
+```bash
+# An agent holding $STRATOCLAVE_API_KEY hands a subagent a 30-minute, $2 key
+curl -sS "$STRATOCLAVE_URL/api/mvp/me/api-keys/derive" \
+  -H "Authorization: Bearer $STRATOCLAVE_API_KEY" -H 'content-type: application/json' \
+  -d '{"expires_in_minutes":30,"ephemeral":true,"derivations_remaining":0,
+       "scopes":["messages:send"],"models":["claude-haiku-4-5"],"budget_microusd":2000000}'
+```
+
+Long agent sessions are a supported shape on `/v1/messages`: up to 100,000
+messages within a 10 MiB body, extended thinking, `cache_control` marks on
+mid-conversation system messages, and a keepalive while the model is silent.
+Behind API Gateway, which cuts a response at 15 minutes, a stream ends with an
+`error` event before the cut. A streamed request whose one available model target
+is throttled is retried with back-off. A model refusal (`403`) names the model and
+what would change the answer.
+
+For callers inside AWS, `STRATOCLAVE_ENTRY=private` serves the API over AWS
+PrivateLink with no CloudFront, and `both` offers the two side by side. See
+[Private entry](./docs/DEPLOYMENT.md#private-entry-privatelink-headless).
 
 ## Architecture at a glance
 
@@ -419,7 +458,8 @@ The Stratoclave control plane lives inside a **single AWS region of your
 choice** (`STRATOCLAVE_REGION`, default `us-east-1`) in your own account. Only
 the WAF stack is pinned to `us-east-1`, because AWS requires CLOUDFRONT-scope
 WebACLs to live there; every other stack deploys to your chosen region. Clients
-reach CloudFront for TLS termination; static paths hit S3, API paths hit an
+reach CloudFront for TLS termination; static paths hit S3, API paths go through
+API Gateway and a VPC Link (the default origin, not drawn in the figure) to an
 internal ALB fronting a Fargate service that runs at least two tasks spread
 across availability zones. The backend is stateless — all mutable state lives in
 DynamoDB, authenticated by either a Cognito `access_token` or a
@@ -560,6 +600,8 @@ One-line install. The AWS account id is derived from your current credentials
 (`aws sts get-caller-identity`), so the admin email is the only required input:
 
 ```bash
+# Keep this value: every later deploy needs the same one.
+export STRATOCLAVE_ORIGIN_VERIFY_SECRET=$(openssl rand -hex 32)
 curl -fsSL https://raw.githubusercontent.com/littlemex/stratoclave/main/scripts/install-infra.sh \
   | STRATOCLAVE_ADMIN_EMAIL=admin@example.com bash
 ```
@@ -583,6 +625,8 @@ export AWS_DEFAULT_REGION=us-east-1
 export CDK_DEFAULT_REGION=us-east-1
 export CDK_DEFAULT_ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
 export STRATOCLAVE_PREFIX=stratoclave
+# Required by the default API Gateway origin. Store it and reuse it on every deploy.
+export STRATOCLAVE_ORIGIN_VERIFY_SECRET=$(openssl rand -hex 32)
 
 # One-shot deploy: network (+ Flow Logs), DynamoDB, ECR, ALB, WAF,
 # CloudFront (OAC), Cognito, Fargate. cdk-nag runs during synth.
@@ -882,6 +926,8 @@ from a human form is a typo risk.
 | `GET  /openai/v1/models`               | Returns OpenAI-family entries from the model registry, in the OpenAI `/v1/models` shape. Requires the `responses:send` scope. |
 | `GET  /.well-known/stratoclave-config` | Unauthenticated discovery document; drives `stratoclave setup`.    |
 | `POST /api/mvp/auth/sso-exchange`      | Vouch-by-STS entry point for CLI SSO login.                         |
+| `POST /api/mvp/me/api-keys/derive`     | A key mints a narrower child key. See [For agents](#for-agents). Requires `apikeys:derive-self`. |
+| `GET  /api/mvp/me/api-keys/by-key-id/{key_id}` | One key's scopes, expiry, dollar cap and the amount charged to it. |
 | `GET  /api/mvp/me/billing/runs/{run_id}` | The caller's own per-run charge breakdown (frozen rating from the credit ledger; **no** provider cost / margin — redacted by response type). Requires `usage:read-self`. |
 | `POST /api/mvp/billing/authorize`      | [External authorize](#external-authorizecapture-api-layer-5): reserve a fixed micro-USD amount from the tenant pool for a non-LLM action. `Idempotency-Key` header required. Requires `billing:write`. |
 | `POST /api/mvp/billing/authorizations/{id}/{capture,void}` | Capture (settle, ≤ authorized) or void (release) an open authorization. Requires `billing:write`. |
@@ -891,8 +937,8 @@ from a human form is a typo risk.
 
 The shipped registry, [`backend/mvp/defaults/models.json`](./backend/mvp/defaults/models.json),
 covers the Claude family, NVIDIA Nemotron Super 3, Qwen3 Next 80B and Amazon Ergo 1.0
-via Bedrock `converse`, and GPT-5.6 Sol/Terra and xAI Grok 4.6 via the bedrock-runtime
-Responses API. Another Bedrock model that speaks `converse` or the Responses API is
+via Bedrock `converse`, and the OpenAI GPT-5.6, GPT-6 and later models and xAI Grok 4.6 via
+the bedrock-runtime Responses API. Some entries need an entitlement grant before a tenant can call them. Another Bedrock model that speaks `converse` or the Responses API is
 added at runtime once an admin discovers, prices and promotes it. Any model outside the registry is rejected with HTTP 400.
 
 ## Stratoclave vs. LiteLLM vs. a credential broker
@@ -912,7 +958,7 @@ AWS-native gateway that trades breadth for depth of per-tenant control.
 | Dimension | Stratoclave | LiteLLM Proxy | AWS credential broker |
 |---|---|---|---|
 | Sits in the data path? | **Yes** (gateway) | **Yes** (gateway) | **No** (client → Bedrock direct) |
-| Providers | Amazon Bedrock — Claude (incl. Opus 5 / Fable 5), NVIDIA Nemotron Super 3, Qwen3 Next 80B and Amazon Ergo 1.0 via `converse`; OpenAI GPT-5.6 Sol/Terra and xAI Grok 4.6 via the OpenAI-compatible endpoint on bedrock-runtime; other Bedrock models that speak `converse` or the Responses API, once an admin discovers, prices and promotes them **+ a `served_by="vllm"` transport seam that binds a self-hosted GPU / any OpenAI-compatible endpoint to the same reserve/rating/settle ledger** (ships dark). **Still fewer providers than LiteLLM — a breadth loss today**, and a deliberate trade: breadth is capped by what Stratoclave can *execute and bill first-party*. The planned vLLM Semantic Router delegation (dark, unwired) improves *which* model is chosen *within* that set — it does not widen the set | **100+** (OpenAI, Anthropic, Bedrock, Vertex, Azure, Gemini, …) — clear breadth win | Amazon Bedrock, Anthropic models only |
+| Providers | Amazon Bedrock — Claude (incl. Opus 5 / Fable 5), NVIDIA Nemotron Super 3, Qwen3 Next 80B and Amazon Ergo 1.0 via `converse`; OpenAI GPT-5.6 and GPT-6 models and xAI Grok 4.6 via the OpenAI-compatible endpoint on bedrock-runtime; other Bedrock models that speak `converse` or the Responses API, once an admin discovers, prices and promotes them **+ a `served_by="vllm"` transport seam that binds a self-hosted GPU / any OpenAI-compatible endpoint to the same reserve/rating/settle ledger** (ships dark). **Still fewer providers than LiteLLM — a breadth loss today**, and a deliberate trade: breadth is capped by what Stratoclave can *execute and bill first-party*. The planned vLLM Semantic Router delegation (dark, unwired) improves *which* model is chosen *within* that set — it does not widen the set | **100+** (OpenAI, Anthropic, Bedrock, Vertex, Azure, Gemini, …) — clear breadth win | Amazon Bedrock, Anthropic models only |
 | API surfaces | Anthropic Messages **+ OpenAI Chat Completions** (shared converse core) + OpenAI Responses | OpenAI Chat/Responses/Embeddings across providers | Native Anthropic Messages only |
 | Tenants as a managed object | **Yes** — create / assign / reassign as a first-class object (reassignment is a `TransactWriteItems`) | Teams / orgs (global/team/user/key budgets) | **No** — only the IdP identity |
 | Budget: bypass-proof? | **No client bypass** *and* **no overspend race** — pool + per-user tokens + per-model quota reserved pre-flight in one `TransactWriteItems` (optimistic snapshot lock; overshoot loses the write → `402`). **Hard at admission**, and that is the claim: no request is admitted past the limit — the limit on the amount the request is admitted AT. Whether the settled charge stays under that amount depends on how it was priced: a byte-count bound dominates any usage the provider can report, the older token estimate does not, and the bound gates admission only where `STRATOCLAVE_HARD_CEILING_GATE` is on. It is also not a hard bound on the *bill*, because an outcome the gateway cannot observe — a read timeout, a killed process — is one the gateway cannot price. Those are now classified rather than assumed unbilled (`mvp/provider_outcome.py`), and `STRATOCLAVE_UNOBSERVED_HOLDS` **defaults on**, so such an outcome KEEPS its reservation rather than handing the budget back as though the call were free. An operator can set that flag falsy to get the weaker behaviour back. See the crash-safe row below. | **No client bypass**, and **pre-call reservation is shipped** — `litellm/proxy/spend_tracking/budget_reservation.py` (first committed 2026-04-30) reserves before the call, fails closed when the reservation cannot be written, clamps adversarial `max_tokens`, and covers seven scopes. The admission counter is a `DualCache` (in-process + Redis) with the DB as an authority that catches up; the code documents recovery paths for Redis restart / cross-pod reset. **We have not tested whether the ceiling holds through cache loss, and we do not claim it fails.** The honest difference is the guarantee level, not the presence of a reservation. Verify against the version you deploy | **Soft** — enforcement lives in IAM/SCP (model-ARN allow/deny); the dollar/usage counter is telemetry-based (checked at STS refresh, ~1 h), so it caps identity/model access, not spend at request time |
@@ -1090,7 +1136,7 @@ Infrastructure-level hardening is enforced at synth time by `cdk-nag`
 
 - WAFv2 managed rules + per-IP rate limit on the CloudFront distribution,
 - CloudFront OAC with a `aws:SourceArn`-scoped S3 bucket policy,
-- ALB SG inbound restricted to the CloudFront origin-facing prefix list,
+- an internal ALB behind CloudFront in the default configuration,
 - DynamoDB `RETAIN` on audit-critical tables (`usage-logs`, `api-keys`); PITR
   is always on for `api-keys` and enabled for `usage-logs` in production,
 - Vouch-by-STS replay defence via the `sso-nonces` TTL table,
@@ -1153,7 +1199,7 @@ deliberately does **not** do today:
   per-tenant inference quota, and the inline LLM endpoints themselves are not
   IP-capped. Credit reservation is the ADMISSION ceiling — the amount a request is
   admitted at — and is always atomic in DynamoDB.
-- **Single-maintainer, no external audit.** The 1.0 line commits to a compatibility
+- **Single-maintainer, no external audit.** The 2.0 line commits to a compatibility
   surface, not to having been reviewed by anyone outside this repository. Treat it
   accordingly: pin a tag, run it in an account you control, and read the threat model in
   [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) before production use.
@@ -1165,13 +1211,14 @@ control plane should enforce.
 
 ## Project status
 
-Stratoclave is on the **1.0** line. What that commits to, and what it deliberately
-does not, is written out under *What 1.0 promises* in
+Stratoclave is on the **2.0** line. Upgrading from 1.x needs action; read the
+2.0.0 upgrade notes in [`CHANGELOG.md`](./CHANGELOG.md) first. What that commits to, and what it deliberately
+does not, is written out under *What 2.0 promises* in
 [`CHANGELOG.md`](./CHANGELOG.md): the clause levels in
 [`docs/design/CONTRACTS.md`](./docs/design/CONTRACTS.md) are the compatibility surface
 and are not lowered without a major bump — which is clause C10.5 there, with a test that
 fails on a quiet downgrade rather than a sentence asking you to trust one — and the three
-inference routes and their scope names do not change incompatibly within `1.x`. DynamoDB item shapes, internal
+inference routes and their scope names do not change incompatibly within `2.x`. DynamoDB item shapes, internal
 storage layout, and anything already named in that document's open items are outside
 that promise and are expected to move. Defaults may change in a minor release, with the
 variable that restores the previous behaviour named in the release notes. Issues and

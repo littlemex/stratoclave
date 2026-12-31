@@ -2905,6 +2905,11 @@
    "claim": "- Two categories of entry the route cannot serve at all are rejected before the reservation, with HTTP 400: a `served_by == \"vllm\"` entry whose `wire_protocol` is `responses` (there is no self-hosted equivalent of Bedrock's own OpenAI-Responses surface — a vLLM entry is only servable here on `wire_protocol == \"messages\"`, dispatched directly to `backend/mvp/serving/vllm.py` the same way a Bedrock entry is dispatched directly to Bedrock, with no InfraRouter failover either way), and `virtual` pool placeholders (never a charge-of-record model).",
    "anchor": "contract:C1.3@1c9459ea,C13.1@71541376",
    "note": "narrowed from the retired cl-c75512a57507: this sentence now covers only the TWO categories genuinely rejected before the reservation (wire_protocol=responses, virtual placeholders); the unservable-endpoint category moved to its own, non-guarantee-worded sentence because it is checked after the hold is opened"
+  },
+  {
+   "id": "cl-3b010eb41e34",
+   "claim": "`budget_microusd` on key creation or derive. A call over the limit gets `402` `key_budget_exhausted`. Some Responses features whose cost cannot be sized are unavailable to a capped key; see [`CHANGELOG.md`](./CHANGELOG.md)",
+   "anchor": "contract:C6.18@47979365"
   }
  ]
 }
