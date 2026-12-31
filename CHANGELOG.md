@@ -75,6 +75,14 @@ Clients and keys:
 - **The default model is now Claude Opus 5.6**, and `max_tokens` bounds are per model. See
   *Changed* and *Fixed*.
 
+### Known limits
+
+- **A long-context request is not charged at the long-context rate.** Above a model's threshold
+  Bedrock bills more than the gateway records, so dollar pools and caps can be overspent by the
+  difference (CONTRACTS.md, "Not guaranteed").
+- `/v1/chat/completions` and `/openai/v1/responses` still refuse more than 500 messages or items;
+  the larger limits are on `/v1/messages` only (#421 is not in this release).
+
 ### Added
 
 - **The server, CLI, console and CDK versions are all 2.0.0** (the CLI was 0.2.2).
