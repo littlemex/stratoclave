@@ -105,13 +105,13 @@ describe('adding the PrivateLink leg to a cloudfront + apigw deployment', () => 
     expect(service?.Properties?.SupportedRegions).toEqual(['us-west-2']);
   });
 
-  test('a silent call is not cut sooner than the ALB would cut it', () => {
+  test('the ALB, not the NLB in front of it, is what ends a silent connection', () => {
     const listener = Object.values(after['stratoclave-private-link']).find(
       (r) => r.Type === 'AWS::ElasticLoadBalancingV2::Listener',
     );
-    expect(listener?.Properties?.ListenerAttributes).toEqual([
-      { Key: 'tcp.idle_timeout.seconds', Value: String(ALB_IDLE_TIMEOUT_SECONDS) },
-    ]);
+    // unset is AWS's 350 s, and the ALB's own timeout has to stay under it
+    expect(listener?.Properties?.ListenerAttributes).toBeUndefined();
+    expect(ALB_IDLE_TIMEOUT_SECONDS).toBeLessThan(350);
   });
 
   test('with no CloudFront leg, nothing a caller sends takes it out of the count', () => {
