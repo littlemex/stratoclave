@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Wallet } from 'lucide-react'
 
@@ -54,6 +54,8 @@ export interface PoolBudgetApi {
       | { limit_usd_cents: number; period?: string; status?: 'active' | 'suspended' }
       | { follow_seats: true; period?: string },
   ) => Promise<PoolBudget>
+  /** Read a period's pool; rejects when that period has none. */
+  getPoolBudget?: (tenantId: string, period?: string) => Promise<PoolBudget>
 }
 
 export function PoolBudgetCard({
@@ -74,6 +76,19 @@ export function PoolBudgetCard({
   // One predicate for the follow-seats button and for the sentence that names it
   // (the sentence picks the key that names the button only when this is true).
   const canResume = Boolean(pool?.resume_action)
+  // No row this month is two things: a tenant that had one last month is refused
+  // until this month's exists, one that never had a pool is not (the gateway's
+  // own rule). The parent passes null for any failed read, so both months are
+  // read here and only a 404 counts as "no row".
+  const absent = useQuery({
+    queryKey: ['pool-budget', 'absent', tenantId, currentPeriodUtc()],
+    queryFn: () => whyNoPool(poolApi.getPoolBudget!, tenantId),
+    enabled: !isLoading && !pool && Boolean(poolApi.getPoolBudget),
+    retry: false,
+    // Setting a pool, this month's or last month's, changes the answer: never reuse it.
+    staleTime: 0,
+    gcTime: 0,
+  })
 
   return (
     <Card data-testid="pool-budget-card">
@@ -99,7 +114,7 @@ export function PoolBudgetCard({
         </div>
       </CardHeader>
       <CardContent>
-        {isLoading ? (
+        {isLoading || (!pool && absent.isLoading) ? (
           <p className="text-sm text-muted-foreground">{t('common.loading')}</p>
         ) : pool ? (
           <div className="space-y-4">
@@ -224,6 +239,19 @@ export function PoolBudgetCard({
               />
             ) : null}
           </div>
+        ) : absent.data === 'missing' ? (
+          <div className="space-y-1" data-testid="pool-budget-row-missing">
+            <p className="text-sm font-medium text-destructive">
+              {t('admin_tenant_detail.pool.row_missing_title')}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {t('admin_tenant_detail.pool.row_missing_desc', { period: currentPeriodUtc() })}
+            </p>
+          </div>
+        ) : absent.isError || absent.data === 'exists' ? (
+          <p className="text-sm text-muted-foreground" data-testid="pool-budget-unknown">
+            {t('admin_tenant_detail.pool.unknown')}
+          </p>
         ) : (
           <div className="space-y-1" data-testid="pool-budget-empty">
             <p className="text-sm font-medium">{t('admin_tenant_detail.pool.none_title')}</p>
@@ -244,6 +272,28 @@ export function PoolBudgetCard({
       />
     </Card>
   )
+}
+
+async function whyNoPool(
+  read: NonNullable<PoolBudgetApi['getPoolBudget']>,
+  tenantId: string,
+): Promise<'exists' | 'missing' | 'none'> {
+  const found = async (period: string) => {
+    try {
+      await read(tenantId, period)
+      return true
+    } catch (err) {
+      if ((err as { status?: number } | null)?.status === 404) return false
+      throw err
+    }
+  }
+  if (await found(currentPeriodUtc())) return 'exists'
+  return (await found(previousPeriodUtc())) ? 'missing' : 'none'
+}
+
+function previousPeriodUtc(): string {
+  const [year, month] = currentPeriodUtc().split('-').map(Number)
+  return month === 1 ? `${year - 1}-12` : `${year}-${String(month - 1).padStart(2, '0')}`
 }
 
 function FollowSeatsButton({

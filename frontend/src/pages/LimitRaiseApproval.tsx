@@ -86,7 +86,7 @@ export default function LimitRaiseApproval() {
         pool={poolQuery.data ?? null}
         isLoading={poolQuery.isLoading}
         onChanged={() => void qc.invalidateQueries({ queryKey: ['limit-raises', 'pool', tenantId] })}
-        poolApi={{ setPoolBudget: ns.setPoolBudget }}
+        poolApi={{ setPoolBudget: ns.setPoolBudget, getPoolBudget: ns.getPoolBudget }}
       />
 
       <Card>
