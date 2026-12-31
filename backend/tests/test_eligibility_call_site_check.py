@@ -21,6 +21,7 @@ suite never leaves it behind, including on failure.
 """
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -31,10 +32,10 @@ _MVP_DIR = Path(__file__).resolve().parent.parent / "mvp"
 _REFUSAL_CODES = ("model_not_allowed", "model_not_entitled", "scope_not_allowed")
 
 
-def _check():
+def _check(mvp_dir=None):
     from mvp.registry_checks import check_eligibility_has_one_implementation
 
-    return check_eligibility_has_one_implementation()
+    return check_eligibility_has_one_implementation(mvp_dir)
 
 
 def test_the_check_is_a_callable_this_module_exports():
@@ -52,35 +53,25 @@ def test_clean_tree_passes():
 
 
 @pytest.mark.parametrize("code", _REFUSAL_CODES)
-def test_a_stray_literal_outside_eligibility_py_is_caught(code):
-    """Non-vacuity: a real file, in the real scanned tree, carrying one of
-    the three refusal-code literals OUTSIDE `mvp/eligibility.py`, must make
-    the check fail -- for EACH of the three codes independently, since a
-    scan that only greps for one of them would silently miss the other two
-    reimplemented elsewhere."""
-    leak_path = _MVP_DIR / "_test_temp_eligibility_callsite_leak.py"
-    assert not leak_path.exists(), (
-        f"{leak_path} already exists -- a prior run of this test did not "
-        f"clean up; remove it by hand before re-running"
-    )
-    leak_path.write_text(
-        f'# test-injected leak, deleted by the test that wrote it\n'
-        f'_LEAKED_REFUSAL_CODE = "{code}"\n'
-    )
-    try:
-        with pytest.raises(ValueError) as ei:
-            _check()
-        message = str(ei.value)
-        assert "_test_temp_eligibility_callsite_leak" in message or code in message, (
-            f"the raised ValueError must name the offending file or the "
-            f"leaked code so an operator can find it: {message!r}"
-        )
-    finally:
-        leak_path.unlink()
+def test_a_stray_literal_outside_eligibility_py_is_caught(code, tmp_path):
+    """Non-vacuity: a file carrying one of the three refusal-code literals
+    OUTSIDE `eligibility.py` must make the check fail -- for EACH of the three
+    codes independently, since a scan that only greps for one of them would
+    silently miss the other two reimplemented elsewhere.
 
-    # And clean again immediately after removal -- the check is state-free
-    # across calls, not something that latches once it has ever failed.
-    assert _check() is None
+    Planted in a copy of `mvp/`: written into the real tree it was seen by
+    whatever else scans or reads that tree at the same moment (#501)."""
+    tree = tmp_path / "mvp"
+    shutil.copytree(_MVP_DIR, tree, ignore=shutil.ignore_patterns("__pycache__"))
+    assert _check(str(tree)) is None
+    (tree / "leak.py").write_text(f'_LEAKED_REFUSAL_CODE = "{code}"\n')
+    with pytest.raises(ValueError) as ei:
+        _check(str(tree))
+    message = str(ei.value)
+    assert "leak.py" in message and code in message, (
+        f"the raised ValueError must name the offending file and the "
+        f"leaked code so an operator can find it: {message!r}"
+    )
 
 
 def test_the_literals_are_permitted_inside_eligibility_py_itself():

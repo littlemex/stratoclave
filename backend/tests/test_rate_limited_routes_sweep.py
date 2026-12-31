@@ -55,10 +55,6 @@ def _rate_limited_functions() -> set[str]:
     """
     found: set[str] = set()
     for path in sorted(MVP.rglob("*.py")):
-        # test_eligibility_call_site_check.py writes one of these here and
-        # removes it; under `-n` it can vanish between the listing and the read.
-        if path.name.startswith("_test_temp_"):
-            continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         rel = path.relative_to(MVP.parent).as_posix()
         for node in ast.walk(tree):
@@ -132,13 +128,6 @@ def test_every_decorated_route_is_recognised_as_a_route_method_pair():
         "mvp/billing_authorize.py:void",
     ):
         assert key in found, f"{key} is rate-limited in source but the AST sweep missed it"
-
-
-def test_another_tests_temporary_module_may_vanish_under_the_sweep(tmp_path, monkeypatch):
-    (tmp_path / "mvp").mkdir()
-    (tmp_path / "mvp" / "_test_temp_gone.py").symlink_to(tmp_path / "removed")   # listed, not readable
-    monkeypatch.setitem(globals(), "MVP", tmp_path / "mvp")
-    assert _rate_limited_functions() == set()
 
 
 def test_every_rate_limited_route_authenticates_or_is_a_named_sign_in_route():
