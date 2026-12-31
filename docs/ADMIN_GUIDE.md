@@ -33,7 +33,7 @@ Stratoclave ships three roles, stored in the `stratoclave-users` DynamoDB table 
 | Role        | Scope |
 | ----------- | ----- |
 | `admin`     | Everything. Manage users, tenants, trusted accounts, SSO invites, API keys, view global usage, set credits. |
-| `team_lead` | Manage only tenants they own: invite or remove members, adjust credits, view per-tenant usage. Cannot see other tenants. |
+| `team_lead` | Create tenants and manage only those they own: see the members and the usage, and set what they may spend. Assigning a user to a tenant is an administrator's action. Cannot see other tenants. |
 | `user`      | Send messages, view their own usage, rotate their own API keys. Cannot see other users. |
 
 **Service users and seats.** In a seat-tracked tenant pool every member counts as a seat, except a user created with

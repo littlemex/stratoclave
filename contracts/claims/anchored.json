@@ -1241,8 +1241,8 @@
    "anchor": "boundary:'boundary' is the limit stated in the sentence"
   },
   {
-   "id": "cl-dee31906e6b6",
-   "claim": "Manage only tenants they own: invite or remove members, adjust credits, view per-tenant usage. Cannot see other tenants.",
+   "id": "cl-d26f1252a034",
+   "claim": "Create tenants and manage only those they own: see the members and the usage, and set what they may spend. Assigning a user to a tenant is an administrator's action. Cannot see other tenants.",
    "anchor": "boundary:'only' is the limit stated in the sentence"
   },
   {
