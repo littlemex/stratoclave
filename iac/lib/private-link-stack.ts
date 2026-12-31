@@ -5,7 +5,7 @@ import * as elbv2_targets from 'aws-cdk-lib/aws-elasticloadbalancingv2-targets';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as wafv2 from 'aws-cdk-lib/aws-wafv2';
 import { Construct } from 'constructs';
-import { applyCommonTags, putStringParameter } from './_common';
+import { ALB_IDLE_TIMEOUT_SECONDS, applyCommonTags, putStringParameter } from './_common';
 
 export interface PrivateLinkStackProps extends cdk.StackProps {
   prefix: string;
@@ -122,6 +122,9 @@ export class PrivateLinkStack extends cdk.Stack {
       port: 443,
       protocol: elbv2.Protocol.TCP,
       defaultTargetGroups: [albTargetGroup],
+      // The NLB's own default is 350 s, under the ALB's: a call that says
+      // nothing for longer would be cut on this leg only.
+      tcpIdleTimeout: cdk.Duration.seconds(ALB_IDLE_TIMEOUT_SECONDS),
     });
 
     const endpointService = new ec2.VpcEndpointService(this, 'EndpointService', {

@@ -11,6 +11,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { hermeticSynthEnv } from './_hermetic-synth';
+import { ALB_IDLE_TIMEOUT_SECONDS } from '../lib/_common';
 
 const REGION = 'us-east-1';
 type Resource = { Type: string; Properties?: Record<string, unknown> };
@@ -100,6 +101,15 @@ describe('adding the PrivateLink leg to a cloudfront + apigw deployment', () => 
     );
     expect(service?.Properties?.AcceptanceRequired).toBe(true);
     expect(service?.Properties?.SupportedRegions).toEqual(['us-west-2']);
+  });
+
+  test('a silent call is not cut sooner than the ALB would cut it', () => {
+    const listener = Object.values(after['stratoclave-private-link']).find(
+      (r) => r.Type === 'AWS::ElasticLoadBalancingV2::Listener',
+    );
+    expect(listener?.Properties?.ListenerAttributes).toEqual([
+      { Key: 'tcp.idle_timeout.seconds', Value: String(ALB_IDLE_TIMEOUT_SECONDS) },
+    ]);
   });
 
   test('with no CloudFront leg, nothing a caller sends takes it out of the count', () => {
