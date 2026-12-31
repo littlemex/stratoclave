@@ -3900,7 +3900,7 @@ def reserve_credit(
             )
             # 503 rather than 402: nothing is exhausted, and the request was not
             # refused on its merits. The row is expected to appear — the scheduled
-            # rollover runs daily — so retrying is the right response, and it shares
+            # rollover runs daily and through a month's first hour — so retrying is the right response, and it shares
             # the `budget_unavailable` shape every other "could not establish the
             # budget" refusal already uses.
             raise _err_503("pool_period_row_missing")

@@ -27,8 +27,7 @@ got that way, and it can only guess which side of a disagreement is right.
 THE PERIOD ROLLOVER LIVES HERE TOO, and it does write. `roll_forward_all_tenants`
 creates each period's pool row for the tenants that had one in the period before,
 and it is in this module because it rides the same daily schedule and visits the
-same rows -- a second module and a second schedule would be two more things to keep
-in step.
+same rows. It also has a schedule of its own for the first hour of a month (#503).
 
 Sharing a module is not sharing a permission. The two are separate Lambda entry
 points (`handler` and `rollover_handler`) on separate functions with separate IAM
