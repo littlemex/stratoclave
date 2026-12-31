@@ -1,0 +1,22 @@
+"""The sanitizer for errors returned to callers removes addresses (#512)."""
+from __future__ import annotations
+
+import pytest
+
+from core.error_handler import sanitize_exception_message
+
+
+@pytest.mark.parametrize("address", [
+    "https://bedrock-runtime.us-west-2.amazonaws.com/model/us.anthropic.claude-haiku/converse",
+    "https://bedrock-runtime.us-west-2.amazonaws.com/model/arn%3Aaws%3Abedrock%3Aus-west-2%3A123456789012%3Aprofile%2Fa/converse",
+    "http://internal.example:8000/v1/chat/completions?key=x",
+])
+def test_an_address_is_not_handed_on(address):
+    said = sanitize_exception_message(f'Connection was closed before a response from endpoint URL: "{address}".')
+    assert said == 'Connection was closed before a response from endpoint URL: "[URL]".'
+    assert "123456789012" not in said
+
+
+def test_the_rest_of_a_message_stays():
+    said = "max_tokens: 999999 > 4096, which is the maximum (see the model's limits)"
+    assert sanitize_exception_message(said) == said

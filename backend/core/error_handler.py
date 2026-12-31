@@ -24,6 +24,7 @@ def sanitize_exception_message(message: str) -> str:
     Sanitizes the following:
     - AWS account IDs (12-digit numbers)
     - AWS ARNs (arn:aws:...)
+    - Addresses (URLs)
     - File paths (/home/, /usr/, /var/, C:\\, etc.)
     - API keys and tokens (sk-, pk-, Bearer, etc.)
     - IP addresses
@@ -39,6 +40,10 @@ def sanitize_exception_message(message: str) -> str:
         # Drop the token the cut fell in: half a secret no longer matches below.
         head = head[: max(head.rfind(sep) for sep in " \n\t\"',") + 1]
         message = head + " [truncated]"
+
+    # Remove addresses first: one can carry, percent-encoded, what the rules
+    # below look for in plain form.
+    message = re.sub(r'\b[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s"\'<>]+[^\s"\'<>.,;:)]', '[URL]', message)
 
     # Remove AWS ARNs (which contain account IDs).
     message = re.sub(r'arn:aws:[a-z0-9\-]+:[a-z0-9\-]*:\d{12}:[a-zA-Z0-9\-/_]+', '[ARN]', message)
