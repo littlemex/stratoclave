@@ -1912,14 +1912,21 @@ mode is still refused.
 export STRATOCLAVE_ENTRY=both
 export STRATOCLAVE_ENTRY_MIGRATION=add-private-link   # only for this one deploy
 export STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw            # and on every later one
-export STRATOCLAVE_ORIGIN_VERIFY_SECRET=...           # the value in use now
+export STRATOCLAVE_ORIGIN_VERIFY_SECRET=...           # the value in use now (below)
 export STRATOCLAVE_PRIVATE_CERTIFICATE_ARN=... STRATOCLAVE_PRIVATE_DOMAIN=... \
        STRATOCLAVE_PRIVATE_ALLOWED_PRINCIPALS=...
 (cd iac && npx cdk diff --all)     # read it: nothing may be replaced or destroyed
 ./iac/scripts/deploy-all.sh
 ```
 
-Keep every other variable and context value as in the last deploy.
+Keep every other variable and context value as in the last deploy. If you no
+longer have the origin secret, it is the `X-Stratoclave-Origin-Verify` header
+of the distribution's API origin:
+
+```bash
+aws cloudfront get-distribution-config --id <distribution-id> \
+  --query 'DistributionConfig.Origins.Items[].CustomHeaders.Items[]'
+```
 
 **Rollback.** This cuts every client on the private leg. AWS refuses to delete
 an endpoint service that has accepted connections, so reject them first:
@@ -1930,10 +1937,13 @@ also deletes the ALB access logs this leg added, the only record of who called
 over it; copy them first if you need them.
 
 ```bash
-aws elbv2 modify-load-balancer-attributes --load-balancer-arn <arn of <prefix>-nlb> \
+aws elbv2 describe-load-balancers --region <region> --names <prefix>-nlb \
+  --query 'LoadBalancers[0].LoadBalancerArn'
+aws elbv2 modify-load-balancer-attributes --region <region> --load-balancer-arn <that arn> \
   --attributes Key=deletion_protection.enabled,Value=false
-aws ec2 describe-vpc-endpoint-connections --filters Name=service-id,Values=<service-id>
-aws ec2 reject-vpc-endpoint-connections --service-id <service-id> --vpc-endpoint-ids <ids>
+# <service-id> is the vpce-svc-... at the end of the EndpointServiceName output
+aws ec2 describe-vpc-endpoint-connections --region <region> --filters Name=service-id,Values=<service-id>
+aws ec2 reject-vpc-endpoint-connections --region <region> --service-id <service-id> --vpc-endpoint-ids <ids>
 (cd iac && npx cdk destroy <prefix>-private-link)   # with the variables above still set
 export STRATOCLAVE_ENTRY=cloudfront
 unset STRATOCLAVE_ENTRY_MIGRATION
@@ -1947,18 +1957,26 @@ run it again; the CloudFront leg keeps serving meanwhile.
 
 ### Connecting a client through PrivateLink
 
-1. The operator puts the client's IAM principal in
-   `STRATOCLAVE_PRIVATE_ALLOWED_PRINCIPALS` and gives the client the output
-   `EndpointServiceName` of the PrivateLink stack.
-2. The client creates an **interface** VPC endpoint for that service name, in
-   its own VPC, with a security group that admits its workloads on 443.
-3. The operator accepts that one connection (`aws ec2
-   accept-vpc-endpoint-connections`); until then the endpoint stays
+The commands are those of [The operator's side](#the-operators-side) above;
+here is the order, and what each side hands the other.
+
+1. **Operator:** put the client's principal in
+   `STRATOCLAVE_PRIVATE_ALLOWED_PRINCIPALS` (the ARN of the identity that will
+   create the endpoint, or its account root) and **redeploy** with all the
+   deploy variables set; until then the principal is not allowed. Give the
+   client the `EndpointServiceName` output, the Availability Zone IDs the
+   service is in (see "Gaps a first-time PrivateLink setup will hit"), the
+   private domain, an API key, and, for a certificate from a private CA, its
+   root.
+2. **Client:** create an **interface** endpoint for that service name in your
+   own VPC, in subnets of those zone IDs, with a security group that admits
+   your workloads on 443 (step 1 of "The operator's side").
+3. **Operator:** accept that one connection (step 2 there, with the service id
+   and the client's endpoint id). Until then the endpoint stays
    `pendingAcceptance`.
-4. The client makes `STRATOCLAVE_PRIVATE_DOMAIN` resolve to the endpoint in
-   its VPC (a private hosted zone with an alias to the endpoint's DNS name),
-   and calls `https://<domain>`. The certificate is the operator's, so the name
-   must be that domain.
+4. **Client:** with `enableDnsSupport` and `enableDnsHostnames` on, make the
+   private domain resolve to the endpoint (step 3 there), install the CA root
+   if there is one, and call `https://<domain>` with the key.
 
 **Keys for the private entry only.** A key created with `"entries": ["private"]`
 is accepted only over PrivateLink and answered 403 through CloudFront, so a copy
