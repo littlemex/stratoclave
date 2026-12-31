@@ -1919,6 +1919,11 @@ export STRATOCLAVE_PRIVATE_CERTIFICATE_ARN=... STRATOCLAVE_PRIVATE_DOMAIN=... \
 ./iac/scripts/deploy-all.sh
 ```
 
+Before the diff, `./iac/scripts/preflight-add-private-link.sh` checks these
+variables against what is running (read only). Take `ENVIRONMENT` from your
+last deploy, not from the running container, whose `ENVIRONMENT` is a different
+setting.
+
 Keep every other variable and context value as in the last deploy. If you no
 longer have the origin secret, it is the `X-Stratoclave-Origin-Verify` header
 of the distribution's API origin:
@@ -1932,9 +1937,10 @@ aws cloudfront get-distribution-config --id <distribution-id> \
 an endpoint service that has accepted connections, so reject them first:
 
 With `ENVIRONMENT=production` the PrivateLink load balancer has deletion
-protection, and the destroy would fail part way: turn it off first. The destroy
-also deletes the ALB access logs this leg added, the only record of who called
-over it; copy them first if you need them.
+protection, and the destroy would fail part way: turn it off first. The ALB
+access logs this leg added are the only record of who called over it, and the
+deploy back to `cloudfront` below deletes them: copy them first if you need
+them.
 
 ```bash
 aws elbv2 describe-load-balancers --region <region> --names <prefix>-nlb \

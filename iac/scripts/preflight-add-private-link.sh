@@ -14,16 +14,27 @@ warn() { echo "  WARN  $1"; }
 fail() { echo "  FAIL  $1"; FAILS=$((FAILS + 1)); }
 q()    { aws "$@" --region "$REGION" --output text 2>/dev/null; }
 
-status_of() { q cloudformation describe-stacks --stack-name "$PREFIX-$1" --query 'Stacks[0].StackStatus'; }
+# The stack's status; nothing when there is no such stack; UNREADABLE when the question failed any other way.
+stack_status() { # name region
+  local out
+  if out="$(aws cloudformation describe-stacks --stack-name "$1" --region "$2" --query 'Stacks[0].StackStatus' --output text 2>&1)"; then
+    echo "$out"
+  else
+    case "$out" in *"does not exist"*) : ;; *) echo UNREADABLE ;; esac
+  fi
+}
+status_of() { stack_status "$PREFIX-$1" "$REGION"; }
 
 echo "Deployment '$PREFIX' in $REGION"
 
 # --- the deployment's shape ---
-[ -n "$(status_of frontend)" ] && ok "it has a CloudFront distribution" || fail "no $PREFIX-frontend stack: not a cloudfront deployment (or no read access)"
-[ -n "$(status_of apigw-ingress)" ] && ok "its CloudFront origin is API Gateway" || fail "no $PREFIX-apigw-ingress stack: move the origin to apigw first, as its own deploy"
-case "$(status_of private-link)" in
+case "$(status_of frontend)" in *_COMPLETE) ok "it has a CloudFront distribution" ;; *) fail "no readable $PREFIX-frontend stack: not a cloudfront deployment (or no read access)" ;; esac
+case "$(status_of apigw-ingress)" in *_COMPLETE) ok "its CloudFront origin is API Gateway" ;; *) fail "no readable $PREFIX-apigw-ingress stack: move the origin to apigw first, as its own deploy" ;; esac
+leg="$(status_of private-link)"
+case "$leg" in
   "") ok "no PrivateLink leg yet" ;;
-  *) fail "$PREFIX-private-link already exists ($(status_of private-link))" ;;
+  UNREADABLE) fail "cannot tell whether $PREFIX-private-link exists" ;;
+  *) fail "$PREFIX-private-link already exists ($leg)" ;;
 esac
 for s in network alb ecs frontend apigw-ingress; do
   st="$(status_of "$s")"
@@ -49,22 +60,33 @@ else
   running_tag="${image##*:}"
   [ "${IMAGE_TAG:-latest}" = "$running_tag" ] && ok "IMAGE_TAG is the running image ($running_tag)" \
     || fail "IMAGE_TAG is '${IMAGE_TAG:-unset (latest)}' but the service runs '$running_tag': the deploy would change the backend"
-  running_env="$(q ecs describe-task-definition --task-definition "$task" --query "taskDefinition.containerDefinitions[0].environment[?name=='ENVIRONMENT']|[0].value")"
-  if [ "$running_env" = production ] && [ "${ENVIRONMENT:-development}" != production ]; then
-    fail "the deployment is a production one but ENVIRONMENT is not 'production': deletion protection would be turned off"
-  else
-    ok "ENVIRONMENT matches ($running_env)"
-  fi
 fi
-waf_there="$(aws cloudformation describe-stacks --stack-name "$PREFIX-waf" --region us-east-1 --query 'Stacks[0].StackStatus' --output text 2>/dev/null)"
+
+# --- the resource tier: ENVIRONMENT decides deletion protection and point-in-time recovery ---
+# The backend's own ENVIRONMENT is always "production", so the tier is read from the internal ALB's protection.
+alb="$(q cloudformation list-stack-resources --stack-name "$PREFIX-alb" --query "StackResourceSummaries[?ResourceType=='AWS::ElasticLoadBalancingV2::LoadBalancer']|[0].PhysicalResourceId")"
+protected="$(q elbv2 describe-load-balancer-attributes --load-balancer-arn "$alb" --query "Attributes[?Key=='deletion_protection.enabled']|[0].Value")"
+wanted=development; [ "${ENVIRONMENT:-development}" = production ] && wanted=production
+case "$protected" in
+  true) [ "$wanted" = production ] && ok "ENVIRONMENT=production, as deployed" \
+          || fail "deletion protection is on but ENVIRONMENT is not 'production': the deploy would turn protection off" ;;
+  false) [ "$wanted" = development ] && ok "ENVIRONMENT is not 'production', as deployed" \
+          || fail "deletion protection is off but ENVIRONMENT=production: the deploy would change the resource tier" ;;
+  *) fail "cannot read the internal ALB's deletion protection, so the resource tier is unknown" ;;
+esac
+# The WAF stack lives in us-east-1; its name carries the body's region only when that is another one.
+waf_stack="$PREFIX-waf"; [ "$REGION" = us-east-1 ] || waf_stack="$PREFIX-waf-$REGION"
+waf_there="$(stack_status "$waf_stack" us-east-1)"
 waf_wanted="$(echo "${ENABLE_WAF:-true}" | tr '[:upper:]' '[:lower:]')"
-if [ -n "$waf_there" ] && [ "$waf_wanted" = false ]; then fail "a WAF stack exists but ENABLE_WAF=false"; else ok "ENABLE_WAF agrees with the stacks"; fi
+if [ "$waf_wanted" != false ]; then ok "ENABLE_WAF is on"
+elif [ -z "$waf_there" ]; then ok "ENABLE_WAF=false and there is no WAF stack"
+else fail "ENABLE_WAF=false but $waf_stack is there or unreadable"; fi
 
 # --- the origin secret, compared and never printed ---
 dist="$(q cloudformation describe-stacks --stack-name "$PREFIX-frontend" --query "Stacks[0].Outputs[?OutputKey=='CloudFrontDistributionId']|[0].OutputValue")"
 live="$(q cloudfront get-distribution-config --id "$dist" --query "DistributionConfig.Origins.Items[].CustomHeaders.Items[?HeaderName=='X-Stratoclave-Origin-Verify'].HeaderValue|[]|[0]")"
 if [ -z "$live" ] || [ "$live" = None ]; then
-  warn "could not read the origin secret from the distribution: check it by hand"
+  fail "could not read the origin secret from the distribution"
 elif [ "${STRATOCLAVE_ORIGIN_VERIFY_SECRET:-}" = "$live" ]; then
   ok "STRATOCLAVE_ORIGIN_VERIFY_SECRET is the one in use"
 else
@@ -92,12 +114,16 @@ fi
 
 # --- recovery, if something goes wrong with data this run does not touch ---
 off=""
-for t in $(q dynamodb list-tables --query "TableNames[?starts_with(@,'$PREFIX-')]"); do
-  s="$(q dynamodb describe-continuous-backups --table-name "$t" --query 'ContinuousBackupsDescription.PointInTimeRecoveryDescription.PointInTimeRecoveryStatus')"
-  [ "$s" = ENABLED ] || off="$off ${t#"$PREFIX"-}"
-done
-[ -z "$off" ] && ok "point-in-time recovery is on for every table" || warn "point-in-time recovery is off for:$off"
+if ! tables="$(q dynamodb list-tables --query "TableNames[?starts_with(@,'$PREFIX-')]")" || [ -z "$tables" ] || [ "$tables" = None ]; then
+  warn "cannot list the tables: point-in-time recovery not checked"
+else
+  for t in $tables; do
+    s="$(q dynamodb describe-continuous-backups --table-name "$t" --query 'ContinuousBackupsDescription.PointInTimeRecoveryDescription.PointInTimeRecoveryStatus')"
+    [ "$s" = ENABLED ] || off="$off ${t#"$PREFIX"-}"
+  done
+  [ -z "$off" ] && ok "point-in-time recovery is on for every table" || warn "point-in-time recovery is off or unreadable for:$off"
+fi
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "$FAILS check(s) failed. Do not deploy."; exit 1; fi
-echo "All checks passed. Next: (cd iac && npx cdk diff --all) and read it: nothing may be destroyed, and only the backend task definition may say "replace"."
+echo "All checks passed. Next: (cd iac && npx cdk diff --all) and read it: nothing may be destroyed, and only the backend task definition may say 'replace'."
