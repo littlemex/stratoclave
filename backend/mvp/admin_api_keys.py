@@ -18,7 +18,7 @@ import heapq
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Optional
+from typing import Literal, Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -37,6 +37,7 @@ from dynamo import (
 from .authz import has_permission, log_audit_event, require_permission
 from .deps import AuthenticatedUser
 from .me_api_keys import (
+    _resolve_entries,
     ApiKeySummary,
     CreateApiKeyResponse,
     DEFAULT_EXPIRES_DAYS,
@@ -69,6 +70,8 @@ class AdminCreateApiKeyRequest(BaseModel):
     name: str = Field(default="", max_length=64)
     scopes: Optional[list[str]] = Field(default=None, max_length=32)
     expires_in_days: Optional[int] = Field(default=DEFAULT_EXPIRES_DAYS, ge=0, le=3650)
+    # See CreateApiKeyRequest.entries (me_api_keys.py).
+    entries: Optional[list[Literal["private", "cloudfront"]]] = Field(default=None, min_length=1, max_length=2)
     # See CreateApiKeyRequest.idle_timeout_minutes (me_api_keys.py) — same meaning,
     # same bounds, here for an admin issuing on another user's behalf.
     idle_timeout_minutes: Optional[int] = Field(default=None, ge=1, le=IDLE_TIMEOUT_MAX_MINUTES)
@@ -261,6 +264,7 @@ def create_api_key_on_behalf(
             detail=f"derivations_remaining must be at most {cap}",
         )
 
+    entries = _resolve_entries(body.entries, None)
     repo = ApiKeysRepository()
     try:
         item, plaintext = repo.create(
@@ -272,6 +276,7 @@ def create_api_key_on_behalf(
             idle_timeout_minutes=body.idle_timeout_minutes,
             derivations_remaining=body.derivations_remaining,
             budget_microusd=body.budget_microusd,
+            entries=entries,
         )
     except ApiKeyLimitExceededError as e:
         raise HTTPException(
@@ -298,6 +303,7 @@ def create_api_key_on_behalf(
         },
     )
     return CreateApiKeyResponse(
+        entries=entries,
         key_id=item["key_id"],
         plaintext_key=plaintext,
         name=item.get("name") or "",

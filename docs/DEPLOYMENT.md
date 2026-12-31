@@ -1960,6 +1960,12 @@ run it again; the CloudFront leg keeps serving meanwhile.
    and calls `https://<domain>`. The certificate is the operator's, so the name
    must be that domain.
 
+**Keys for the private entry only.** A key created with `"entries": ["private"]`
+is accepted only over PrivateLink and answered 403 through CloudFront, so a copy
+that leaves the private network does not work from the internet. Derived keys
+inherit the list and can only narrow it. A backend older than this ignores the
+list: keep that in mind when rolling an image back.
+
 **Regions.** Without `STRATOCLAVE_PRIVATE_SUPPORTED_REGIONS` the endpoint must
 be in the deployment's region. With it (for example `us-west-2`), a client
 there creates the endpoint naming the service's region (`--service-region`).

@@ -1044,6 +1044,9 @@ const ecsStack = new EcsStack(app, stackName(prefix, 'ecs'), {
     // by default — the fail-closed behaviour across a version-skewed
     // rolling deploy. Only a backend new enough to read the two variables
     // above ever trusts XFF on the CloudFront leg specifically.
+    // #487: the port of the listener PrivateLink reaches, so that a key limited
+    // to the private entry can be told apart from one arriving from CloudFront.
+    ...(entryConfig.mode !== 'cloudfront' ? { STRATOCLAVE_PRIVATE_LISTENER_PORT: '443' } : {}),
     ...(entryConfig.mode === 'both'
       ? {
           STRATOCLAVE_BOTH_CLOUDFRONT_PORT: String(BOTH_MODE_CLOUDFRONT_LISTENER_PORT),

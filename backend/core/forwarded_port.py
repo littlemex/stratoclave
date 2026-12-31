@@ -40,6 +40,8 @@ for the verification command and its result once run.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
 
 from fastapi import Request
@@ -101,3 +103,51 @@ def is_privatelink_leg(request: Request) -> bool:
     this function; only `is_cloudfront_leg` is.
     """
     return not is_cloudfront_leg(request)
+
+
+_PRIVATE_PORT_ENV = "STRATOCLAVE_PRIVATE_LISTENER_PORT"
+
+#: The entries an API key can be limited to (#487).
+ENTRIES = ("private", "cloudfront")
+
+
+def has_private_entry() -> bool:
+    """Whether this deployment has a PrivateLink listener (`private`, `both`)."""
+    return bool(os.environ.get(_PRIVATE_PORT_ENV, "").strip())
+
+
+def request_entry(request: Request | None) -> str | None:
+    """`"private"`, `"cloudfront"`, or `None` where it cannot be told.
+
+    Not `not is_cloudfront_leg`: that answers "private" for everything it does
+    not recognise, which would let a doubtful request use a private-only key.
+    Each answer here is a positive match.
+    """
+    if request is None:
+        return None
+    ports = request.headers.getlist("x-forwarded-port")
+    private = os.environ.get(_PRIVATE_PORT_ENV, "").strip()
+    if private:
+        if ports == [private]:
+            return "private"
+        cloudfront = _configured_cloudfront_port()
+        return "cloudfront" if cloudfront and ports == [cloudfront] else None
+    return "cloudfront"
+
+
+#: The entry of the request being authenticated. Unset is None, which no
+#: limited key accepts: a caller that forgets to say is refused, not let in.
+_ENTRY: contextvars.ContextVar[str | None] = contextvars.ContextVar("stratoclave_entry", default=None)
+
+
+@contextlib.contextmanager
+def authenticating(request: Request | None):
+    token = _ENTRY.set(request_entry(request))
+    try:
+        yield
+    finally:
+        _ENTRY.reset(token)
+
+
+def current_entry() -> str | None:
+    return _ENTRY.get()
