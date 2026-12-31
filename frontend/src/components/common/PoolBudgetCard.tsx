@@ -85,6 +85,9 @@ export function PoolBudgetCard({
     queryFn: () => whyNoPool(poolApi.getPoolBudget!, tenantId),
     enabled: !isLoading && !pool && Boolean(poolApi.getPoolBudget),
     retry: false,
+    // Setting a pool, this month's or last month's, changes the answer: never reuse it.
+    staleTime: 0,
+    gcTime: 0,
   })
 
   return (
