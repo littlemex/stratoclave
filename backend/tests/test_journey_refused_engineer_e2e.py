@@ -230,7 +230,15 @@ def _approve(client: TestClient, request_id: str, *, approved_micro: int,
 
 
 def _in(minutes: int) -> str:
-    return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
+    """`minutes` from now, or the last second of the billing period if that is
+    sooner: no grant may outlive its period, so asking for more on the last day
+    of a month is refused (422)."""
+    from dynamo.tenant_budgets import current_period
+    from mvp.grants import period_end_epoch
+
+    wanted = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+    end = datetime.fromtimestamp(period_end_epoch(current_period()), timezone.utc)
+    return min(wanted, end).isoformat()
 
 
 def _quota_events_table():
