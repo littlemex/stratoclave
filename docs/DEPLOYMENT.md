@@ -183,6 +183,8 @@ export AWS_DEFAULT_REGION=us-east-1
 export CDK_DEFAULT_REGION=us-east-1
 export CDK_DEFAULT_ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
 export STRATOCLAVE_PREFIX=stratoclave    # short, lower-kebab-case
+# Required by the default API Gateway origin. Store it; every later deploy needs the same value.
+export STRATOCLAVE_ORIGIN_VERIFY_SECRET=$(openssl rand -hex 32)
 
 # 2. Install CDK dependencies (first run only).
 cd iac && npm install && cd ..

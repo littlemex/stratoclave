@@ -1680,6 +1680,9 @@
   },
   "cl-14eb873bb5e6": {
    "first_seen": "added when docs/ARCHITECTURE.md's chat_completions servability sentence was split to stop overclaiming that the unservable-endpoint rejection (checked after the hold is opened) happens \"before the reservation\" the same way the wire_protocol=responses and virtual-placeholder rejections genuinely do"
+  },
+  "cl-3b010eb41e34": {
+   "first_seen": "added with the README section on keys for agents (2.0.0)"
   }
  },
  "retired": {
