@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Wallet } from 'lucide-react'
 
@@ -54,6 +54,8 @@ export interface PoolBudgetApi {
       | { limit_usd_cents: number; period?: string; status?: 'active' | 'suspended' }
       | { follow_seats: true; period?: string },
   ) => Promise<PoolBudget>
+  /** Read a period's pool; rejects when that period has none. */
+  getPoolBudget?: (tenantId: string, period?: string) => Promise<PoolBudget>
 }
 
 export function PoolBudgetCard({
@@ -74,6 +76,15 @@ export function PoolBudgetCard({
   // One predicate for the follow-seats button and for the sentence that names it
   // (the sentence picks the key that names the button only when this is true).
   const canResume = Boolean(pool?.resume_action)
+  // No row this month: a tenant that had one last month is refused until this
+  // month's exists, one that never had a pool is not (the gateway's own rule).
+  const lastMonth = useQuery({
+    queryKey: ['pool-budget', 'previous', tenantId, previousPeriodUtc()],
+    queryFn: () => poolApi.getPoolBudget!(tenantId, previousPeriodUtc()),
+    enabled: !isLoading && !pool && Boolean(poolApi.getPoolBudget),
+    retry: false,
+  })
+  const rowMissing = !pool && lastMonth.isSuccess
 
   return (
     <Card data-testid="pool-budget-card">
@@ -224,6 +235,15 @@ export function PoolBudgetCard({
               />
             ) : null}
           </div>
+        ) : rowMissing ? (
+          <div className="space-y-1" data-testid="pool-budget-row-missing">
+            <p className="text-sm font-medium text-destructive">
+              {t('admin_tenant_detail.pool.row_missing_title')}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {t('admin_tenant_detail.pool.row_missing_desc', { period: currentPeriodUtc() })}
+            </p>
+          </div>
         ) : (
           <div className="space-y-1" data-testid="pool-budget-empty">
             <p className="text-sm font-medium">{t('admin_tenant_detail.pool.none_title')}</p>
@@ -244,6 +264,11 @@ export function PoolBudgetCard({
       />
     </Card>
   )
+}
+
+function previousPeriodUtc(): string {
+  const [year, month] = currentPeriodUtc().split('-').map(Number)
+  return month === 1 ? `${year - 1}-12` : `${year}-${String(month - 1).padStart(2, '0')}`
 }
 
 function FollowSeatsButton({
