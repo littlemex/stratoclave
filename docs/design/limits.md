@@ -193,7 +193,8 @@ rest, so a seat-tracked row arrives seat-tracked with the same seats and a row h
 arrives holding it. What does not arrive is the spend, the reservations, or the granted term.
 
 A **scheduled job** creates that row for every tenant holding the previous period's row, on the daily
-reconciler's schedule, and every five minutes of the month's first hour (#503). Its
+reconciler's schedule and every five minutes of the month's first hour (#503); a run that finds nothing to do
+changes nothing. Its
 unit of work is deliberately "tenants with a prior-period row" rather than "all tenants": pool
 budgeting is opt-in, the prior row is the opt-in signal, and a job that created rows for everyone
 would be inventing ceilings for tenants who were deliberately left unpooled. A **membership change**

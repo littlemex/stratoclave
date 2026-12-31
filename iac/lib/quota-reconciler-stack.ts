@@ -36,7 +36,7 @@ import { TenantAlarm } from './tenant-alarm';
  * colocation. It has to stay separate precisely because of the sentence above —
  * merging the two roles would hand the reconciler the ability to repair what it finds,
  * and the absence of a write grant is the only thing making that structural rather
- * than conventional. One schedule, two functions, two grants.
+ * than conventional. Two functions, two grants; the rollover also has a month-start schedule.
  */
 export interface QuotaReconcilerStackProps extends cdk.StackProps {
   prefix: string;
