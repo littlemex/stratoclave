@@ -348,7 +348,7 @@ aws logs tail "/lambda/${STRATOCLAVE_PREFIX:-stratoclave}-quota-reconciler" --si
 aws logs tail "/lambda/${STRATOCLAVE_PREFIX:-stratoclave}-quota-period-rollover" --since 1h
 ```
 
-A clean run of the sweeper logs a `sweeper_ran` line on its five-minute schedule; the reconciler and the period rollover log once a day. If a group is empty after the schedule's own interval has passed, the function has not fired yet — re-check the `-c quotaReconciler=true -c quotaGrants=true` deploy above actually completed (`aws cloudformation describe-stacks --stack-name <Prefix>-quota-grants`) and that `LAMBDA_IMAGE_TAG` pointed at a real image (`aws ecr describe-images --repository-name <Prefix>-backend --image-ids imageTag=<tag>`).
+A clean run of the sweeper logs a `sweeper_ran` line on its five-minute schedule; the reconciler and the period rollover log once a day (the rollover also every five minutes of the first hour of a month, UTC). If a group is empty after the schedule's own interval has passed, the function has not fired yet — re-check the `-c quotaReconciler=true -c quotaGrants=true` deploy above actually completed (`aws cloudformation describe-stacks --stack-name <Prefix>-quota-grants`) and that `LAMBDA_IMAGE_TAG` pointed at a real image (`aws ecr describe-images --repository-name <Prefix>-backend --image-ids imageTag=<tag>`).
 
 ---
 

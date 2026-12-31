@@ -154,9 +154,7 @@ export class QuotaReconcilerStack extends cdk.Stack {
     // would make the scheduler a writer of ceilings nobody set.
     tenantBudgetsTable.grantReadWriteData(this.periodRollover);
 
-    // ONE rule, both functions. A second schedule would be a second thing to watch
-    // and could drift from this one; the rollover has to have run before the
-    // reconciler's findings about the current period mean anything.
+    // The daily rule, both functions.
     new events.Rule(this, 'ReconcilerSchedule', {
       ruleName: `${prefix}-quota-reconciler-schedule`,
       schedule: props.schedule ?? events.Schedule.rate(cdk.Duration.days(1)),
@@ -164,6 +162,15 @@ export class QuotaReconcilerStack extends cdk.Stack {
         new targets.LambdaFunction(this.periodRollover),
         new targets.LambdaFunction(this.reconciler),
       ],
+    });
+
+    // #503: `rate(1 day)` counts from when the rule was made, so on the 1st it can fire late in the day, and until a
+    // pooled tenant has the month's row its requests are refused. The rollover therefore also runs every five minutes
+    // of the month's first hour (UTC). It only creates rows that are missing.
+    new events.Rule(this, 'RolloverMonthStart', {
+      ruleName: `${prefix}-quota-period-rollover-month-start`,
+      schedule: events.Schedule.expression('cron(0/5 0 1 * ? *)'),
+      targets: [new targets.LambdaFunction(this.periodRollover)],
     });
 
     // (1) A row disagrees with its sources. Per-tenant, so it goes through the
