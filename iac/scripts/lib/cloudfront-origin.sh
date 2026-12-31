@@ -87,15 +87,15 @@ cfo_validate_origin() {
 # 0 if the (entry, origin) combination is allowed; 1 (with a message on
 # stdout) otherwise. Mirrors `resolveCloudfrontOriginConfig` in
 # iac/lib/entry-config.ts exactly: `private` only ever takes `public`,
-# `both` only ever takes `vpc`.
+# `both` takes `vpc` or `apigw`.
 cfo_check_combo() {
   local entry="$1" origin="$2"
   if [ "$entry" = "private" ] && [ "$origin" != "public" ]; then
     echo "STRATOCLAVE_CLOUDFRONT_ORIGIN=$origin has no effect under STRATOCLAVE_ENTRY=private (no CloudFront distribution on that path). Unset it, or set it to 'public'."
     return 1
   fi
-  if [ "$entry" = "both" ] && [ "$origin" != "vpc" ]; then
-    echo "STRATOCLAVE_CLOUDFRONT_ORIGIN=$origin is refused under STRATOCLAVE_ENTRY=both (that mode keeps exactly one ALB, internal only; there is no public ALB for 'public'/'vpc-expand'/'vpc-switch' to describe a state of). Unset it, or set it to 'vpc'."
+  if [ "$entry" = "both" ] && [ "$origin" != "vpc" ] && [ "$origin" != "apigw" ]; then
+    echo "STRATOCLAVE_CLOUDFRONT_ORIGIN=$origin is refused under STRATOCLAVE_ENTRY=both (that mode keeps exactly one ALB, internal only; there is no public ALB for 'public'/'vpc-expand'/'vpc-switch' to describe a state of). Unset it, or set it to 'vpc' or 'apigw'."
     return 1
   fi
   return 0

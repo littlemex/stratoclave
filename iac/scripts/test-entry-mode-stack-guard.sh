@@ -55,6 +55,7 @@ PATH="$STUB_DIR:$PATH"
 REGION="us-east-1"
 FRONTEND_STACK="stratoclave-frontend"
 PRIVATE_LINK_STACK="stratoclave-private-link"
+APIGW_INGRESS_STACK="stratoclave-apigw-ingress"
 DRY_RUN=false
 
 # A stub `aws cloudformation describe-stacks` that reports a fixed set of
@@ -135,6 +136,25 @@ case "$OUT" in
   *"STRATOCLAVE_ENTRY=both"*"deploy used STRATOCLAVE_ENTRY=private"*) PASS=$((PASS + 1)) ;;
   *) FAIL=$((FAIL + 1)); echo "[FAIL] refusal message should name both entry values: got '$OUT'" ;;
 esac
+
+echo "=== check_entry_mode_stack_guard: the one supported switch, adding PrivateLink to an apigw deployment ==="
+stub_live_stacks "$FRONTEND_STACK" "$APIGW_INGRESS_STACK"
+( ENTRY="both" CLOUDFRONT_ORIGIN="apigw" STRATOCLAVE_ENTRY_MIGRATION="add-private-link" check_entry_mode_stack_guard >/dev/null 2>&1 )
+assert_eq "cloudfront+apigw -> both+apigw, asked for by name: allowed" "0" "$?"
+( ENTRY="both" CLOUDFRONT_ORIGIN="apigw" check_entry_mode_stack_guard >/dev/null 2>&1 )
+assert_eq "the same without the variable: REFUSED" "1" "$?"
+( ENTRY="both" CLOUDFRONT_ORIGIN="vpc" STRATOCLAVE_ENTRY_MIGRATION="add-private-link" check_entry_mode_stack_guard >/dev/null 2>&1 )
+assert_eq "asked for with a vpc origin: REFUSED" "1" "$?"
+( ENTRY="private" CLOUDFRONT_ORIGIN="apigw" STRATOCLAVE_ENTRY_MIGRATION="add-private-link" check_entry_mode_stack_guard >/dev/null 2>&1 )
+assert_eq "the variable does not allow cloudfront -> private: REFUSED" "1" "$?"
+stub_live_stacks "$FRONTEND_STACK"
+( ENTRY="both" CLOUDFRONT_ORIGIN="apigw" STRATOCLAVE_ENTRY_MIGRATION="add-private-link" check_entry_mode_stack_guard >/dev/null 2>&1 )
+assert_eq "a live deployment on another origin: REFUSED" "1" "$?"
+stub_live_stacks "$FRONTEND_STACK" "$PRIVATE_LINK_STACK" "$APIGW_INGRESS_STACK"
+( unset STRATOCLAVE_CLOUDFRONT_ORIGIN; ENTRY="both" CLOUDFRONT_ORIGIN="vpc" check_entry_mode_stack_guard >/dev/null 2>&1 )
+assert_eq "both on apigw, redeployed without naming the origin: REFUSED" "1" "$?"
+( STRATOCLAVE_CLOUDFRONT_ORIGIN="apigw" ENTRY="both" CLOUDFRONT_ORIGIN="apigw" check_entry_mode_stack_guard >/dev/null 2>&1 )
+assert_eq "both on apigw, origin named: allowed" "0" "$?"
 
 echo "=== check_entry_mode_stack_guard: --dry-run warns but does not exit ==="
 stub_live_stacks "$FRONTEND_STACK"

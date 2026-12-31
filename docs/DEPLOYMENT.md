@@ -1877,7 +1877,7 @@ the same VPC, is plain HTTP, exactly as it is on the `cloudfront` path.
 
 ## Both: CloudFront and PrivateLink together
 
-`STRATOCLAVE_ENTRY=both` puts CloudFront (through a VPC origin) and
+`STRATOCLAVE_ENTRY=both` puts CloudFront (through a VPC origin or API Gateway) and
 PrivateLink on the same internal ALB and the same backend. It needs the
 same three `STRATOCLAVE_PRIVATE_*` variables as `STRATOCLAVE_ENTRY=private`
 (the PrivateLink leg is configured identically either way), plus WAF and the
@@ -1891,10 +1891,74 @@ export STRATOCLAVE_PRIVATE_ALLOWED_PRINCIPALS=arn:aws:iam::222222222222:root
 ./iac/scripts/deploy-all.sh
 ```
 
-`STRATOCLAVE_CLOUDFRONT_ORIGIN` is forced to `vpc` in this mode and refuses
-every other value: `both`'s whole point is that the ALB has no public
-address, so there is nothing for `public`/`vpc-expand`/`vpc-switch` to
-describe a state of.
+`STRATOCLAVE_CLOUDFRONT_ORIGIN` is `vpc` (the default in this mode) or
+`apigw`. Use `apigw` where VPC Block Public Access is on: it blocks VPC
+origins (see "API Gateway origin (BPA-safe)"). Set it on **every** deploy;
+`deploy-all.sh` refuses a run that would fall back to `vpc` on a deployment
+that runs `apigw`. Every other value is refused: `both`'s whole point is that
+the ALB has no public address.
+
+### Adding PrivateLink to an existing deployment
+
+A `cloudfront` deployment **whose origin is `apigw`** can gain the
+PrivateLink leg under the same prefix. The change only adds resources (a
+listener and access logs on the internal ALB, security group rules, the
+PrivateLink stack) and rolls the backend task for new environment variables.
+No table, user pool, API key or distribution changes. A deployment on another
+origin moves to `apigw` first, as its own deploy. Any other change of entry
+mode is still refused.
+
+```bash
+export STRATOCLAVE_ENTRY=both
+export STRATOCLAVE_ENTRY_MIGRATION=add-private-link   # only for this one deploy
+export STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw            # and on every later one
+export STRATOCLAVE_ORIGIN_VERIFY_SECRET=...           # the value in use now
+export STRATOCLAVE_PRIVATE_CERTIFICATE_ARN=... STRATOCLAVE_PRIVATE_DOMAIN=... \
+       STRATOCLAVE_PRIVATE_ALLOWED_PRINCIPALS=...
+(cd iac && npx cdk diff --all)     # read it: nothing may be replaced or destroyed
+./iac/scripts/deploy-all.sh
+```
+
+Keep every other variable and context value as in the last deploy.
+
+**Rollback**, while no consumer depends on the private leg:
+
+```bash
+(cd iac && npx cdk destroy <prefix>-private-link)   # with the variables above still set
+export STRATOCLAVE_ENTRY=cloudfront
+unset STRATOCLAVE_ENTRY_MIGRATION
+./iac/scripts/deploy-all.sh
+```
+
+Destroy the PrivateLink stack first: it imports the listener that the second
+step removes.
+
+### Connecting a client through PrivateLink
+
+1. The operator puts the client's IAM principal in
+   `STRATOCLAVE_PRIVATE_ALLOWED_PRINCIPALS` and gives the client the output
+   `EndpointServiceName` of the PrivateLink stack.
+2. The client creates an **interface** VPC endpoint for that service name, in
+   its own VPC, with a security group that admits its workloads on 443.
+3. The operator accepts that one connection (`aws ec2
+   accept-vpc-endpoint-connections`). Acceptance is always required; there is
+   no automatic mode.
+4. The client makes `STRATOCLAVE_PRIVATE_DOMAIN` resolve to the endpoint in
+   its VPC (a private hosted zone with an alias to the endpoint's DNS name),
+   and calls `https://<domain>`. The certificate is the operator's, so the name
+   must be that domain.
+
+**Regions.** Without `STRATOCLAVE_PRIVATE_SUPPORTED_REGIONS` the endpoint must
+be in the deployment's region. With it (for example `us-west-2`), a client
+there creates the endpoint naming the service's region (`--service-region`).
+The identity that deploys needs `vpce:AllowMultiRegion`.
+
+**Rate limit.** `STRATOCLAVE_PRIVATE_RATE_LIMIT` (requests per 5 minutes,
+unset by default) puts a regional web ACL on the ALB and answers 429 above it.
+PrivateLink hides the caller's address, so **all private callers share one
+count**; per-key and per-tenant limits still apply as before. Requests that
+came through CloudFront are not counted (they carry the origin secret), so
+under `both` this needs the `apigw` origin.
 
 ### The ALB has two front doors
 
@@ -1915,7 +1979,8 @@ union of what each path needs on its own, never a shared rule.
 Requests through the CloudFront distribution pass the WAFv2 WebACL (rate
 limiting and managed rules) before reaching the ALB. Requests through
 PrivateLink reach the ALB directly and do not pass through CloudFront or
-WAF at all — the same posture `STRATOCLAVE_ENTRY=private` has on its own.
+its WAF — the same posture `STRATOCLAVE_ENTRY=private` has on its own.
+`STRATOCLAVE_PRIVATE_RATE_LIMIT` adds a regional rate limit for them.
 Application authentication applies on every route regardless of which path
 a request arrived on.
 

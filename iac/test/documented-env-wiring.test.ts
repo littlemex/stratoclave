@@ -85,6 +85,7 @@ describe('documented env wiring: an exported variable the CDK app never reads', 
     AWS_REGION: 'the AWS SDK and CLI; the app takes its region from STRATOCLAVE_REGION / CDK_DEFAULT_REGION',
     AWS_DEFAULT_REGION: 'the AWS SDK and CLI',
     PATH: 'the shell, when a document shows how to put the CLI on it',
+    STRATOCLAVE_ENTRY_MIGRATION: 'iac/scripts/deploy-all.sh: it opens the entry-mode guard for one switch; the app builds from STRATOCLAVE_ENTRY alone',
     STRATOCLAVE_API_ENDPOINT: 'the stratoclave CLI, which talks to a deployment rather than building one',
     DYNAMODB_USER_TENANTS_TABLE: 'backend/mvp/routing/config.py (os.getenv), at runtime inside the '
       + "container the CDK app already sets this variable on (bin/iac.ts, quota-reconciler-stack.ts, "
