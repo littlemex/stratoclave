@@ -34,7 +34,7 @@ This is the compatibility surface. It is the one 1.0 committed to, restated for 
 
 ## [Unreleased]
 
-## [2.0.0] — 2026-12-31
+## [2.0.0] — 2027-01-01
 
 A major release because some requests and deploys that worked on 1.7.0 are now
 refused or behave differently. Read the upgrade notes before deploying.
