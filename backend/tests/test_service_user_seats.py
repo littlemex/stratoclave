@@ -60,3 +60,30 @@ def test_the_admin_route_takes_the_kind():
     assert CreateUserRequest(email="r@example.com", kind="service").kind == "service"
     with pytest.raises(ValidationError):
         CreateUserRequest(email="r@example.com", kind="robot")
+
+
+@pytest.mark.parametrize("kind, added", [("service", 0), ("person", 1)])
+def test_the_route_gives_a_service_user_no_seat_and_records_the_kind(world, monkeypatch, kind, added):
+    from mvp import admin_users
+    from mvp.deps import AuthenticatedUser
+
+    _, seats = world
+
+    class _Cognito:
+        def admin_create_user(self, **_):
+            return {"User": {"Attributes": [{"Name": "sub", "Value": "new-sub"}]}}
+
+        def admin_set_user_password(self, **_):
+            return {}
+
+    audit = []
+    monkeypatch.setattr(admin_users, "_require_user_pool_id", lambda: "pool")
+    monkeypatch.setattr(admin_users, "_cognito_client", _Cognito)
+    monkeypatch.setattr(admin_users, "TenantsRepository", lambda: type("T", (), {"get": lambda self, t: {"tenant_id": t}})())
+    monkeypatch.setattr(admin_users, "log_audit_event", lambda **event: audit.append(event))
+    before = seats(A)[0]
+    actor = AuthenticatedUser(user_id="u", email="a@example.com", org_id=A, roles=["admin"], auth_kind="jwt",
+                              key_scopes=None)
+    admin_users.create_user(admin_users.CreateUserRequest(email="n@example.com", tenant_id=A, kind=kind), actor=actor)
+    assert seats(A)[0] == before + added
+    assert audit[-1]["details"]["kind"] == kind

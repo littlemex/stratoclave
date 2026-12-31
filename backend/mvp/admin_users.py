@@ -217,7 +217,8 @@ def create_user(
         target_id=sub,
         target_type="user",
         tenant_id=tenant_id,
-        details={"email": email, "role": body.role, "allow_admin_creation": admin_creation_allowed()},
+        details={"email": email, "role": body.role, "kind": body.kind,
+                 "allow_admin_creation": admin_creation_allowed()},
     )
 
     # Expose temporary_password in the response only when EXPOSE_TEMPORARY_PASSWORD=true.
