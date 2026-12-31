@@ -1045,7 +1045,7 @@
   "cl-dddf8c03c811": {
    "first_seen": "seeded from contracts/claims/anchored.json at the point the ratchet was introduced (CONTRACT-claim-coverage item 3)"
   },
-  "cl-dee31906e6b6": {
+  "cl-d26f1252a034": {
    "first_seen": "seeded from contracts/claims/anchored.json at the point the ratchet was introduced (CONTRACT-claim-coverage item 3)"
   },
   "cl-df7313d64164": {
@@ -1683,6 +1683,11 @@
   }
  },
  "retired": {
+  "cl-dee31906e6b6": {
+   "disposition": "reworded-to",
+   "target": "cl-d26f1252a034",
+   "why": "the guide promised member invite and removal to team leads; no such route exists (#484). What stands, unchanged: a lead cannot see other tenants"
+  },
   "cl-97843e025e44": {
    "disposition": "reworded-to",
    "target": "cl-dce12911bae1",

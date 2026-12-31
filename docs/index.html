@@ -558,7 +558,7 @@ export OPENAI_API_KEY=$STRATOCLAVE_API_KEY</pre></div>
           <thead><tr><th data-t="tn.role">Role</th><th data-t="tn.can">What they can do</th></tr></thead>
           <tbody>
             <tr><td><span class="role adm" translate="no">admin</span></td><td data-t="tn.r1">Every tenant: create tenants and users, set pools, quotas and model access, approve new models, see all usage.</td></tr>
-            <tr><td><span class="role lead" translate="no">team_lead</span></td><td data-t="tn.r2">Only the tenants they own: invite and remove members, adjust members' quotas, see the tenant's usage.</td></tr>
+            <tr><td><span class="role lead" translate="no">team_lead</span></td><td data-t="tn.r2">Only the tenants they own: set the tenant's pool budget and members' quotas, see the members and the tenant's usage. An admin assigns users to tenants.</td></tr>
             <tr><td><span class="role" translate="no">user</span></td><td data-t="tn.r3">Themselves: call models, issue and revoke their own API keys, see their own usage, ask for more.</td></tr>
           </tbody>
         </table>
@@ -1526,7 +1526,7 @@ Object.assign(window.__JA, {
 'tn.example': '数字は例です。1 件のリクエストは、3 つの段のすべてから同じトランザクションで確保されるか、どこからも確保されないかのどちらかです。',
 'tn.role': '役割', 'tn.can': 'できること',
 'tn.r1': 'すべてのテナント。テナントとユーザーの作成、プール、枠、使えるモデルの設定、新しいモデルの承認、全体の使用量の確認。',
-'tn.r2': '自分が持つテナントだけ。メンバーの招待と削除、メンバーの枠の調整、テナントの使用量の確認。',
+'tn.r2': '自分が持つテナントだけ。テナントのプール予算とメンバーの枠の調整、メンバーとテナントの使用量の確認。ユーザーをテナントに割り当てるのは管理者。',
 'tn.r3': '自分自身。モデルの呼び出し、自分の API キーの発行と失効、自分の使用量の確認、上限の申請。',
 'tn.ask.h': '足りなくなったら申請する。上げた枠は期限が来れば戻る',
 'tn.ask1': '拒否されたメンバーが、コンソールから上限の引き上げを申請します。',
