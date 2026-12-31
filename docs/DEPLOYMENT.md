@@ -1895,8 +1895,8 @@ export STRATOCLAVE_PRIVATE_ALLOWED_PRINCIPALS=arn:aws:iam::222222222222:root
 `apigw`. Use `apigw` where VPC Block Public Access is on: it blocks VPC
 origins (see "API Gateway origin (BPA-safe)"). Set it on **every** deploy;
 `deploy-all.sh` refuses a run that would fall back to `vpc` on a deployment
-that runs `apigw`. Every other value is refused: `both`'s whole point is that
-the ALB has no public address.
+that runs `apigw`. Only `vpc` and `apigw` are accepted, so under
+`both` the ALB never has a public address.
 
 ### Adding PrivateLink to an existing deployment
 
@@ -1946,8 +1946,8 @@ run it again; the CloudFront leg keeps serving meanwhile.
 2. The client creates an **interface** VPC endpoint for that service name, in
    its own VPC, with a security group that admits its workloads on 443.
 3. The operator accepts that one connection (`aws ec2
-   accept-vpc-endpoint-connections`). Acceptance is always required; there is
-   no automatic mode.
+   accept-vpc-endpoint-connections`); until then the endpoint stays
+   `pendingAcceptance`.
 4. The client makes `STRATOCLAVE_PRIVATE_DOMAIN` resolve to the endpoint in
    its VPC (a private hosted zone with an alias to the endpoint's DNS name),
    and calls `https://<domain>`. The certificate is the operator's, so the name

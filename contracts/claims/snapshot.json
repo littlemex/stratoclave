@@ -1540,8 +1540,8 @@
   "cl-b8ecf7b563a6": {
    "first_seen": "docs/DEPLOYMENT.md, the CloudFront VPC origin (opt-out default) and STRATOCLAVE_ENTRY=both change"
   },
-  "cl-6d9060b888c8": {
-   "first_seen": "docs/DEPLOYMENT.md, the CloudFront VPC origin (opt-out default) and STRATOCLAVE_ENTRY=both change"
+  "cl-cd6c33a928d3": {
+   "first_seen": "docs/DEPLOYMENT.md, STRATOCLAVE_ENTRY=both takes the apigw origin (#486)"
   },
   "cl-ae363dc7d5c0": {
    "first_seen": "docs/DEPLOYMENT.md, the CloudFront VPC origin (opt-out default) and STRATOCLAVE_ENTRY=both change"
@@ -1683,6 +1683,11 @@
   }
  },
  "retired": {
+  "cl-6d9060b888c8": {
+   "disposition": "reworded-to",
+   "target": "cl-cd6c33a928d3",
+   "why": "both now also takes the apigw origin (#486); what the sentence promised, no ALB with a public address under both, is unchanged"
+  },
   "cl-97843e025e44": {
    "disposition": "reworded-to",
    "target": "cl-dce12911bae1",
