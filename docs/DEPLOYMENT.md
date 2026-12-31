@@ -1915,7 +1915,7 @@ export STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw            # and on every later one
 export STRATOCLAVE_ORIGIN_VERIFY_SECRET=...           # the value in use now (below)
 export STRATOCLAVE_PRIVATE_CERTIFICATE_ARN=... STRATOCLAVE_PRIVATE_DOMAIN=... \
        STRATOCLAVE_PRIVATE_ALLOWED_PRINCIPALS=...
-(cd iac && npx cdk diff --all)     # read it: nothing may be replaced or destroyed
+(cd iac && npx cdk diff --all)     # nothing destroyed; only the task definition says "replace"
 ./iac/scripts/deploy-all.sh
 ```
 
