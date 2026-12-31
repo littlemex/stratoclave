@@ -43,7 +43,10 @@ def sanitize_exception_message(message: str) -> str:
 
     # Remove addresses first: one can carry, percent-encoded, what the rules
     # below look for in plain form.
-    message = re.sub(r'\b[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s"\'<>]+[^\s"\'<>.,;:)]', '[URL]', message)
+    message = re.sub(r'\b[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s"\'<>]+[^\s"\'<>.,;:)\]]', '[URL]', message)
+    # And a host named without a scheme, as connection errors write it.
+    message = re.sub(r"\bhost='[^']*'", "host='[HOST]'", message)
+    message = re.sub(r'\b[a-zA-Z0-9.\-]+\.amazonaws\.com\b', '[HOST]', message)
 
     # Remove AWS ARNs (which contain account IDs).
     message = re.sub(r'arn:aws:[a-z0-9\-]+:[a-z0-9\-]*:\d{12}:[a-zA-Z0-9\-/_]+', '[ARN]', message)

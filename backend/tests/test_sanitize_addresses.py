@@ -17,6 +17,18 @@ def test_an_address_is_not_handed_on(address):
     assert "123456789012" not in said
 
 
+@pytest.mark.parametrize("said, host", [
+    ("HTTPSConnectionPool(host='gpu.internal.example', port=443): Max retries exceeded", "gpu.internal"),
+    ("SSL validation failed for bedrock-runtime.us-west-2.amazonaws.com [SSL: CERTIFICATE_VERIFY_FAILED]", "amazonaws"),
+])
+def test_a_host_named_without_a_scheme_is_not_handed_on(said, host):
+    assert host not in sanitize_exception_message(said)
+
+
+def test_a_bracket_after_an_address_stays():
+    assert sanitize_exception_message("[see https://example.com/docs]") == "[see [URL]]"
+
+
 def test_the_rest_of_a_message_stays():
     said = "max_tokens: 999999 > 4096, which is the maximum (see the model's limits)"
     assert sanitize_exception_message(said) == said
