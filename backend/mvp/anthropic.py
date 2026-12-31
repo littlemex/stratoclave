@@ -46,7 +46,8 @@ import time
 import uuid
 from typing import Annotated, Any, AsyncGenerator, Iterator, Optional
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, HTTPClientError
+from botocore.exceptions import ConnectionError as BotoConnectionError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, FailFast, Field, field_validator
@@ -1690,6 +1691,15 @@ def messages(
             )
         error_type = "invalid_request_error" if status == 400 else "api_error"
         raise HTTPException(status_code=status, detail={"type": error_type, "message": message})
+    except (BotoConnectionError, HTTPClientError) as e:
+        # #510: the call failed at the transport (closed, timed out, unreachable),
+        # so its outcome is unknown and there is no `ClientError` to map. The
+        # message is fixed: botocore's carries the upstream URL.
+        _run_ending(hold.claim_unobserved(exc=e))
+        raise HTTPException(
+            status_code=502,
+            detail={"type": "api_error", "message": "the upstream model call failed before a response was received"},
+        )
     except Exception as e:
         _run_ending(hold.claim_unobserved(exc=e))
         raise
