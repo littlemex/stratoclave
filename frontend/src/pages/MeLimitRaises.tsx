@@ -218,8 +218,14 @@ export default function MeLimitRaises() {
                 <h3 className="mb-2 text-xs font-medium uppercase tracking-[0.14em] text-muted-foreground">
                   {t('me_limit_raises.wall_pool_title')}
                 </h3>
-                {pool == null ? (
-                  <p className="text-sm text-muted-foreground">
+                {wallStatus.data?.pool_state === 'period_row_missing' ? (
+                  /* #483: a pooled tenant whose row for this month is missing
+                     is refused, which "no pool configured" would hide. */
+                  <p className="text-sm text-destructive" data-testid="pool-period-row-missing">
+                    {t('me_limit_raises.pool_row_missing')}
+                  </p>
+                ) : pool == null ? (
+                  <p className="text-sm text-muted-foreground" data-testid="pool-none">
                     {t('me_limit_raises.no_pool')}
                   </p>
                 ) : (
