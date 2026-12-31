@@ -536,6 +536,7 @@
     "intro": "File a request against your tenant's money ceiling, and see what you asked for versus what you were actually given.",
     "wall_status_title": "Your tenant's pool, right now",
     "no_pool": "This tenant has no dollar pool configured for this period.",
+    "pool_row_missing": "This month's dollar pool has not been created yet, so requests are refused until it is. Ask an administrator to set this period's pool.",
     "remaining_label": "Remaining",
     "remaining_grant_cap_label": "Remaining grant cap",
     "tenant_label": "Tenant",

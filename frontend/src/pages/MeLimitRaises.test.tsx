@@ -577,3 +577,27 @@ describe('MeLimitRaises — the day is already spent', () => {
     expect(screen.getByText(/2026-09-10/)).toBeInTheDocument()
   })
 })
+
+describe('MeLimitRaises — a pool row missing for the month (#483)', () => {
+  it('says requests are refused, not that there is no pool', async () => {
+    mockMine.mockResolvedValue({ requests: [] })
+    mockWallStatus.mockResolvedValue({
+      tenant_id: 'acme-eng',
+      period: '2026-09',
+      pool: null,
+      pool_state: 'period_row_missing',
+    })
+    render(withClient(<MeLimitRaises />))
+
+    await waitFor(() => expect(screen.getByTestId('pool-period-row-missing')).toBeInTheDocument())
+    expect(screen.queryByTestId('pool-none')).toBeNull()
+  })
+
+  it('says there is no pool when there is none', async () => {
+    mockMine.mockResolvedValue({ requests: [] })
+    render(withClient(<MeLimitRaises />))
+
+    await waitFor(() => expect(screen.getByTestId('pool-none')).toBeInTheDocument())
+    expect(screen.queryByTestId('pool-period-row-missing')).toBeNull()
+  })
+})
