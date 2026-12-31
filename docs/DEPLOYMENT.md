@@ -1984,6 +1984,23 @@ here is the order, and what each side hands the other.
    private domain resolve to the endpoint (step 3 there), install the CA root
    if there is one, and call `https://<domain>` with the key.
 
+**Keys for the private entry only.** A key created with `"entries": ["private"]`
+is accepted only over PrivateLink and answered 403 through CloudFront, so a copy
+that leaves the private network does not work from the internet. Derived keys
+inherit the list and can only narrow it. The list limits the key, not what its
+holder can create with it: an administrator's key with `users:create` can still
+make a user whose own sign-in has no such limit. A backend older than this ignores the
+list: keep that in mind when rolling an image back. The CLI does not
+have an option for it yet. Make one with your signed-in session, not with a key
+(the `access_token` in `~/.stratoclave/mvp_tokens.json` after
+`stratoclave auth login`):
+
+```bash
+curl -X POST https://<gateway>/api/mvp/me/api-keys \
+  -H "Authorization: Bearer <access_token>" -H 'Content-Type: application/json' \
+  -d '{"name": "workload", "entries": ["private"]}'
+```
+
 **Regions.** Without `STRATOCLAVE_PRIVATE_SUPPORTED_REGIONS` the endpoint must
 be in the deployment's region. With it (for example `us-west-2`), a client
 there creates the endpoint naming the service's region (`--service-region`).
@@ -2060,9 +2077,16 @@ curl -H 'X-Forwarded-Port: 80' -H 'X-Forwarded-Port: 80' \
      "https://<private-host>/<rate-limited-route>"
 ```
 
-**Result:** not yet run against a real deployment. Record the outcome here
-(the raw header list the task logged, and whether the request was
-classified as CloudFront or PrivateLink) once it has been.
+**Result, through CloudFront** (2026-12-31, a `both` deployment on the API
+Gateway origin): the command above was not run as written, and the raw header
+list was not logged. Instead, keys limited to one entry showed how each request
+was classified. With no forged header, with `X-Forwarded-Port: 443`, with
+`80, 443`, and with 443 beside forged `X-Forwarded-Proto` and
+`X-Forwarded-For`, a `cloudfront`-only key answered 200 and a `private`-only key
+403: the request was classified as CloudFront in all four cases. On the private side (the internal
+NLB, called from a task inside the VPC rather than through a consumer's
+endpoint), with no header, `80`, or `443, 80` forged, a `private`-only key
+answered 200 and a `cloudfront`-only key 403.
 
 The match is positive, not a deny-list: only a request whose
 `X-Forwarded-Port` carries EXACTLY ONE value, equal to the configured

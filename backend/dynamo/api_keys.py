@@ -799,6 +799,7 @@ class ApiKeysRepository:
         idle_timeout_minutes: Optional[int] = None,
         derivations_remaining: int = 0,
         budget_microusd: Optional[int] = None,
+        entries: Optional[list[str]] = None,
     ) -> tuple[dict[str, Any], str]:
         """Create a new API key. Returns a (DB item, plaintext) tuple.
 
@@ -929,6 +930,8 @@ class ApiKeysRepository:
             "derivations_remaining": derivations_remaining,
             # #347: names this key's own dollar counter; `None` = no cap.
             "budget_id": None if budget_microusd is None else str(uuid.uuid4()),
+            # #487: the entries it may be used on; absent = all.
+            "entries": None if entries is None else list(entries),
         }
         # DynamoDB cannot store None; drop keys whose value is None.
         db_item = {k: v for k, v in item.items() if v is not None}
@@ -964,6 +967,7 @@ class ApiKeysRepository:
         ephemeral: bool = False,
         replacement_chain_id: Optional[str] = None,
         allowed_models: Optional[list[str]] = None,
+        entries: Optional[list[str]] = None,
         budget_microusd: Optional[int] = None,
         budget_id: Optional[str] = None,
     ) -> Optional[tuple[dict[str, Any], str]]:
@@ -1089,6 +1093,8 @@ class ApiKeysRepository:
                 parent.get("allowed_models") if allowed_models is None
                 else list(allowed_models)
             ),
+            # #487: inherited the same way; the chain is read again at use.
+            "entries": parent.get("entries") if entries is None else list(entries),
             # #347: the child's OWN counter: a new one, or (`budget_id`, a
             # replacement) the replaced key's. Its ancestors' caps bind it too,
             # through the chain read at authentication.
@@ -1410,6 +1416,8 @@ class ApiKeysRepository:
             "derivations_remaining": int(old.get("derivations_remaining") or 0),
             # #424: a rotated secret is bound by the same model list.
             "allowed_models": old.get("allowed_models"),
+            # #487: and by the same entries.
+            "entries": old.get("entries"),
             # #347: and draws on the same counter, so rotating resets nothing.
             "budget_id": old.get("budget_id"),
         }
@@ -2131,4 +2139,6 @@ def to_public_dict(item: dict[str, Any]) -> dict[str, Any]:
         # (`mvp/me_api_keys.py::derive_my_api_key`), never on this public
         # shape.
         "derivations_remaining": int(item.get("derivations_remaining") or 0),
+        # #487: the entries it may be used on; None = all.
+        "entries": item.get("entries"),
     }
