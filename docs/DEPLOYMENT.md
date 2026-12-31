@@ -1921,9 +1921,12 @@ export STRATOCLAVE_PRIVATE_CERTIFICATE_ARN=... STRATOCLAVE_PRIVATE_DOMAIN=... \
 
 Keep every other variable and context value as in the last deploy.
 
-**Rollback**, while no consumer depends on the private leg:
+**Rollback.** This cuts every client on the private leg. AWS refuses to delete
+an endpoint service that has accepted connections, so reject them first:
 
 ```bash
+aws ec2 describe-vpc-endpoint-connections --filters Name=service-id,Values=<service-id>
+aws ec2 reject-vpc-endpoint-connections --service-id <service-id> --vpc-endpoint-ids <ids>
 (cd iac && npx cdk destroy <prefix>-private-link)   # with the variables above still set
 export STRATOCLAVE_ENTRY=cloudfront
 unset STRATOCLAVE_ENTRY_MIGRATION
@@ -1932,6 +1935,8 @@ unset STRATOCLAVE_ENTRY_MIGRATION
 
 Destroy the PrivateLink stack first: it imports the listener that the second
 step removes.
+If the destroy was already tried and failed on the connections, reject them and
+run it again; the CloudFront leg keeps serving meanwhile.
 
 ### Connecting a client through PrivateLink
 
