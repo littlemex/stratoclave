@@ -56,6 +56,8 @@ Deploying:
 - **SSO sign-ins use a separate, confidential Cognito app client, and a PreAuthentication
   trigger refuses a sign-in through the wrong client** (#361). Deploy the Cognito and ECS stacks
   together. Anything of yours that checks `client_id` on access tokens has to accept both.
+- **Redeploy the quota stacks if you use them**: the month rollover gains a schedule for the first
+  hour of a month (#503).
 - **Temporary AWS credentials need CLI 0.2.2 or later and `sts:GetScopedCredentials`**; details
   under *Changed*.
 
@@ -64,7 +66,7 @@ Clients and keys:
 - **A new API key must expire** (#345). `expires_in_days` of `0` or `null` on
   `POST /api/mvp/me/api-keys` is a 422. The maximum is 365 days, or 90 for a key with
   `apikeys:refresh-self`. Keys that already have no expiry keep working. `stratoclave api-key
-  create --expires-days 0` is refused too, although its help text still offers it.
+  create --expires-days 0` is refused too.
 - **A model refusal's `error.message` on `/v1/messages` is now a sentence**; match `detail.reason`.
 - **An API key can no longer manage privileged users, roles, SSO invites or trusted accounts**
   (403). Use an interactive session.
@@ -75,6 +77,7 @@ Clients and keys:
 
 ### Added
 
+- **The server, CLI, console and CDK versions are all 2.0.0** (the CLI was 0.2.2).
 - **API Gateway origin and isolated ECS egress**, which keep a deployment serving under VPC Block
   Public Access (#353). Under `block-bidirectional`, Cognito sign-in is still blocked.
 - **Self-service key rotation**, `POST /api/mvp/me/api-keys/refresh`, for a key granted

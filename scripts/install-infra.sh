@@ -2,6 +2,7 @@
 #
 # One-line infrastructure installer for a Stratoclave deployment (admin use).
 #
+#   export STRATOCLAVE_ORIGIN_VERIFY_SECRET=$(openssl rand -hex 32)  # keep it for later deploys
 #   curl -fsSL https://raw.githubusercontent.com/littlemex/stratoclave/main/scripts/install-infra.sh \
 #     | STRATOCLAVE_ADMIN_EMAIL=admin@example.com bash
 #
