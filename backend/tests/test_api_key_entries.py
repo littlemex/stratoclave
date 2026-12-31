@@ -1,5 +1,6 @@
 """A key limited to an entry (#487): `entries` narrows down a key's chain as scopes do, and the entry a request used is
 read from the listener, so a private-only key copied off the private network is refused through CloudFront."""
+# ruff: noqa: F811 -- the fixtures imported below are named again as test parameters
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
