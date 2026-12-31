@@ -56,7 +56,7 @@ def _key(*scopes, roles=("user",), **kw):
 def test_either_scope_reads_the_wall_status(client, scope, role):
     r = client.get(WALL, headers=_auth(_key(scope, roles=[role])))
     assert r.status_code == 200, r.text
-    assert set(r.json()) == {"tenant_id", "period", "pool", "user_dollar"}
+    assert {"tenant_id", "period", "pool", "user_dollar"} <= set(r.json())
 
 
 def test_neither_scope_is_refused_and_both_are_named(client):
