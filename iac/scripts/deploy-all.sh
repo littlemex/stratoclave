@@ -47,7 +47,7 @@ set -euo pipefail
 # bucket or CloudFront distribution to put anything into. See
 # docs/DEPLOYMENT.md, "Private entry (PrivateLink), headless".
 #
-# Stack order, `STRATOCLAVE_ENTRY=both` (CloudFront VPC origin + PrivateLink,
+# Stack order, `STRATOCLAVE_ENTRY=both` (CloudFront VPC origin or API Gateway + PrivateLink,
 # one shared internal ALB and one backend):
 #   1. <Prefix>NetworkStack
 #   2. <Prefix>DynamodbStack
@@ -96,15 +96,21 @@ set -euo pipefail
 #                         refused by the pre-flight check below — it would
 #                         replace the live ALB in place and take the
 #                         deployment down. Deploy the other mode under a
-#                         fresh STRATOCLAVE_PREFIX.
+#                         fresh STRATOCLAVE_PREFIX. The exception is below.
+#   STRATOCLAVE_ENTRY_MIGRATION
+#                         'add-private-link': allow cloudfront -> both on a
+#                         deployment with the API Gateway origin (additive).
+#   STRATOCLAVE_PRIVATE_RATE_LIMIT
+#                         Optional. Requests per 5 minutes, all PrivateLink
+#                         callers together, enforced by a regional web ACL.
 #   STRATOCLAVE_CLOUDFRONT_ORIGIN
 #                         'public' | 'vpc-expand' | 'vpc-switch' | 'vpc' | 'apigw'
 #                         (default: 'apigw', since the fix for #352 — 'vpc'
 #                         and 'public' both depend on a connectivity shape
 #                         VPC Block Public Access blocks unconditionally).
 #                         Only meaningful under STRATOCLAVE_ENTRY=cloudfront
-#                         (refused under 'private'; forced to 'vpc' under
-#                         'both'). A fresh deployment may rely on the default
+#                         (refused under 'private'; 'vpc' or 'apigw' under
+#                         'both', default 'vpc'). A fresh deployment may rely on the default
 #                         directly; an EXISTING deployment that never set this
 #                         variable moves from 'vpc' to 'apigw' on its next
 #                         deploy with no other change (a direct, one-deploy
@@ -304,6 +310,7 @@ ECR_STACK="${PREFIX}-ecr"
 ALB_STACK="${PREFIX}-alb"
 FRONTEND_STACK="${PREFIX}-frontend"
 PRIVATE_LINK_STACK="${PREFIX}-private-link"
+APIGW_INGRESS_STACK="${PREFIX}-apigw-ingress"
 COGNITO_STACK="${PREFIX}-cognito"
 ECS_STACK="${PREFIX}-ecs"
 CONFIG_STACK="${PREFIX}-config"
@@ -327,12 +334,27 @@ get_stack_output() {
 }
 
 stack_exists() {
-  local stack_name=$1
-  aws cloudformation describe-stacks \
+  local stack_name=$1 out rc
+  set +e
+  out=$(aws cloudformation describe-stacks \
     --stack-name "$stack_name" \
     --region "$REGION" \
     --query "Stacks[0].StackStatus" \
-    --output text 2>/dev/null | grep -qvE "DELETE_COMPLETE|ROLLBACK_COMPLETE"
+    --output text 2>&1)
+  rc=$?
+  set -e
+  if [ "$rc" -ne 0 ]; then
+    case "$out" in
+      *"does not exist"*) return 1 ;;
+      *)
+        # Any other failure says nothing about the stack. Read as "no stack",
+        # it would let a guard pass that is there to stop this run.
+        log_error "cannot tell whether stack $stack_name exists: $out"
+        exit 1
+        ;;
+    esac
+  fi
+  case "$out" in DELETE_COMPLETE|ROLLBACK_COMPLETE) return 1 ;; esac
 }
 
 # Shared, memoized read of this account/region's VPC Block Public Access
@@ -522,6 +544,26 @@ check_entry_mode_stack_guard() {
     deployed_entry="private"
   elif [ "$frontend_exists" = "true" ] && [ "$private_link_exists" = "true" ]; then
     deployed_entry="both"
+  fi
+  # The one supported switch: adding the PrivateLink leg to a `cloudfront`
+  # deployment whose CloudFront origin is API Gateway. There the change only
+  # adds resources (test/add-private-link-migration.test.ts holds it to
+  # that), and it must be asked for by name.
+  if [ "$deployed_entry" = "cloudfront" ] && [ "$ENTRY" = "both" ] &&
+     [ "${STRATOCLAVE_ENTRY_MIGRATION:-}" = "add-private-link" ]; then
+    if [ "$CLOUDFRONT_ORIGIN" = "apigw" ] && stack_exists "$APIGW_INGRESS_STACK"; then
+      log_warn "Adding the PrivateLink leg to the existing cloudfront deployment (STRATOCLAVE_ENTRY_MIGRATION=add-private-link)."
+      return 0
+    fi
+    log_error "STRATOCLAVE_ENTRY_MIGRATION=add-private-link needs a deployment whose CloudFront origin is already API Gateway, and STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw set on this run (got '$CLOUDFRONT_ORIGIN'). Move the origin to apigw first, as its own deploy. See docs/DEPLOYMENT.md, 'Adding PrivateLink to an existing deployment'."
+    exit 1
+  fi
+  # `both` without the variable means a VPC origin. On a deployment that runs
+  # the API Gateway origin that would replace the live CloudFront origin.
+  if [ "$deployed_entry" = "both" ] && [ "$ENTRY" = "both" ] &&
+     [ -z "${STRATOCLAVE_CLOUDFRONT_ORIGIN:-}" ] && stack_exists "$APIGW_INGRESS_STACK"; then
+    log_error "This deployment uses the API Gateway origin, and STRATOCLAVE_CLOUDFRONT_ORIGIN is not set: under STRATOCLAVE_ENTRY=both that means 'vpc' and would replace the CloudFront origin. Set STRATOCLAVE_CLOUDFRONT_ORIGIN=apigw (or 'vpc' to change it on purpose)."
+    exit 1
   fi
   if [ -n "$deployed_entry" ] && [ "$deployed_entry" != "$ENTRY" ]; then
     local msg="STRATOCLAVE_ENTRY=$ENTRY was requested, but this prefix's last successful deploy used STRATOCLAVE_ENTRY=$deployed_entry (FrontendStack exists: $frontend_exists, PrivateLinkStack exists: $private_link_exists). Switching entry mode on an existing deployment is not supported for ANY pair of modes — cloudfront<->private, cloudfront<->both, AND private<->both all replace NetworkStack's security groups and AlbStack's listeners out from under a live deployment rather than failing cleanly. Deploy STRATOCLAVE_ENTRY=$ENTRY under a fresh STRATOCLAVE_PREFIX instead. See docs/DEPLOYMENT.md's entry-mode section."
@@ -885,7 +927,7 @@ if [ "$DRY_RUN" = true ]; then
     if [ "$ENABLE_WAF_EFFECTIVE" != "false" ]; then
       echo "  5. $WAF_STACK"
     fi
-    echo "  6. $FRONTEND_STACK      (via a CloudFront VPC origin onto the internal ALB)"
+    echo "  6. $FRONTEND_STACK      (origin: $CLOUDFRONT_ORIGIN, onto the internal ALB)"
     echo "  7. $PRIVATE_LINK_STACK"
     echo "  8. $COGNITO_STACK"
     echo "  9. $ECS_STACK"

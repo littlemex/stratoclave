@@ -2585,8 +2585,8 @@
    "anchor": "boundary:the design document states the condition in the sentence"
   },
   {
-   "id": "cl-6d9060b888c8",
-   "claim": "`STRATOCLAVE_CLOUDFRONT_ORIGIN` is forced to `vpc` in this mode and refuses every other value: `both`'s whole point is that the ALB has no public address, so there is nothing for `public`/`vpc-expand`/`vpc-switch` to describe a state of.",
+   "id": "cl-cd6c33a928d3",
+   "claim": "Only `vpc` and `apigw` are accepted, so under `both` the ALB never has a public address.",
    "anchor": "boundary:the design document states the condition in the sentence"
   },
   {

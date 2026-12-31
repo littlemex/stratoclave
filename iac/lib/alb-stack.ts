@@ -263,14 +263,14 @@ export class AlbStack extends cdk.Stack {
     const { prefix } = props;
     const entryMode = props.entryMode ?? 'cloudfront';
     const cloudfrontOrigin = props.cloudfrontOrigin ?? 'public';
-    if (entryMode === 'both' && cloudfrontOrigin !== 'vpc') {
+    if (entryMode === 'both' && cloudfrontOrigin !== 'vpc' && cloudfrontOrigin !== 'apigw') {
       // Primary guard is `resolveCloudfrontOriginConfig` in
       // lib/entry-config.ts. This throw only fires if a future caller
       // constructs AlbStack directly with an inconsistent combination,
       // bypassing that guard — same posture as NetworkStack's own
       // defence-in-depth assertion.
       throw new Error(
-        `AlbStack: entryMode "both" requires cloudfrontOrigin "vpc" (got "${cloudfrontOrigin}"). ` +
+        `AlbStack: entryMode "both" requires cloudfrontOrigin "vpc" or "apigw" (got "${cloudfrontOrigin}"). ` +
           'A "both" deployment keeps exactly one ALB, internal only, serving both CloudFront ' +
           '(via a VPC origin) and PrivateLink; a public ALB alongside PrivateLink would defeat ' +
           'the reason PrivateLink exists. This should have been refused already by ' +

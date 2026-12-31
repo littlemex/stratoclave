@@ -3,6 +3,7 @@ import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import * as elbv2_targets from 'aws-cdk-lib/aws-elasticloadbalancingv2-targets';
 import * as iam from 'aws-cdk-lib/aws-iam';
+import * as wafv2 from 'aws-cdk-lib/aws-wafv2';
 import { Construct } from 'constructs';
 import { applyCommonTags, putStringParameter } from './_common';
 
@@ -35,6 +36,14 @@ export interface PrivateLinkStackProps extends cdk.StackProps {
    * @default false
    */
   deletionProtection?: boolean;
+  /**
+   * Put a regional web ACL on the ALB that limits the PrivateLink leg.
+   * `cloudFrontSecret`: the header value only CloudFront's requests carry;
+   * those are not counted. Undefined where the ALB has no CloudFront leg.
+   */
+  /** Other regions whose consumers may connect (cross-region PrivateLink). */
+  supportedRegions?: string[];
+  rateLimit?: { alb: elbv2.IApplicationLoadBalancer; per5Min: number; cloudFrontSecret?: string };
 }
 
 /**
@@ -126,6 +135,13 @@ export class PrivateLinkStack extends cdk.Stack {
       allowedPrincipals: props.allowedPrincipals.map((arn) => new iam.ArnPrincipal(arn)),
     });
 
+    if (props.supportedRegions) {
+      const service = endpointService.node.findAll().find((c) => c instanceof ec2.CfnVPCEndpointService);
+      if (!service) throw new Error("the endpoint service has no CloudFormation resource to set regions on");
+      (service as ec2.CfnVPCEndpointService).supportedRegions = props.supportedRegions;
+    }
+    if (props.rateLimit) this.limit(prefix, props.rateLimit);
+
     this.endpointServiceName = endpointService.vpcEndpointServiceName;
     this.privateUrl = props.privateUrl;
 
@@ -149,5 +165,80 @@ export class PrivateLinkStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'PrivateUrl', { value: this.privateUrl });
 
     applyCommonTags(this, prefix, 'PrivateLink');
+  }
+
+  /**
+   * One bucket for everything that did not come through CloudFront. The key is
+   * not the address (PrivateLink hides it) and not `Host` (the caller picks it):
+   * a caller can leave out the CloudFront header, never forge it.
+   */
+  private limit(prefix: string, rate: NonNullable<PrivateLinkStackProps['rateLimit']>): void {
+    const visibility = (name: string) => ({
+      sampledRequestsEnabled: false,
+      cloudWatchMetricsEnabled: true,
+      metricName: name,
+    });
+    const exactly = (
+      fieldToMatch: wafv2.CfnWebACL.FieldToMatchProperty,
+      searchString: string,
+    ): wafv2.CfnWebACL.StatementProperty => ({
+      byteMatchStatement: {
+        fieldToMatch,
+        positionalConstraint: 'EXACTLY',
+        searchString,
+        textTransformations: [{ priority: 0, type: 'NONE' }],
+      },
+    });
+    const not = (statement: wafv2.CfnWebACL.StatementProperty) => ({ notStatement: { statement } });
+    // Both load balancers in front of this ALB check `/health` through this
+    // web ACL, with no header of ours. Counted, their checks are answered 429
+    // once the limit is reached and every target turns unhealthy, the
+    // CloudFront leg's too.
+    const notHealth = not(exactly({ uriPath: {} }, '/health'));
+    const counted: wafv2.CfnWebACL.StatementProperty = rate.cloudFrontSecret
+      ? {
+          andStatement: {
+            statements: [
+              notHealth,
+              not(
+                exactly(
+                  {
+                    singleHeader: {
+                      Name: 'x-stratoclave-origin-verify',
+                    } as unknown as wafv2.CfnWebACL.SingleHeaderProperty,
+                  },
+                  rate.cloudFrontSecret,
+                ),
+              ),
+            ],
+          },
+        }
+      : notHealth;
+    const acl = new wafv2.CfnWebACL(this, 'RateLimitWebAcl', {
+      name: `${prefix}-private-rate-limit`,
+      scope: 'REGIONAL',
+      defaultAction: { allow: {} },
+      visibilityConfig: visibility(`${prefix}-private-rate-limit`),
+      rules: [
+        {
+          name: 'PrivateLinkRate',
+          priority: 0,
+          action: { block: { customResponse: { responseCode: 429 } } },
+          visibilityConfig: visibility(`${prefix}-private-rate-limit-block`),
+          statement: {
+            rateBasedStatement: {
+              limit: rate.per5Min,
+              evaluationWindowSec: 300,
+              aggregateKeyType: 'CONSTANT',
+              scopeDownStatement: counted,
+            },
+          },
+        },
+      ],
+    });
+    new wafv2.CfnWebACLAssociation(this, 'RateLimitAssociation', {
+      resourceArn: rate.alb.loadBalancerArn,
+      webAclArn: acl.attrArn,
+    });
   }
 }

@@ -22,7 +22,7 @@
  *     internal entry point with no certificate or no allowed principal is
  *     not a smaller version of the feature, it is a different and broken
  *     one.
- *   - `both`: CloudFront (via a VPC origin) AND PrivateLink share ONE
+ *   - `both`: CloudFront (via a VPC origin or API Gateway) AND PrivateLink share ONE
  *     internal ALB and one backend. Requires the SAME three variables as
  *     `private` (the operator's PrivateLink leg needs its own certificate,
  *     domain, and allowed-principals list regardless of CloudFront also
@@ -49,6 +49,17 @@ export interface PrivateEntryConfig {
    * rejected before this type is produced.
    */
   readonly allowedPrincipals: string[];
+  /**
+   * `STRATOCLAVE_PRIVATE_RATE_LIMIT` — optional: the requests per 5 minutes
+   * that all PrivateLink callers together may make, enforced by a regional web
+   * ACL. PrivateLink hides the caller's address, so there is one bucket.
+   */
+  readonly rateLimitPer5Min?: number;
+  /**
+   * `STRATOCLAVE_PRIVATE_SUPPORTED_REGIONS` — optional: other regions whose
+   * consumers may create an endpoint for this service (cross-region PrivateLink).
+   */
+  readonly supportedRegions?: string[];
 }
 
 /**
@@ -204,7 +215,29 @@ function resolvePrivateEntryConfig(
     );
   }
 
-  return { certificateArn, domainName, allowedPrincipals };
+  const rateRaw = (env.STRATOCLAVE_PRIVATE_RATE_LIMIT ?? '').trim();
+  const supportedRegions = parsePrincipalList((env.STRATOCLAVE_PRIVATE_SUPPORTED_REGIONS ?? '').trim());
+  const badRegions = supportedRegions.filter((r) => !/^[a-z]{2}(-[a-z]+)+-\d$/.test(r));
+  if (badRegions.length > 0) {
+    throw new Error(
+      `STRATOCLAVE_PRIVATE_SUPPORTED_REGIONS must be a comma-separated list of AWS regions. Not one: ${badRegions.join(', ')}.`,
+    );
+  }
+  const base = {
+    certificateArn,
+    domainName,
+    allowedPrincipals,
+    ...(supportedRegions.length > 0 ? { supportedRegions } : {}),
+  };
+  if (rateRaw === '') return base;
+  const rateLimitPer5Min = Number(rateRaw);
+  if (!/^\d+$/.test(rateRaw) || rateLimitPer5Min < 10 || rateLimitPer5Min > 2_000_000_000) {
+    throw new Error(
+      `STRATOCLAVE_PRIVATE_RATE_LIMIT ("${rateRaw}") must be a whole number of requests per ` +
+        '5 minutes, from 10 to 2000000000. Leave it unset for no limit.',
+    );
+  }
+  return { ...base, rateLimitPer5Min };
 }
 
 /**
@@ -483,13 +516,13 @@ export function resolveCloudfrontOriginConfig(
     );
   }
 
-  if (entryMode === 'both' && mode !== 'vpc') {
+  if (entryMode === 'both' && mode !== 'vpc' && mode !== 'apigw') {
     throw new Error(
       `STRATOCLAVE_CLOUDFRONT_ORIGIN=${mode} is refused under STRATOCLAVE_ENTRY=both: a "both" ` +
         'deployment keeps exactly one ALB, internal only, serving both CloudFront (via a VPC ' +
-        'origin) and PrivateLink — there is no public ALB for "public"/"vpc-expand"/"vpc-switch" ' +
-        'to describe a state of. Unset STRATOCLAVE_CLOUDFRONT_ORIGIN (or set it to "vpc") when ' +
-        'deploying STRATOCLAVE_ENTRY=both.',
+        'origin or API Gateway) and PrivateLink — there is no public ALB for "public"/"vpc-expand"/' +
+        '"vpc-switch"/"vpc-contract" to describe a state of. Unset STRATOCLAVE_CLOUDFRONT_ORIGIN, ' +
+        'or set it to "vpc" or "apigw" when deploying STRATOCLAVE_ENTRY=both.',
     );
   }
 

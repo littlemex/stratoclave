@@ -179,10 +179,32 @@ describe('resolveEntryConfig', () => {
       ).toThrow(/has no effect under STRATOCLAVE_ENTRY=private/);
     });
 
-    test('explicit "apigw" under "both" is refused (forced "vpc", no other literal allowed)', () => {
+    test('explicit "apigw" under "both" is taken; a public-ALB state is not', () => {
+      expect(resolveCloudfrontOriginConfig({ STRATOCLAVE_CLOUDFRONT_ORIGIN: 'apigw' }, 'both')).toBe('apigw');
       expect(() =>
-        resolveCloudfrontOriginConfig({ STRATOCLAVE_CLOUDFRONT_ORIGIN: 'apigw' }, 'both'),
+        resolveCloudfrontOriginConfig({ STRATOCLAVE_CLOUDFRONT_ORIGIN: 'vpc-switch' }, 'both'),
       ).toThrow(/is refused under STRATOCLAVE_ENTRY=both/);
+    });
+  });
+
+  describe('STRATOCLAVE_PRIVATE_RATE_LIMIT', () => {
+    const env = {
+      STRATOCLAVE_ENTRY: 'private',
+      STRATOCLAVE_PRIVATE_CERTIFICATE_ARN: 'arn:aws:acm:us-east-1:123456789012:certificate/00ab',
+      STRATOCLAVE_PRIVATE_DOMAIN: 'gw.internal.example.com',
+      STRATOCLAVE_PRIVATE_ALLOWED_PRINCIPALS: 'arn:aws:iam::123456789012:root',
+    };
+    const limit = (value?: string) => {
+      const got = resolveEntryConfig({ ...env, STRATOCLAVE_PRIVATE_RATE_LIMIT: value }, 'us-east-1');
+      return got.mode === 'private' ? got.privateEntry.rateLimitPer5Min : null;
+    };
+
+    test('unset or empty is no limit; a number is taken', () => {
+      expect([limit(), limit(''), limit('3000')]).toEqual([undefined, undefined, 3000]);
+    });
+
+    test.each(['0', '9', '-1', '1.5', 'ten', '3e3'])('%s is refused', (value) => {
+      expect(() => limit(value)).toThrow(/STRATOCLAVE_PRIVATE_RATE_LIMIT/);
     });
   });
 
