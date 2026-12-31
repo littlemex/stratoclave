@@ -64,6 +64,8 @@ class CreateUserRequest(BaseModel):
 
     email: str = Field(min_length=3, max_length=254)
     role: Role = "user"
+    # #485: a "service" user (automation) takes no seat in a seat-tracked pool.
+    kind: Literal["person", "service"] = "person"
     tenant_id: Optional[str] = Field(default=None, max_length=64)
     total_credit: Optional[int] = Field(default=None, ge=0, le=MAX_TOKEN_CREDIT)
     # i18n: admin can pre-set the new user's UI locale. Omit = server
@@ -204,6 +206,7 @@ def create_user(
         role=body.role,
         total_credit=body.total_credit,
         allow_resurrection=True,
+        seatless=body.kind == "service",
     )
 
     # Always emit an audit log; use event=admin_created when the new user is an admin.

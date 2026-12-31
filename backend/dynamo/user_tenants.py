@@ -124,6 +124,7 @@ class UserTenantsRepository:
         role: str = "user",
         total_credit: Optional[int] = None,
         allow_resurrection: bool = False,
+        seatless: bool = False,
     ) -> dict[str, Any]:
         """Create if missing, return as-is if already active.
 
@@ -133,6 +134,10 @@ class UserTenantsRepository:
         deliberate provisioning (admin re-add, SSO re-registration)
         should revive a membership. See P0-1 in SECURITY_REVIEW_2026-04
         for the incident that motivated this gate.
+
+        `seatless` (#485) marks a membership that takes no seat (a service
+        user). It is set when the row is first made and kept from then on: a
+        resurrection or a tenant switch does not change it.
 
         total_credit precedence (§5.1):
           1. explicit `total_credit` argument  → user_override
@@ -164,9 +169,12 @@ class UserTenantsRepository:
                 "created_at": now,
                 "updated_at": now,
             }
+            if seatless:
+                item["seatless"] = True
             self._table.put_item(Item=item)
             # A brand-new active membership is +1 seat (L4 membership delta).
-            self._adjust_pool_seat_delta_best_effort(tenant_id=tenant_id, seat_delta=1)
+            if not seatless:
+                self._adjust_pool_seat_delta_best_effort(tenant_id=tenant_id, seat_delta=1)
             return item
 
         if existing.get("status") == "archived":
@@ -212,7 +220,8 @@ class UserTenantsRepository:
             )
             # A resurrected membership is also +1 seat (L4): it was archived
             # (0 seats) and is active again.
-            self._adjust_pool_seat_delta_best_effort(tenant_id=tenant_id, seat_delta=1)
+            if not existing.get("seatless"):
+                self._adjust_pool_seat_delta_best_effort(tenant_id=tenant_id, seat_delta=1)
             return resp.get("Attributes", {})
 
         # Already active — return as-is (credit is not modified, and no
@@ -295,7 +304,7 @@ class UserTenantsRepository:
         while True:
             resp = self._table.scan(**kwargs)
             for it in resp.get("Items", []):
-                if str(it.get("status", "active")) != "active":
+                if str(it.get("status", "active")) != "active" or it.get("seatless"):
                     continue
                 tid = str(it.get("tenant_id") or "")
                 if tid:
@@ -321,8 +330,9 @@ class UserTenantsRepository:
         a retry, and it is why the caller must not pre-filter on a read.
         """
         try:
-            self._table.update_item(
+            archived = self._table.update_item(
                 Key={"user_id": user_id, "tenant_id": tenant_id},
+                ReturnValues="ALL_NEW",
                 UpdateExpression="SET #s = :archived, updated_at = :now",
                 ConditionExpression=(
                     "attribute_exists(user_id) AND "
@@ -338,7 +348,8 @@ class UserTenantsRepository:
             if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
                 return False  # already archived, or gone — no seat to give back
             raise
-        self._adjust_pool_seat_delta_best_effort(tenant_id=tenant_id, seat_delta=-1)
+        if not archived.get("Attributes", {}).get("seatless"):
+            self._adjust_pool_seat_delta_best_effort(tenant_id=tenant_id, seat_delta=-1)
         return True
 
     # ----- credit operations -----
@@ -727,6 +738,12 @@ class UserTenantsRepository:
             credit, credit_source = self._resolve_tenant_default(new_tenant_id)
 
         now = _now_iso()
+        # #485: fixed when the membership was made, so a read before the
+        # transaction cannot be stale in a way that matters.
+        old_row = self._table.get_item(
+            Key={"user_id": user_id, "tenant_id": old_tenant_id}, ConsistentRead=True
+        ).get("Item") or {}
+        seatless = bool(old_row.get("seatless"))
         users_tbl = users_table_name()
         user_tenants_tbl = self._table.name
         # Use a low-level DynamoDB client for TransactWriteItems.
@@ -774,6 +791,7 @@ class UserTenantsRepository:
                         "credit_source": {"S": credit_source},
                         "created_at": {"S": now},
                         "updated_at": {"S": now},
+                        **({"seatless": {"BOOL": True}} if seatless else {}),
                     },
                     "ConditionExpression": "attribute_not_exists(user_id) OR #s = :archived",
                     "ExpressionAttributeNames": {"#s": "status"},
@@ -819,8 +837,9 @@ class UserTenantsRepository:
         # would have raised above) and the new row IS active now, so both
         # deltas are unconditionally correct here — applied AFTER the
         # transaction commits, best-effort, exactly like ensure()'s.
-        self._adjust_pool_seat_delta_best_effort(tenant_id=old_tenant_id, seat_delta=-1)
-        self._adjust_pool_seat_delta_best_effort(tenant_id=new_tenant_id, seat_delta=1)
+        if not seatless:
+            self._adjust_pool_seat_delta_best_effort(tenant_id=old_tenant_id, seat_delta=-1)
+            self._adjust_pool_seat_delta_best_effort(tenant_id=new_tenant_id, seat_delta=1)
 
         # Fetch the newly written UserTenants record to return.
         resp = self._table.get_item(
