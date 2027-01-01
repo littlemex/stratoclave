@@ -516,10 +516,11 @@ does not carry.
 
 A program that renews keys on a member's behalf can ask whether that member is
 still there: `GET /api/mvp/me/tenant-members/{user_id}` (permission
-`members:read-own-tenant`) answers `{"user_id", "active"}` for the caller's own
-tenant only. It gives no e-mail or role, and answers the same `false` for a
-removed member, somebody of another tenant and an id that never was; it says only
-what the membership row says, not whether a key of theirs still works.
+`members:read-own-tenant`) answers `{"user_id", "active", "lead"}` for the caller's own
+tenant only. It gives no e-mail; the one thing it says about a role is whether
+that id leads the caller's tenant (`lead`). `active` is `false` alike for a removed
+member, somebody of another tenant and an id that never was; the answer says only
+what the gateway's records say, not whether a key of theirs still works.
 
 Revoking a key is a conditional update that takes effect on the next request
 (no in-process caching). When a user is deleted or switched to a new tenant,
