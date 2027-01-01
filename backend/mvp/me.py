@@ -183,6 +183,7 @@ class TenantMembershipResponse(BaseModel):
     user_id: str
     active: bool
     lead: bool
+    tenant_id: str
 
 
 @router.get("/me/tenant-members/{user_id}", response_model=TenantMembershipResponse)
@@ -205,7 +206,10 @@ def tenant_membership(
     gone = is_user_deleted(record)
     # The one statement of who owns a tenant, asked about `user_id` instead of the caller.
     lead = not gone and is_tenant_owner(tenant, SimpleNamespace(user_id=user_id, roles=(record or {}).get("roles") or []))
-    return TenantMembershipResponse(user_id=user_id, active=member is not None and not gone, lead=lead)
+    # Which tenant was answered about: the key's own. A program that holds a key of the wrong tenant would otherwise
+    # read "nobody is a member" as the truth about its own (devbox#738).
+    return TenantMembershipResponse(user_id=user_id, active=member is not None and not gone, lead=lead,
+                                    tenant_id=user.org_id)
 
 
 @router.patch("/me", response_model=UpdateMeResponse)

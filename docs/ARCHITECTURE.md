@@ -516,7 +516,7 @@ does not carry.
 
 A program that renews keys on a member's behalf can ask whether that member is
 still there: `GET /api/mvp/me/tenant-members/{user_id}` (permission
-`members:read-own-tenant`) answers `{"user_id", "active", "lead"}` for the caller's own
+`members:read-own-tenant`) answers `{"user_id", "active", "lead", "tenant_id"}` (the tenant of the key) for the caller's own
 tenant only. It gives no e-mail; the one thing it says about a role is whether
 that id leads the caller's tenant (`lead`). `active` is `false` alike for a removed
 member, somebody of another tenant and an id that never was; the answer says only

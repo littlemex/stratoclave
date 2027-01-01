@@ -52,7 +52,7 @@ def test_only_an_active_member_of_the_callers_own_tenant_is_true(monkeypatch):
     for user_id, active in (("u-in", True), ("u-gone", False), ("u-other", False), ("nobody", False)):
         answer = c.get(f"/api/mvp/me/tenant-members/{user_id}")
         assert answer.status_code == 200, answer.text
-        assert answer.json() == {"user_id": user_id, "active": active, "lead": False}
+        assert answer.json() == {"user_id": user_id, "active": active, "lead": False, "tenant_id": "t-1"}
 
 
 def test_the_lead_is_who_the_tenant_names_and_who_still_holds_the_role(monkeypatch):

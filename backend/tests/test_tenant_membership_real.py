@@ -104,3 +104,9 @@ def test_a_deleted_lead_leads_nothing(c):
     assert ask(c, k, "boss").json()["lead"] is True
     UsersRepository().mark_deleted("boss")
     assert ask(c, k, "boss").json()["lead"] is False
+
+
+def test_the_answer_names_the_tenant_it_is_about(c):
+    """The caller's own, whoever is asked about: nothing the caller did not have."""
+    k = key("a1", SCOPE)
+    assert {ask(c, k, uid).json()["tenant_id"] for uid in ("a2", "b1", "nn")} == {"t-a"}
