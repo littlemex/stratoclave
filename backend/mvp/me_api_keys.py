@@ -166,7 +166,9 @@ class ApiKeySummary(BaseModel):
     budget_used_microusd: Optional[int] = None
     # devbox#196: what requests sent with this key itself have cost, capped or not; its derived keys count their
     # own. A report, not a wall: nothing is refused by it, and an update that failed is missing from it.
-    # `metered_unpriced_requests` are in `metered_requests` and not in the sum. Filled by the single-key read only.
+    # `metered_unpriced_requests` are in `metered_requests` and not in the sum. It is a lower figure than the cap's:
+    # requests that ended without reported usage may be missing or 0, and a rotated or refreshed key starts at 0 (the
+    # old key keeps its own, which a signed-in owner can read and the new key cannot). Filled by the single-key read only.
     metered_microusd: Optional[int] = None
     metered_requests: Optional[int] = None
     metered_unpriced_requests: Optional[int] = None

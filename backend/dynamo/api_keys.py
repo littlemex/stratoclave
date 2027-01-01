@@ -1953,8 +1953,9 @@ class ApiKeysRepository:
     def add_usage(self, key_hash: str, cost_microusd: Optional[int]) -> None:
         """devbox#196: count what one settled request cost on the key that sent it, whether or not the key has a cap.
 
-        A figure to read, not a wall: nothing is admitted or refused by it. A request with no price is counted apart,
-        so the sum never passes for the whole. A failure is logged and swallowed -- the charge and the usage row are
+        A figure to read, not a wall: nothing is admitted or refused by it. A settled request with no price is counted
+        apart. It is not the whole: a request that ends without reported usage (a provider error, a cut stream) may be
+        missing or counted as 0, though a cap on the key stays charged. A failure is logged and swallowed -- the charge and the usage row are
         already written, and a report must not fail the request it reports on. `attribute_exists` keeps an unknown
         hash from becoming a key row."""
         priced = cost_microusd is not None

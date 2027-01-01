@@ -40,7 +40,10 @@ This is the compatibility surface. It is the one 1.0 committed to, restated for 
   answers `metered_microusd`, `metered_requests` and `metered_unpriced_requests` for the key itself (a derived key
   counts its own), under the same rule as the cap figures: a key sees them for itself and the keys it derived. It is a
   report, not a wall: nothing is admitted or refused by it, an update that fails is logged and left out, and
-  requests with no price are counted apart. It starts at the deploy; nothing is backfilled. One more item update per
+  settled requests with no price are counted apart. It can be lower than what a cap was charged: requests that end
+  without reported usage may be missing or counted as 0, as may one whose usage row could not be written. A rotated or
+  refreshed key starts at 0; the old key keeps its figure, which a signed-in owner can read and the new key cannot.
+  It starts at the deploy; nothing is backfilled. One more item update per
   settled request sent with a key.
 
 ## [2.0.0] — 2027-01-01
