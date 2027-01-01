@@ -1681,6 +1681,9 @@
   "cl-3b010eb41e34": {
    "first_seen": "added with the README section on keys for agents (2.0.0)"
   },
+  "cl-cfd6c19c8673": {
+   "first_seen": "the membership check for littlemex/devbox#738: what its boolean does and does not say"
+  },
   "cl-7e95605a9039": {
    "first_seen": "#518: the month row needs no scheduled job (C14.13)"
   },

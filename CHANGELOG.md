@@ -36,6 +36,10 @@ This is the compatibility surface. It is the one 1.0 committed to, restated for 
 
 ### Added
 
+- Permission `members:read-own-tenant`, granted to every shipped role (a key holds it only if made with it):
+  `GET /api/mvp/me/tenant-members/{user_id}` answers whether a user id is an active, undeleted member of the
+  caller's own tenant, for a program that renews what a member started (littlemex/devbox#738). It writes no audit
+  event; requests show in the server's request lines like the other `/me` reads.
 - A tenant's budget is `monthly` or `prepaid` (#518). A monthly limit renews itself
   at the month boundary with no scheduled job; a prepaid total is used until spent,
   with an optional expiry and top-ups.

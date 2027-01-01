@@ -47,6 +47,7 @@ CONCRETE = [
     # Seeing one's own remaining capacity. No edge from `limits:raise-self`: the
     # route that shows it names both.
     "limits:read-self",
+    "members:read-own-tenant",
     "messages:send", "responses:send",
     # Discovered-model operator surfaces: seeing a discovered record, its
     # blockers and its evidence is one authority; creating a promotion

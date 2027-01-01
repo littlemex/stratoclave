@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from boto3.dynamodb.conditions import Key as boto3_key
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from dynamo import TenantsRepository, UsageLogsRepository, UsersRepository, UserTenantsRepository
@@ -15,7 +15,7 @@ from dynamo import TenantsRepository, UsageLogsRepository, UsersRepository, User
 from ._pipeline import eligibility_listing_context
 from .admin_tenants import UsageByTagResponse, usage_by_tag_response
 from .authz import effective_permissions, log_audit_event, require_permission
-from .deps import AuthenticatedUser, get_current_user
+from .deps import AuthenticatedUser, get_current_user, is_user_deleted
 from .eligibility import refusal_for
 from .models import registry_entries
 from .pricing import effective_rates
@@ -176,6 +176,26 @@ def me_permissions(
         key_expires_at=(user.key_expires_at if user.auth_kind == "api_key" else None),
         permissions=effective_permissions(user),
     )
+
+
+class TenantMembershipResponse(BaseModel):
+    user_id: str
+    active: bool
+
+
+@router.get("/me/tenant-members/{user_id}", response_model=TenantMembershipResponse)
+def tenant_membership(
+    user_id: str = Path(min_length=1, max_length=128),
+    user: AuthenticatedUser = Depends(require_permission("members:read-own-tenant")),
+) -> TenantMembershipResponse:
+    """Whether `user_id` is an active member of the CALLER'S tenant (littlemex/devbox#738): what a program that renews
+    a member's keys has to ask. The tenant is the caller's own, never a parameter, and the answer is one boolean: no
+    e-mail, no role, and the same `false` for somebody of another tenant, a removed member and an id that never was."""
+    member = UserTenantsRepository().get(user_id=user_id, tenant_id=user.org_id, consistent_read=True)
+    # A deletion writes the user's tombstone first and archives the membership last: if it stops between, the row says
+    # active for somebody who is gone.
+    active = member is not None and not is_user_deleted(UsersRepository().get_by_user_id(user_id))
+    return TenantMembershipResponse(user_id=user_id, active=active)
 
 
 @router.patch("/me", response_model=UpdateMeResponse)
