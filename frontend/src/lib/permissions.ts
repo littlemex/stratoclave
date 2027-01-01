@@ -37,6 +37,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
     'models:*',
     'messages:send',
     'responses:send',
+    'members:*',
   ],
   team_lead: [
     'tenants:create',
@@ -71,6 +72,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
     'models:discover',
     'messages:send',
     'responses:send',
+    'members:read-own-tenant',
   ],
   user: [
     'messages:send',
@@ -85,6 +87,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
     'apikeys:create-self',
     'apikeys:revoke-self',
     'apikeys:refresh-self',
+    'members:read-own-tenant',
   ],
 }
 

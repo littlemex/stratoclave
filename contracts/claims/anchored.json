@@ -2916,6 +2916,11 @@
    "id": "cl-3b010eb41e34",
    "claim": "`budget_microusd` on key creation or derive. A call over the limit gets `402` `key_budget_exhausted`. Some Responses features whose cost cannot be sized are unavailable to a capped key; see [`CHANGELOG.md`](./CHANGELOG.md)",
    "anchor": "contract:C6.18@47979365"
+  },
+  {
+   "id": "cl-cfd6c19c8673",
+   "claim": "It gives no e-mail or role, and answers the same `false` for a removed member, somebody of another tenant and an id that never was; it says only what the membership row says, not whether a key of theirs still works.",
+   "anchor": "boundary:'only' and 'not': the answer is the membership row's and says nothing of the keys a removed member holds"
   }
  ]
 }

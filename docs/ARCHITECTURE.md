@@ -514,6 +514,13 @@ narrower than `GET /me/api-keys`, which lists the owner's other keys too and
 needs `apikeys:read-self` — a scope a key minted only for sending messages
 does not carry.
 
+A program that renews keys on a member's behalf can ask whether that member is
+still there: `GET /api/mvp/me/tenant-members/{user_id}` (permission
+`members:read-own-tenant`) answers `{"user_id", "active"}` for the caller's own
+tenant only. It gives no e-mail or role, and answers the same `false` for a
+removed member, somebody of another tenant and an id that never was; it says only
+what the membership row says, not whether a key of theirs still works.
+
 Revoking a key is a conditional update that takes effect on the next request
 (no in-process caching). When a user is deleted or switched to a new tenant,
 `ApiKeysRepository.revoke_all_for_user` bulk-revokes all keys belonging to

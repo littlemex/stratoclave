@@ -221,6 +221,9 @@ ALL_SCOPES: tuple[str, ...] = (
     "limits:approve", "limits:approve-own", "limits:raise-self",
     # Seeing one's own remaining capacity, for a caller that files nothing.
     "limits:read-self",
+    # Whether a user id is still an active member of the caller's OWN tenant, yes or no and nothing else: for a
+    # program that renews what a member started (littlemex/devbox#738). No implication edge.
+    "members:read-own-tenant",
     "messages:send", "responses:send",
     # Discovery's own authority, separate from `entitlements:*` above for the
     # same reason `entitlements:grant`/`entitlements:read` are split from each
