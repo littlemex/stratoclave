@@ -380,7 +380,6 @@ _DECLARATIONS: tuple[PoolAttribute, ...] = (
         writers=(
             "dynamo.tenant_budgets:TenantBudgetsRepository.set_prepaid",
             "dynamo.tenant_budgets:TenantBudgetsRepository.resume_monthly",
-            "dynamo.tenant_budgets:TenantBudgetsRepository.roll_period_forward",
         ),
         max_value_bytes=8,
         exemption="not a quantity; says the tenant's budget is the prepaid row instead",

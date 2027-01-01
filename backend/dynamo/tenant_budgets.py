@@ -87,11 +87,14 @@ All amounts are integer micro-USD; this module never introduces a float.
 from __future__ import annotations
 
 import os
+import time
+import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Optional
 
 from boto3.dynamodb.conditions import Attr, Key
+from boto3.dynamodb.types import TypeSerializer
 from botocore.exceptions import ClientError
 
 from .client import get_dynamodb_resource, tenant_budgets_table_name
@@ -740,6 +743,7 @@ class TenantBudgetsRepository:
         seat_count: int = 0,
         seat_rate: Optional[int] = None,
         carried: Optional[dict[str, Any]] = None,
+        unless_prepaid: bool = False,
     ) -> bool:
         """Create the period's pool row, iff nobody else just created it.
 
@@ -789,6 +793,8 @@ class TenantBudgetsRepository:
         for name, value in (carried or {}).items():
             if name not in item:
                 item[name] = value
+        if unless_prepaid:
+            return self._put_monthly_row(item)
         try:
             self._table.put_item(
                 Item=item, ConditionExpression="attribute_not_exists(tenant_id)")
@@ -797,6 +803,42 @@ class TenantBudgetsRepository:
             if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
                 return False
             raise
+
+    def _put_monthly_row(self, item: dict[str, Any]) -> bool:
+        """Put a new month's row only while the tenant is not prepaid, as ONE write:
+        a switch to prepaid either precedes it, and no row appears, or follows it,
+        and `set_prepaid` finds the row to supersede."""
+        serialize = TypeSerializer().serialize
+        tenant = serialize(item["tenant_id"])
+        writes = [
+            {"ConditionCheck": {
+                "TableName": self.table_name,
+                "Key": {"tenant_id": tenant, "sk": serialize(BUDGET_CONFIG_SK)},
+                "ConditionExpression": "attribute_not_exists(tenant_id) OR #k <> :prepaid",
+                "ExpressionAttributeNames": {"#k": "kind"},
+                "ExpressionAttributeValues": {":prepaid": serialize(KIND_PREPAID)},
+            }},
+            {"Put": {
+                "TableName": self.table_name,
+                "Item": {k: serialize(v) for k, v in item.items()},
+                "ConditionExpression": "attribute_not_exists(tenant_id)",
+            }},
+        ]
+        for attempt in range(_SET_LIMIT_MAX_RETRIES):
+            try:
+                # A token per attempt: it dedupes the SDK's own resend of this
+                # call (A5) and leaves our next attempt a write of its own.
+                _budgets_low_level_client().transact_write_items(
+                    TransactItems=writes, ClientRequestToken=uuid.uuid4().hex)
+                return True
+            except ClientError as e:
+                if e.response.get("Error", {}).get("Code") != "TransactionCanceledException":
+                    raise
+                codes = {r.get("Code") for r in e.response.get("CancellationReasons") or []}
+                if "ConditionalCheckFailed" in codes:
+                    return False     # the row is there already, or the tenant is prepaid
+                time.sleep(0.02 * (attempt + 1))     # other first requests of the month
+        return False
 
     def create_seat_tracked_pool(
         self, *, tenant_id: str, period: str, seat_count: int = 0,
@@ -1228,6 +1270,7 @@ class TenantBudgetsRepository:
     def roll_period_forward(
         self, *, tenant_id: str, from_period: str, to_period: str,
         standing: Optional[dict[str, Any]] = None,
+        leaving_prepaid: bool = False,
     ) -> Optional[dict[str, Any]]:
         """Create `to_period`'s pool row from `from_period`'s, carrying exactly
         the attributes the declaration classifies as carried and recomputing the
@@ -1274,17 +1317,8 @@ class TenantBudgetsRepository:
             # its answers to the writer was a list in disguise: the declaration
             # said "carried" and the row it produced did not carry it.
             carried=seed,
+            unless_prepaid=not leaving_prepaid,
         )
-        # The tenant may have turned prepaid between the caller reading the kind
-        # and this write, after `set_prepaid` listed the rows to supersede. Read
-        # again now that the row exists: either this sees `prepaid`, or
-        # `set_prepaid` lists the row.
-        config = self.budget_config(tenant_id)
-        if config is not None and config.get("kind") == KIND_PREPAID:
-            self._table.update_item(
-                Key={"tenant_id": tenant_id, "sk": budget_sk(to_period)},
-                UpdateExpression="SET superseded_by = :k",
-                ExpressionAttributeValues={":k": KIND_PREPAID})
         new_row = self.get(tenant_id, to_period)
         if created and new_row is not None:
             # The declaration is only worth its cost if a consumer that ignores
@@ -1324,9 +1358,10 @@ class TenantBudgetsRepository:
         source = self.latest_period_before(tenant_id, resolved)
         if source is None:
             return None
-        return self.roll_period_forward(
+        row = self.roll_period_forward(
             tenant_id=tenant_id, from_period=source, to_period=resolved,
             standing=config)
+        return None if row is None or row.get(SUPERSEDED_ATTR) else row
 
     def latest_period_before(self, tenant_id: str, period: str) -> Optional[str]:
         """The most recent month before `period` that has a pool row."""
@@ -1353,8 +1388,13 @@ class TenantBudgetsRepository:
         if row is None:
             config = self.budget_config(tenant_id)
             if config is None or config.get("kind") != KIND_PREPAID:
-                return month, self.ensure_current_period_row(
-                    tenant_id=tenant_id, period=month)
+                row = self.ensure_current_period_row(tenant_id=tenant_id, period=month)
+                if row is not None:
+                    return month, row
+                # Nothing to create it from, or the tenant turned prepaid meanwhile.
+                config = self.budget_config(tenant_id)
+                if config is None or config.get("kind") != KIND_PREPAID:
+                    return month, None
         return PREPAID_PERIOD, self.get(tenant_id, PREPAID_PERIOD, consistent_read=True)
 
     def budget_expected(self, tenant_id: str, month: str) -> bool:
@@ -1370,15 +1410,30 @@ class TenantBudgetsRepository:
 
     def set_standing_limit(
         self, *, tenant_id: str, manual_limit_microusd: Optional[int],
-        status: str = "active",
-    ) -> None:
-        """Record the tenant as `monthly`, with the figure later months start at."""
+        status: str = "active", leaving_prepaid: bool = False,
+    ) -> bool:
+        """Record the tenant as `monthly`, with the figure later months start at.
+
+        False, and nothing written, if the tenant is prepaid and the caller is not
+        the one switching it back: a write that began before the switch must not
+        undo it."""
         item: dict[str, Any] = {
             "tenant_id": tenant_id, "sk": BUDGET_CONFIG_SK, "kind": KIND_MONTHLY,
             "status": status, "updated_at": _now_iso()}
         if manual_limit_microusd is not None:
             item[MANUAL_LIMIT_ATTR] = Decimal(int(manual_limit_microusd))
-        self._table.put_item(Item=item)
+        guard: dict[str, Any] = {} if leaving_prepaid else {
+            "ConditionExpression": "attribute_not_exists(tenant_id) OR #k <> :prepaid",
+            "ExpressionAttributeNames": {"#k": "kind"},
+            "ExpressionAttributeValues": {":prepaid": KIND_PREPAID},
+        }
+        try:
+            self._table.put_item(Item=item, **guard)
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                return False
+            raise
+        return True
 
     def keep_standing_limit(self, *, tenant_id: str, month: str) -> None:
         """Before a one-month override: make sure the standing limit is written
@@ -1430,6 +1485,13 @@ class TenantBudgetsRepository:
         """Spend from monthly rows again. The prepaid balance is kept."""
         for row_key in self._monthly_keys_from(tenant_id, month):
             self._table.update_item(Key=row_key, UpdateExpression="REMOVE superseded_by")
+        config = self.budget_config(tenant_id)
+        if config is not None and config.get("kind") == KIND_PREPAID:
+            # Switched to prepaid while the markers were coming off.
+            for row_key in self._monthly_keys_from(tenant_id, month):
+                self._table.update_item(
+                    Key=row_key, UpdateExpression="SET superseded_by = :k",
+                    ExpressionAttributeValues={":k": KIND_PREPAID})
 
     def _monthly_keys_from(self, tenant_id: str, month: str) -> list[dict[str, str]]:
         resp = self._table.query(

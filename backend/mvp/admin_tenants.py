@@ -930,7 +930,8 @@ def apply_pool_budget_request(
         source = repo.latest_period_before(tenant_id, month)
         if source and repo.get(tenant_id, month) is None:
             repo.roll_period_forward(
-                tenant_id=tenant_id, from_period=source, to_period=month)
+                tenant_id=tenant_id, from_period=source, to_period=month,
+                leaving_prepaid=True)
     else:
         repo.ensure_current_period_row(tenant_id=tenant_id, period=month)
     before = repo.pool_summary(tenant_id, period)
@@ -1002,10 +1003,14 @@ def apply_pool_budget_request(
     summary = repo.pool_summary(tenant_id, period)
     assert summary is not None  # just written
     if period == month:
-        repo.set_standing_limit(
-            tenant_id=tenant_id,
-            manual_limit_microusd=summary.get("manual_limit_microusd"),
-            status=str(summary.get("status", "active")))
+        if not repo.set_standing_limit(
+                tenant_id=tenant_id,
+                manual_limit_microusd=summary.get("manual_limit_microusd"),
+                status=str(summary.get("status", "active")),
+                leaving_prepaid=was_prepaid):
+            raise HTTPException(status_code=409, detail={
+                "type": "tenant_is_prepaid",
+                "message": "This tenant turned prepaid while the limit was being set."})
         # Every time, not only when the kind changes here: a switch that stopped
         # after recording `monthly` is finished by sending it again.
         repo.resume_monthly(tenant_id=tenant_id, month=month)

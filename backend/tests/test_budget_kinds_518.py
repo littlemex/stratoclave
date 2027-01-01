@@ -264,3 +264,48 @@ def test_a_committed_authorize_is_replayed_after_the_balance_expires(world):
     first = authorize()
     world.put(kind="prepaid", total_usd_cents=100_00, expires_at="2000-01-01")
     assert authorize().authorization_id == first.authorization_id
+
+
+def test_no_unmarked_month_row_is_left_behind_if_the_process_dies_mid_switch(world, monkeypatch):
+    """Creating the row and checking the kind are one write: there is no step after it to lose."""
+    from dynamo import TenantBudgetsRepository
+
+    world.put(limit_usd_cents=500_00)
+    world.month = "2027-02"
+    real, switched = TenantBudgetsRepository._seed_pool_row, []
+
+    def switch_then_seed(self, **kw):
+        if kw["period"] == "2027-02" and not switched:
+            switched.append(True)
+            world.put(kind="prepaid", total_usd_cents=10_00)
+            monkeypatch.setattr(self._table, "update_item",
+                                lambda **_: (_ for _ in ()).throw(RuntimeError("died")))
+        return real(self, **kw)
+
+    monkeypatch.setattr(TenantBudgetsRepository, "_seed_pool_row", switch_then_seed)
+    refused = world.spend(400)
+    assert refused is not None          # the racing request itself is held to the prepaid balance
+    assert world.row("2027-02") is None
+    assert world.show()["kind"] == "prepaid"
+
+
+def test_a_monthly_write_that_lost_to_a_prepaid_switch_does_not_undo_it(world, monkeypatch):
+    from dynamo import TenantBudgetsRepository
+
+    world.put(limit_usd_cents=500_00)
+    real, switched = TenantBudgetsRepository.set_manual_limit, []
+
+    def switch_meanwhile(self, **kw):
+        out = real(self, **kw)
+        if kw["period"] == "2027-01" and not switched:
+            switched.append(True)
+            world.put(kind="prepaid", total_usd_cents=10_00)
+        return out
+
+    monkeypatch.setattr(TenantBudgetsRepository, "set_manual_limit", switch_meanwhile)
+    r = world.client.put(f"/api/mvp/admin/tenants/{world.tid}/pool-budget",
+                         json={"limit_usd_cents": 900_00})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["type"] == "tenant_is_prepaid"
+    assert world.show()["kind"] == "prepaid"
+    assert world.spend(400) is not None

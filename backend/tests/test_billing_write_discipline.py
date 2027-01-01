@@ -164,8 +164,9 @@ ALLOWED_SITES = {
         ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.set_prepaid", "put_item"),
         ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.set_prepaid", "update_item"),
         ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.resume_monthly", "update_item"),
-        # sets `superseded_by` on the row it just created: no counter, idempotent
-        ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.roll_period_forward", "update_item"),
+        # a new month's row: ConditionCheck on the kind + the same create-only Put as
+        # _seed_pool_row, atomically. Counters start at zero; a repeat cannot overwrite.
+        ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository._put_monthly_row", "transact_write_items"),
         ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.top_up_prepaid", "update_item"),
         # clear_manual_limit: the reversal, REMOVE manual_limit with the same ADD
         # of the baseline delta under the same CAS. Same review as above, and the
@@ -514,6 +515,10 @@ EXPECTED_TOKEN_KIND = {
         "_reverse_retained_hold_counters_best_effort": "fresh",
     },
     "backend/dynamo/tenant_budgets.py": {
+        # a new month's row: ConditionCheck + create-only Put, a CAS that writes nothing
+        # when cancelled, so a token per attempt.
+        "_put_monthly_row": "fresh",
+        "TenantBudgetsRepository._put_monthly_row": "fresh",
         # PENDING-protocol credit-back (PR-1): the 2-item pool-return + marker
         # phase-CAS transact carries NO token. The phase CAS (RESERVED->SETTLED) is
         # the exactly-once arbiter — a second credit cancels on the marker
