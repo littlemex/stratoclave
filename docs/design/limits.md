@@ -155,6 +155,7 @@ thing an operator cannot work out by looking at the figure.
 because a list written out in prose passes review while naming a subset the moment a writer is added:
 
 - `TenantBudgetsRepository.set_manual_limit` — an operator's figure (admin or team-lead route).
+- `TenantBudgetsRepository.top_up_prepaid` — an administrator adds to a prepaid total.
 - `TenantBudgetsRepository.clear_manual_limit` — the reversal.
 - `TenantBudgetsRepository.adjust_pool_for_seat_delta` — a membership change; the ONE seat-delta
   writer, which every membership transition including a user deletion routes through.

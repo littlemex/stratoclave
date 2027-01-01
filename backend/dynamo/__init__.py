@@ -59,6 +59,8 @@ from .ui_tickets import (
 )
 from .tenant_budgets import (
     TenantBudgetsRepository,
+    KIND_PREPAID,
+    PREPAID_PERIOD,
     current_period,
 )
 from .credit_ledger import CreditLedgerRepository
@@ -102,4 +104,6 @@ __all__ = [
     "TenantBudgetsRepository",
     "QuotaEventsRepository",
     "current_period",
+    "KIND_PREPAID",
+    "PREPAID_PERIOD",
 ]

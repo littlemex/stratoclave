@@ -525,13 +525,18 @@ def roll_forward_all_tenants(*, period: Optional[str] = None) -> dict[str, Any]:
             continue
         considered += 1
         try:
+            config = repo.budget_config(tenant_id)
+            if config is not None and config.get("kind") == "prepaid":
+                already += 1      # a prepaid balance has no month to roll into
+                continue
             if repo.get(tenant_id, to_period, consistent_read=True) is not None:
                 # Already there -- the seat-delta path's lazy creation got here
                 # first, or a previous run did. Not an error and not a rewrite.
                 already += 1
                 continue
             repo.roll_period_forward(
-                tenant_id=tenant_id, from_period=from_period, to_period=to_period)
+                tenant_id=tenant_id, from_period=from_period, to_period=to_period,
+                standing=config)
             if repo.get(tenant_id, to_period, consistent_read=True) is not None:
                 created += 1
             else:

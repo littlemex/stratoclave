@@ -104,9 +104,11 @@ from . import pool_row_schema
 from .pool_row_schema import (
     GRANT_CAP_ATTR,
     MANUAL_LIMIT_ATTR,
+    EXPIRES_ATTR,
     POOL_GRANTED_ATTR,
     SEAT_COUNT_ATTR,
     SEAT_RATE_ATTR,
+    SUPERSEDED_ATTR,
 )
 
 # The tenant pool's per-seat monthly figure, as this PROCESS is configured. It is
@@ -473,6 +475,27 @@ def current_period() -> str:
     return period_at(int(datetime.now(timezone.utc).timestamp()))
 
 
+#: The period key of a PREPAID balance. A prepaid budget has no month: it is one
+#: row, and its holds and ledger events live under this key for its whole life.
+PREPAID_PERIOD = "0000-00"
+
+#: The sort key of the item that states a tenant's budget kind and, for `monthly`,
+#: the standing limit a new month's row is created from. Absent on a tenant whose
+#: budget predates kinds: that tenant is `monthly`, and its latest row is the standing limit.
+BUDGET_CONFIG_SK = "BUDGETCFG"
+
+KIND_MONTHLY = "monthly"
+KIND_PREPAID = "prepaid"
+
+
+def prepaid_expired(row: Optional[dict[str, Any]], *, today: Optional[str] = None) -> bool:
+    """True when the row carries an expiry date and that day (UTC) has passed."""
+    expires = str((row or {}).get(EXPIRES_ATTR) or "")
+    if not expires:
+        return False
+    return (today or datetime.now(timezone.utc).date().isoformat()) > expires
+
+
 def previous_period(period: str) -> str:
     """Return the calendar month immediately before `period` ("2026-07"->"2026-06").
 
@@ -481,6 +504,8 @@ def previous_period(period: str) -> str:
     rolls over (otherwise last month's `pool_reserved` would stay inflated and
     the hold row would linger forever, since native TTL is intentionally unused).
     """
+    if period == PREPAID_PERIOD:
+        return PREPAID_PERIOD
     year, month = (int(x) for x in period.split("-"))
     if month == 1:
         return f"{year - 1:04d}-12"
@@ -665,6 +690,8 @@ class TenantBudgetsRepository:
             "remaining_microusd": headroom,
             "over_ceiling_microusd": -headroom if headroom < 0 else 0,
             "status": item.get("status", "active"),
+            "kind": KIND_PREPAID if period == PREPAID_PERIOD else KIND_MONTHLY,
+            "expires_at": item.get(EXPIRES_ATTR),
             # The composition. Absence of the operator's figure IS the mode, so
             # `manual_limit_microusd` is None exactly when the row follows seats.
             "seat_count": seat_count,
@@ -1193,7 +1220,8 @@ class TenantBudgetsRepository:
     # saying so. So it reads the closed-world declaration instead.
 
     def roll_period_forward(
-        self, *, tenant_id: str, from_period: str, to_period: str
+        self, *, tenant_id: str, from_period: str, to_period: str,
+        standing: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
         """Create `to_period`'s pool row from `from_period`'s, carrying exactly
         the attributes the declaration classifies as carried and recomputing the
@@ -1217,6 +1245,13 @@ class TenantBudgetsRepository:
         for name in pool_row_schema.carried_attributes():
             if name in source:
                 seed[name] = source[name]
+        if standing is not None:
+            # The standing limit wins over the source month's, which may have been
+            # a one-month override. Absence means "follow the seats", as on a row.
+            seed.pop(MANUAL_LIMIT_ATTR, None)
+            if MANUAL_LIMIT_ATTR in standing:
+                seed[MANUAL_LIMIT_ATTR] = standing[MANUAL_LIMIT_ATTR]
+            seed["status"] = standing.get("status", "active")
         manual = seed.get(MANUAL_LIMIT_ATTR)
         created = self._seed_pool_row(
             tenant_id=tenant_id,
@@ -1242,7 +1277,7 @@ class TenantBudgetsRepository:
             # and for the grant cap it looks like a DERIVED cap rather than like
             # an error. So the rollover checks its own work.
             lost = [name for name in pool_row_schema.carried_attributes()
-                    if name in source and name not in new_row]
+                    if name in seed and name not in new_row]
             if lost:
                 raise RuntimeError(
                     f"roll_period_forward carried {sorted(lost)} out of "
@@ -1255,21 +1290,152 @@ class TenantBudgetsRepository:
     def ensure_current_period_row(
         self, *, tenant_id: str, period: Optional[str] = None
     ) -> Optional[dict[str, Any]]:
-        """The rollover as the request path meets it: if `period` has no row and
-        the previous period does, roll it forward. Returns the row for `period`.
+        """`period`'s MONTHLY row, creating it from the tenant's standing limit if
+        this is the first thing to need it. None for a tenant with no monthly pool:
+        never pooled, or on a prepaid budget.
 
-        Lazy rather than scheduled, because a scheduled job that misses a tenant
-        leaves that tenant unlimited for a month and nothing about the request
-        that was admitted says why. Called from the seat-delta path so a
-        membership change on the 1st lands on a row rather than on nothing.
+        Lazy rather than scheduled, so that a deployment with no scheduled rollover
+        keeps serving across a month boundary. The source is the latest earlier
+        row, however old: a month in which nothing happened does not end the budget.
         """
         resolved = period or current_period()
         row = self.get(tenant_id, resolved, consistent_read=True)
         if row is not None:
-            return row
+            return None if row.get(SUPERSEDED_ATTR) else row
+        config = self.budget_config(tenant_id)
+        if config is not None and config.get("kind") == KIND_PREPAID:
+            return None
+        source = self.latest_period_before(tenant_id, resolved)
+        if source is None:
+            return None
         return self.roll_period_forward(
-            tenant_id=tenant_id, from_period=previous_period(resolved),
-            to_period=resolved)
+            tenant_id=tenant_id, from_period=source, to_period=resolved,
+            standing=config)
+
+    def latest_period_before(self, tenant_id: str, period: str) -> Optional[str]:
+        """The most recent month before `period` that has a pool row."""
+        resp = self._table.query(
+            KeyConditionExpression=Key("tenant_id").eq(tenant_id) & Key("sk").between(
+                budget_sk("0000-01"), budget_sk(previous_period(period))),
+            ScanIndexForward=False, Limit=1, ConsistentRead=True)
+        items = resp.get("Items") or []
+        return str(items[0]["sk"]).split("#", 1)[1] if items else None
+
+    def active_pool(
+        self, tenant_id: str, month: str
+    ) -> tuple[str, Optional[dict[str, Any]]]:
+        """The row a request in `month` spends from, and the period key it lives
+        under: the month's own row, or the prepaid balance.
+
+        One read in the ordinary monthly case. The row is None for an unpooled
+        tenant, and for a budget whose row could not be established -- the caller
+        tells those apart with `budget_expected`.
+        """
+        row = self.get(tenant_id, month, consistent_read=True)
+        if row is not None and not row.get(SUPERSEDED_ATTR):
+            return month, row
+        if row is None:
+            config = self.budget_config(tenant_id)
+            if config is None or config.get("kind") != KIND_PREPAID:
+                return month, self.ensure_current_period_row(
+                    tenant_id=tenant_id, period=month)
+        return PREPAID_PERIOD, self.get(tenant_id, PREPAID_PERIOD, consistent_read=True)
+
+    def budget_expected(self, tenant_id: str, month: str) -> bool:
+        """With no row in hand: does this tenant have a budget all the same?"""
+        return (self.budget_config(tenant_id) is not None
+                or self.previously_pooled(tenant_id, month))
+
+    # ----- budget kind -----
+    def budget_config(self, tenant_id: str) -> Optional[dict[str, Any]]:
+        resp = self._table.get_item(
+            Key={"tenant_id": tenant_id, "sk": BUDGET_CONFIG_SK}, ConsistentRead=True)
+        return resp.get("Item")
+
+    def set_standing_limit(
+        self, *, tenant_id: str, manual_limit_microusd: Optional[int],
+        status: str = "active",
+    ) -> None:
+        """Record the tenant as `monthly`, with the figure later months start at."""
+        item: dict[str, Any] = {
+            "tenant_id": tenant_id, "sk": BUDGET_CONFIG_SK, "kind": KIND_MONTHLY,
+            "status": status, "updated_at": _now_iso()}
+        if manual_limit_microusd is not None:
+            item[MANUAL_LIMIT_ATTR] = Decimal(int(manual_limit_microusd))
+        self._table.put_item(Item=item)
+
+    def keep_standing_limit(self, *, tenant_id: str, month: str) -> None:
+        """Before a one-month override: make sure the standing limit is written
+        down, so the override is not what later months are created from."""
+        if self.budget_config(tenant_id) is not None:
+            return
+        source = self.get(tenant_id, month) or None
+        if source is None:
+            earlier = self.latest_period_before(tenant_id, month)
+            source = self.get(tenant_id, earlier) if earlier else None
+        if source is None:
+            return
+        manual = source.get(MANUAL_LIMIT_ATTR)
+        self.set_standing_limit(
+            tenant_id=tenant_id,
+            manual_limit_microusd=None if manual is None else int(manual),
+            status=str(source.get("status", "active")))
+
+    def set_prepaid(
+        self, *, tenant_id: str, month: str, total_microusd: int,
+        expires_at: Optional[str] = None, status: str = "active",
+    ) -> dict[str, Any]:
+        """Make the tenant `prepaid` with `total_microusd` in all, spend included.
+
+        Ordered so that some budget is enforced at every instant: the balance
+        first, then the kind, then the monthly rows stop being spent from. A
+        reservation already taken from a month's row still settles there.
+        """
+        self.set_manual_limit(
+            tenant_id=tenant_id, period=PREPAID_PERIOD,
+            manual_limit_microusd=total_microusd, status=status)
+        key = {"tenant_id": tenant_id, "sk": budget_sk(PREPAID_PERIOD)}
+        if expires_at:
+            self._table.update_item(
+                Key=key, UpdateExpression="SET expires_at = :e",
+                ExpressionAttributeValues={":e": expires_at})
+        else:
+            self._table.update_item(Key=key, UpdateExpression="REMOVE expires_at")
+        self._table.put_item(Item={
+            "tenant_id": tenant_id, "sk": BUDGET_CONFIG_SK, "kind": KIND_PREPAID,
+            "status": status, "updated_at": _now_iso()})
+        for row_key in self._monthly_keys_from(tenant_id, month):
+            self._table.update_item(
+                Key=row_key, UpdateExpression="SET superseded_by = :k",
+                ExpressionAttributeValues={":k": KIND_PREPAID})
+        return self.get(tenant_id, PREPAID_PERIOD, consistent_read=True) or {}
+
+    def resume_monthly(self, *, tenant_id: str, month: str) -> None:
+        """Spend from monthly rows again. The prepaid balance is kept."""
+        for row_key in self._monthly_keys_from(tenant_id, month):
+            self._table.update_item(Key=row_key, UpdateExpression="REMOVE superseded_by")
+
+    def _monthly_keys_from(self, tenant_id: str, month: str) -> list[dict[str, str]]:
+        resp = self._table.query(
+            KeyConditionExpression=Key("tenant_id").eq(tenant_id) & Key("sk").between(
+                budget_sk(month), budget_sk("9999-12")),
+            ConsistentRead=True)
+        return [{"tenant_id": tenant_id, "sk": str(i["sk"])} for i in resp.get("Items") or []]
+
+    def top_up_prepaid(self, *, tenant_id: str, amount_microusd: int) -> dict[str, Any]:
+        """Add to the prepaid total. A single ADD, so it composes with live
+        reservations and with another top-up."""
+        self._table.update_item(
+            Key={"tenant_id": tenant_id, "sk": budget_sk(PREPAID_PERIOD)},
+            UpdateExpression=(
+                "SET updated_at = :now "
+                "ADD manual_limit_microusd :u, pool_limit_microusd :u, "
+                "pool_headroom_microusd :u"),
+            ConditionExpression="attribute_exists(tenant_id)",
+            ExpressionAttributeValues={
+                ":u": Decimal(int(amount_microusd)), ":now": _now_iso()},
+        )
+        return self.get(tenant_id, PREPAID_PERIOD, consistent_read=True) or {}
 
     def reconcile_headroom(self, tenant_id: str, period: str) -> dict[str, Any]:
         """Repair `pool_headroom` to the invariant `limit - reserved - settled`,

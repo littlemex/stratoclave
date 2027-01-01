@@ -52,6 +52,7 @@ from .routing import key_budget as _key_budget
 from .task_tag import SENTINEL as _TASK_TAG_SENTINEL
 from .task_tag import Source as _TaskTagSource
 from dynamo.tenant_budgets import (
+    PREPAID_PERIOD,
     TenantBudgetsRepository,
     current_period,
 )
@@ -990,7 +991,7 @@ def _sweep_expired_holds(budgets, tenant_id: str, period: str) -> int:
     """
     try:
         total = _sweep_one_period(budgets, tenant_id, period, _SWEEP_MAX_HOLDS)
-        if total < _SWEEP_MAX_HOLDS:
+        if total < _SWEEP_MAX_HOLDS and period != PREPAID_PERIOD:
             total += _sweep_one_period(
                 budgets, tenant_id, _previous_period(period),
                 _SWEEP_MAX_HOLDS - total,
@@ -2209,6 +2210,12 @@ def _refusal_body(
     from mvp.reserve_limits import is_grantable_wall
 
     grantable = is_grantable_wall(wall)
+    # A prepaid balance is not raised and does not renew: say which one ran out,
+    # so a caller can tell "wait for next month" from "ask for a top-up".
+    if pool_row is not None and str(pool_row.get("sk", "")) == f"BUDGET#{PREPAID_PERIOD}":
+        if reason == "tenant_pool_exhausted":
+            reason = "tenant_prepaid_exhausted"
+        grantable = False
     body: dict = {
         "type": "credit_exhausted",
         "reason": reason,
@@ -3861,35 +3868,20 @@ def reserve_credit(
         raise _err_503("pricing_unavailable")
 
     budgets = TenantBudgetsRepository()
-    pool = budgets.get(user.org_id, period) if cost_microusd is not None else None
+    # `period` is the calendar month, which every per-user and per-model counter is
+    # keyed on. `pool_period` is where the tenant's pool money lives: the same
+    # month, or the prepaid balance.
+    pool_period, pool = period, None
+    if cost_microusd is not None:
+        pool_period, pool = budgets.active_pool(user.org_id, period)
 
-    # A MISS HAS TWO MEANINGS AND THEY ARE NOT THE SAME REQUEST.
-    #
-    # "No row" has always meant "this tenant is not pooled", because pool budgeting
-    # is opt-in per tenant. Once the row is per-period AND created by a rollover,
-    # that reading acquires a second case it cannot tell apart: a tenant that IS
-    # pooled and whose row for THIS period has not been created yet. Both look like
-    # an absent row, and treating the second as opt-out spends the month with no
-    # money ceiling at all — failing open, in the direction that admits spend,
-    # silently, on the tenant most likely to be affected (stable membership over a
-    # boundary is the common case, not the edge).
-    #
-    # The previous period's row is what distinguishes them. Present means the tenant
-    # was pooled and this period's row is MISSING; absent means the tenant is
-    # genuinely unpooled and the fast path below is correct.
-    #
-    # This is a READ on the miss path only, which is already the cold path — there
-    # is deliberately no conditional write here. Creating the row from the request
-    # path would put a write on the hot path that the whole PENDING-protocol design
-    # exists to keep off it. The scheduled rollover
-    # (`mvp/observability/quota_reconciler.py:roll_forward_all_tenants`) creates
-    # rows; this only refuses to pretend the ceiling was never there.
-    #
-    # There is deliberately NO configurable default for "no pool row" either. A
-    # default value would apply to both meanings of the miss and destroy exactly the
-    # distinction this guard depends on.
+    # A MISS HAS TWO MEANINGS AND THEY ARE NOT THE SAME REQUEST. "No row" means
+    # the tenant is not pooled (pool budgeting is opt-in), or that a budget it does
+    # have could not be established. `active_pool` has already created the month's
+    # row where it could; what is left of the second case is refused, never
+    # admitted with no money ceiling.
     if pool is None and cost_microusd is not None:
-        if budgets.previously_pooled(user.org_id, period):
+        if budgets.budget_expected(user.org_id, period):
             logger.warning(
                 "pool_period_row_missing",
                 tenant_id=user.org_id,
@@ -3964,6 +3956,14 @@ def reserve_credit(
             key_budget_ids=_key_ids,
         )
 
+    from dynamo.tenant_budgets import prepaid_expired as _prepaid_expired
+
+    if pool_period == PREPAID_PERIOD and _prepaid_expired(pool):
+        logger.info("credit_exhausted_402", user_id=user.user_id,
+                    tenant_id=user.org_id, reason="tenant_prepaid_expired")
+        raise _err_402("tenant_prepaid_expired", wall="tenant_dollar_pool",
+                       pool_row=pool, router_mode=router_mode)
+
     # Pool budget present → atomic two-table reservation. Both the per-user
     # balance and the pool are debited with snapshot optimistic locks inside a
     # single TransactWriteItems; a lost race cancels the whole transaction and
@@ -3976,7 +3976,7 @@ def reserve_credit(
     # Best-effort reclaim of holds abandoned by dead requests before we take a
     # fresh snapshot, so this reservation locks on (and can use) budget that
     # orphaned holds were needlessly tying up. Never blocks or fails the request.
-    _sweep_expired_holds(budgets, user.org_id, period)
+    _sweep_expired_holds(budgets, user.org_id, pool_period)
     pool_vanished = False
     saw_throttle = False
     # One hold identity for this logical reservation, stable across our explicit
@@ -3987,7 +3987,7 @@ def reserve_credit(
     # settle/release delete by this exact string rather than reconstructing it.
     hold_id = _fresh_idempotency_token()
     hold_expires_at = int(time.time()) + _HOLD_TTL_SECONDS
-    hold_sk = _hold_sk(period, hold_expires_at, hold_id)
+    hold_sk = _hold_sk(pool_period, hold_expires_at, hold_id)
     # This loop's blocking boto3 calls + time.sleep are safe on the request
     # thread: the /v1/messages and /v1/chat/completions handlers are sync
     # `def`, so FastAPI runs them (and this reserve) on the threadpool, NOT the
@@ -4023,7 +4023,7 @@ def reserve_credit(
             )
             raise _err_402("personal_budget_exhausted", wall="user_token_quota")
 
-        pool_row = budgets.get(user.org_id, period, consistent_read=True)
+        pool_row = budgets.get(user.org_id, pool_period, consistent_read=True)
         if pool_row is None:
             # Pool row genuinely deleted mid-flight → the tenant is now unlimited
             # at the pool level, so per-user-only budgeting is the correct
@@ -4099,7 +4099,7 @@ def reserve_credit(
                 "request_does_not_fit_pool_limit",
                 user_id=user.user_id,
                 tenant_id=user.org_id,
-                period=period,
+                period=pool_period,
                 reservation_microusd=cost,
                 pool_limit_microusd=p_limit,
                 pool_reserved_microusd=p_reserved,
@@ -4119,14 +4119,14 @@ def reserve_credit(
                     _rate_snap.version if _rate_snap is not None else None),
                 grant_expired=(
                     _expired_grant_reason_for_pool_wall(
-                        user.org_id, period, int(time.time()))
+                        user.org_id, pool_period, int(time.time()))
                     == "grant_expired"))
         if p_limit > 0 and cost > p_limit * _MAX_RESERVATION_FRACTION_OF_POOL:
             logger.warning(
                 "reservation_will_monopolise_pool",
                 user_id=user.user_id,
                 tenant_id=user.org_id,
-                period=period,
+                period=pool_period,
                 reservation_microusd=cost,
                 pool_limit_microusd=p_limit,
                 max_fraction=_MAX_RESERVATION_FRACTION_OF_POOL,
@@ -4156,7 +4156,7 @@ def reserve_credit(
                     _rate_snap.version if _rate_snap is not None else None),
                 grant_expired=(
                     _expired_grant_reason_for_pool_wall(
-                        user.org_id, period, int(time.time()))
+                        user.org_id, pool_period, int(time.time()))
                     == "grant_expired"))
 
         user_txn = repo.reserve_txn_item(
@@ -4167,7 +4167,7 @@ def reserve_credit(
         )
         pool_txn = budgets.reserve_txn_item(
             tenant_id=user.org_id,
-            period=period,
+            period=pool_period,
             amount_microusd=cost,
         )
         # Freeze the facts a later reclaim (or a released retention) will need
@@ -4198,7 +4198,7 @@ def reserve_credit(
         )
         hold_txn = budgets.hold_put_txn_item(
             tenant_id=user.org_id,
-            period=period,
+            period=pool_period,
             hold_id=hold_id,
             amount_microusd=cost,
             expires_at_epoch=hold_expires_at,
@@ -4252,7 +4252,7 @@ def reserve_credit(
             txn_items.append(
                 _reaper_ledger().reserve_event_txn_item(
                     tenant_id=user.org_id,
-                    period=period,
+                    period=pool_period,
                     hold_id=hold_id,
                     reserved_delta_microusd=int(cost),
                     run_id=hold_id,
@@ -4371,7 +4371,7 @@ def reserve_credit(
             task_tag=_TASK_TAG_SENTINEL,
             task_tag_source=_TaskTagSource.ABSENT.value,
             pool_reserved_microusd=cost,
-            period=period,
+            period=pool_period,
             pricing_key=pricing_key,
             rate_snapshot=_rate_snap,
             tenant_id=user.org_id,
@@ -4443,7 +4443,7 @@ def reserve_credit(
         "pool_reserve_retries_exhausted",
         user_id=user.user_id,
         tenant_id=user.org_id,
-        period=period,
+        period=pool_period,
         attempts=_RESERVE_MAX_RETRIES,
         throttled=saw_throttle,
     )
@@ -4465,7 +4465,7 @@ def reserve_credit(
     # nobody can approve. Best-effort: a read that fails leaves the body
     # without a hint rather than turning a 402 into a 500.
     try:
-        _hint_row = budgets.get(user.org_id, period)
+        _hint_row = budgets.get(user.org_id, pool_period)
     except Exception:  # noqa: BLE001 -- the hint is never worth the refusal
         _hint_row = None
     # Same shortfall arithmetic as the ordinary exhaustion refusal above,
@@ -4485,7 +4485,7 @@ def reserve_credit(
                        _rate_snap.version if _rate_snap is not None else None),
                    grant_expired=(
                        _expired_grant_reason_for_pool_wall(
-                           user.org_id, period, int(time.time()))
+                           user.org_id, pool_period, int(time.time()))
                        == "grant_expired"))
 
 
@@ -4530,6 +4530,13 @@ def reserve_external_authorization(
     period = current_period()
     budgets = TenantBudgetsRepository()
     amount = int(amount_microusd)
+    period, _pool_now = budgets.active_pool(tenant_id, period)
+    if period == PREPAID_PERIOD:
+        from dynamo.tenant_budgets import prepaid_expired as _prepaid_expired
+
+        if _prepaid_expired(_pool_now):
+            raise _err_402("tenant_prepaid_expired", wall="tenant_dollar_pool",
+                           pool_row=_pool_now)
     if amount <= 0:
         raise _err_400("amount_must_be_positive")
 

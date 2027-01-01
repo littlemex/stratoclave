@@ -236,6 +236,12 @@ def set_own_pool_budget(
     same role that can make it necessary.
     """
     owned_or_admin_tenant_or_404(tenant_id, actor)
+    config = TenantBudgetsRepository().budget_config(tenant_id)
+    if body.kind is not None or (config and config.get("kind") == "prepaid"):
+        # The kind of budget is the administrator's choice.
+        raise HTTPException(status_code=403, detail={
+            "type": "budget_kind_is_admin_only",
+            "message": "An administrator sets the budget kind and prepaid totals."})
     return apply_pool_budget_request(tenant_id=tenant_id, body=body, actor=actor)
 
 
@@ -259,8 +265,9 @@ def get_own_pool_budget(
     applying.
     """
     owned_or_admin_tenant_or_404(tenant_id, actor)
-    resolved = period or current_period()
-    summary = TenantBudgetsRepository().pool_summary(tenant_id, resolved)
+    repo = TenantBudgetsRepository()
+    resolved = period or repo.active_pool(tenant_id, current_period())[0]
+    summary = repo.pool_summary(tenant_id, resolved)
     if summary is None:
         raise HTTPException(
             status_code=404,

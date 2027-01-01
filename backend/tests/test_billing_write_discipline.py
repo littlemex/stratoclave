@@ -153,6 +153,18 @@ ALLOWED_SITES = {
         # the money moves as an ADD, so a concurrent reserve's own headroom ADD
         # composes with it instead of being clobbered.
         ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.set_manual_limit", "update_item"),
+        # Budget kinds (#518). set_standing_limit and set_prepaid's put_item write the
+        # BUDGETCFG item, which holds no counter. set_prepaid's and resume_monthly's
+        # updates set or remove `expires_at` / `superseded_by` only: no counter, and
+        # idempotent. top_up_prepaid is one unconditional ADD of the same amount to
+        # the figure, the limit and the headroom of an existing row, so the identity
+        # headroom == limit - reserved - settled holds and it composes with reserves
+        # (A2); it is an operator's action, not retried by the gateway (A5).
+        ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.set_standing_limit", "put_item"),
+        ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.set_prepaid", "put_item"),
+        ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.set_prepaid", "update_item"),
+        ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.resume_monthly", "update_item"),
+        ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.top_up_prepaid", "update_item"),
         # clear_manual_limit: the reversal, REMOVE manual_limit with the same ADD
         # of the baseline delta under the same CAS. Same review as above, and the
         # same reason A2 is not engaged. It is a separate method rather than a
