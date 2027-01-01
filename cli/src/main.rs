@@ -11,7 +11,7 @@
 //!   ├── admin
 //!   │   ├── user   { create | list | show | delete | assign-tenant | set-credit }
 //!   │   ├── tenant { create | list | show | delete | set-owner | members | usage | pool-budget }
-//!   │   │       pool-budget { set | show | follow-seats }
+//!   │   │       pool-budget { set | top-up | show | follow-seats }
 //!   │   ├── limit-raise { list | approve | reject }
 //!   │   ├── limit-grant { list | revoke }
 //!   │   └── usage  show [--tenant T] [--user U] [--since X] [--until Y] [--limit N]
@@ -669,18 +669,36 @@ enum AdminRoutingConfigAction {
 
 #[derive(Debug, Subcommand)]
 enum AdminPoolBudgetAction {
-    /// Set (create or update) the pool ceiling for a period
+    /// Set (create or update) a monthly limit or a prepaid budget
     Set {
         tenant_id: String,
-        /// Ceiling in USD, e.g. "500", "$500", "500.50"
-        #[arg(long)]
-        limit_usd: String,
+        /// monthly: the limit renews every month. prepaid: one total, used until
+        /// spent. Omitted keeps a monthly budget monthly.
+        #[arg(long, value_parser = ["monthly", "prepaid"])]
+        kind: Option<String>,
+        /// Monthly ceiling in USD, e.g. "500", "$500", "500.50"
+        #[arg(long, required_unless_present = "total_usd", conflicts_with = "total_usd")]
+        limit_usd: Option<String>,
+        /// Prepaid total in USD, spend so far included (needs --kind prepaid)
+        #[arg(long, requires = "kind")]
+        total_usd: Option<String>,
+        /// Last UTC day (YYYY-MM-DD) a prepaid budget may be spent on
+        #[arg(long, requires = "total_usd")]
+        expires: Option<String>,
         /// Billing period YYYY-MM (UTC). Defaults to the current month.
         #[arg(long)]
         period: Option<String>,
         /// Pool status
         #[arg(long, default_value = "active", value_parser = ["active", "suspended"])]
         status: String,
+    },
+    /// Add to a prepaid budget's total
+    #[command(name = "top-up")]
+    TopUp {
+        tenant_id: String,
+        /// Amount to add in USD
+        #[arg(long)]
+        usd: String,
     },
     /// Show the pool budget and live usage for a period
     Show {
@@ -1132,18 +1150,27 @@ async fn dispatch_admin(action: AdminAction) -> ExitCode {
             AdminTenantAction::PoolBudget(action) => match action {
                 AdminPoolBudgetAction::Set {
                     tenant_id,
+                    kind,
                     limit_usd,
+                    total_usd,
+                    expires,
                     period,
                     status,
                 } => wrap(
                     mvp::admin::tenant_pool_budget_set(
                         &tenant_id,
-                        &limit_usd,
+                        kind.as_deref(),
+                        limit_usd.as_deref(),
+                        total_usd.as_deref(),
+                        expires.as_deref(),
                         period.as_deref(),
                         &status,
                     )
                     .await,
                 ),
+                AdminPoolBudgetAction::TopUp { tenant_id, usd } => {
+                    wrap(mvp::admin::tenant_pool_budget_top_up(&tenant_id, &usd).await)
+                }
                 AdminPoolBudgetAction::Show { tenant_id, period } => wrap(
                     mvp::admin::tenant_pool_budget_show(&tenant_id, period.as_deref()).await,
                 ),
@@ -1422,3 +1449,41 @@ impl std::fmt::Display for CliError {
 }
 
 impl std::error::Error for CliError {}
+
+#[cfg(test)]
+mod pool_budget_args {
+    use super::Cli;
+    use clap::Parser;
+
+    fn parses(args: &str) -> bool {
+        let base = "stratoclave admin tenant pool-budget ";
+        Cli::try_parse_from(format!("{base}{args}").split_whitespace()).is_ok()
+    }
+
+    #[test]
+    fn old_and_new_invocations_parse() {
+        for ok in [
+            "set acme --limit-usd 500",
+            "set acme --limit-usd 500 --period 2027-02 --status suspended",
+            "set acme --kind monthly --limit-usd 500",
+            "set acme --kind prepaid --total-usd 10000",
+            "set acme --kind prepaid --total-usd 10000 --expires 2027-06-30",
+            "top-up acme --usd 500",
+        ] {
+            assert!(parses(ok), "{ok}");
+        }
+    }
+
+    #[test]
+    fn incomplete_invocations_are_refused() {
+        for bad in [
+            "set acme",
+            "set acme --total-usd 5",
+            "set acme --kind prepaid --total-usd 5 --limit-usd 5",
+            "set acme --kind weekly --limit-usd 5",
+            "top-up acme",
+        ] {
+            assert!(!parses(bad), "{bad}");
+        }
+    }
+}
