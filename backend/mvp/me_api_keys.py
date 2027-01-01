@@ -164,6 +164,12 @@ class ApiKeySummary(BaseModel):
     # key without a cap. Replacements and rotations of a key share one figure.
     budget_microusd: Optional[int] = None
     budget_used_microusd: Optional[int] = None
+    # devbox#196: what requests sent with this key itself have cost, capped or not; its derived keys count their
+    # own. A report, not a wall: nothing is refused by it, and an update that failed is missing from it.
+    # `metered_unpriced_requests` are in `metered_requests` and not in the sum. Filled by the single-key read only.
+    metered_microusd: Optional[int] = None
+    metered_requests: Optional[int] = None
+    metered_unpriced_requests: Optional[int] = None
 
 
 class ApiKeyList(BaseModel):
@@ -753,6 +759,10 @@ def get_my_api_key_by_key_id(
     # A key sees spend only for itself and the keys it derived.
     own = user.auth_kind != "api_key" or user.api_key_hash in (
         item.get("key_hash"), *(item.get("ancestor_hashes") or []))
+    if own:
+        summary.metered_microusd = int(item.get("metered_microusd") or 0)
+        summary.metered_requests = int(item.get("metered_requests") or 0)
+        summary.metered_unpriced_requests = int(item.get("metered_unpriced_requests") or 0)
     if item.get("budget_id") and own:
         figures = key_budget.read_figures(str(item["budget_id"]))
         if figures is not None:

@@ -219,7 +219,11 @@ from boto3.dynamodb.conditions import Attr, Key
 from boto3.dynamodb.types import TypeSerializer
 from botocore.exceptions import ClientError, ConnectionError as BotoConnectionError, HTTPClientError
 
+from core.logging import get_logger
+
 from .client import get_dynamodb_resource
+
+logger = get_logger(__name__)
 
 
 MAX_ACTIVE_KEYS_ENV = "STRATOCLAVE_MAX_ACTIVE_KEYS_PER_USER"
@@ -1945,6 +1949,28 @@ class ApiKeysRepository:
             return True
         except ClientError:
             return False
+
+    def add_usage(self, key_hash: str, cost_microusd: Optional[int]) -> None:
+        """devbox#196: count what one settled request cost on the key that sent it, whether or not the key has a cap.
+
+        A figure to read, not a wall: nothing is admitted or refused by it. A request with no price is counted apart,
+        so the sum never passes for the whole. A failure is logged and swallowed -- the charge and the usage row are
+        already written, and a report must not fail the request it reports on. `attribute_exists` keeps an unknown
+        hash from becoming a key row."""
+        priced = cost_microusd is not None
+        try:
+            self._table.update_item(
+                Key={"key_hash": key_hash},
+                UpdateExpression="ADD metered_requests :one, metered_unpriced_requests :unpriced, metered_microusd :cost",
+                ConditionExpression="attribute_exists(key_hash)",
+                ExpressionAttributeValues={
+                    ":one": 1,
+                    ":unpriced": 0 if priced else 1,
+                    ":cost": max(int(cost_microusd), 0) if priced else 0,
+                },
+            )
+        except (ClientError,) + _TRANSIENT_BOTOCORE_ERRORS as e:
+            logger.warning("api_key_usage_not_counted", error_type=type(e).__name__)
 
     def touch_last_used(self, key_hash: str) -> None:
         """Update last_used_at on successful authentication. Failures are silently ignored (high-frequency path)."""
