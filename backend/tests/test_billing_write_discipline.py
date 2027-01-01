@@ -164,6 +164,8 @@ ALLOWED_SITES = {
         ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.set_prepaid", "put_item"),
         ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.set_prepaid", "update_item"),
         ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.resume_monthly", "update_item"),
+        # sets `superseded_by` on the row it just created: no counter, idempotent
+        ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.roll_period_forward", "update_item"),
         ("backend/dynamo/tenant_budgets.py", "TenantBudgetsRepository.top_up_prepaid", "update_item"),
         # clear_manual_limit: the reversal, REMOVE manual_limit with the same ADD
         # of the baseline delta under the same CAS. Same review as above, and the

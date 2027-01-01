@@ -191,3 +191,76 @@ def test_the_scheduled_rollover_leaves_a_prepaid_tenant_alone(world):
     done = quota_reconciler.roll_forward_all_tenants(period="2027-02")
     assert done["clean"], done
     assert world.row("2027-02") is None
+
+
+# ----- found in review -----
+
+def test_a_row_created_while_the_tenant_turns_prepaid_is_not_spent_from(world, monkeypatch):
+    """The first request of a month reads `monthly`, the switch lands, then the row is written."""
+    from dynamo import TenantBudgetsRepository
+
+    world.put(limit_usd_cents=500_00)
+    world.month = "2027-02"
+    real, switched = TenantBudgetsRepository._seed_pool_row, []
+
+    def switch_then_seed(self, **kw):
+        if kw["period"] == "2027-02" and not switched:
+            switched.append(True)
+            world.put(kind="prepaid", total_usd_cents=10_00)
+        return real(self, **kw)
+
+    monkeypatch.setattr(TenantBudgetsRepository, "_seed_pool_row", switch_then_seed)
+    world.spend(1)
+    assert world.spend(400) is not None
+    assert world.show()["kind"] == "prepaid"
+
+
+def test_a_switch_back_that_failed_half_way_is_finished_by_sending_it_again(world, monkeypatch):
+    from dynamo import TenantBudgetsRepository
+
+    world.put(limit_usd_cents=500_00)
+    world.put(kind="prepaid", total_usd_cents=10_00)
+    real = TenantBudgetsRepository.resume_monthly
+    monkeypatch.setattr(TenantBudgetsRepository, "resume_monthly",
+                        lambda self, **kw: (_ for _ in ()).throw(RuntimeError("throttled")))
+    with pytest.raises(RuntimeError):
+        world.put(kind="monthly", limit_usd_cents=200_00)
+    monkeypatch.setattr(TenantBudgetsRepository, "resume_monthly", real)
+    assert world.put(kind="monthly", limit_usd_cents=200_00)["kind"] == "monthly"
+    assert world.show()["kind"] == "monthly"
+    assert world.spend(100) is None
+
+
+def test_seats_joined_while_prepaid_count_after_switching_back(world):
+    from dynamo import UserTenantsRepository
+
+    from dynamo import TenantBudgetsRepository
+
+    TenantBudgetsRepository().create_seat_tracked_pool(
+        tenant_id=world.tid, period="2027-01", seat_count=1)
+    world.put(follow_seats=True)
+    seats = world.show()["seat_count"]
+    world.put(kind="prepaid", total_usd_cents=10_00)
+    world.month = "2027-03"
+    for user in ("u2", "u3"):
+        UserTenantsRepository().ensure(
+            user_id=user, tenant_id=world.tid, role="user", total_credit=1)
+    back = world.put(kind="monthly", follow_seats=True)
+    assert back["seat_count"] == seats + 2
+    assert back["pool_limit_microusd"] == (seats + 2) * back["seat_rate_microusd"]
+
+
+def test_a_committed_authorize_is_replayed_after_the_balance_expires(world):
+    from mvp import _pipeline
+
+    world.put(kind="prepaid", total_usd_cents=100_00)
+
+    def authorize():
+        return _pipeline.reserve_external_authorization(
+            tenant_id=world.tid, amount_microusd=USD, idempotency_key="k-1",
+            request_fingerprint="f", ttl_seconds=600,
+            authorization_id_factory=lambda hold_id, period, hold_sk: f"auth-{hold_id}")
+
+    first = authorize()
+    world.put(kind="prepaid", total_usd_cents=100_00, expires_at="2000-01-01")
+    assert authorize().authorization_id == first.authorization_id

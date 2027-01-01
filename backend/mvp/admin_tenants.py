@@ -1006,8 +1006,9 @@ def apply_pool_budget_request(
             tenant_id=tenant_id,
             manual_limit_microusd=summary.get("manual_limit_microusd"),
             status=str(summary.get("status", "active")))
-        if was_prepaid:
-            repo.resume_monthly(tenant_id=tenant_id, month=month)
+        # Every time, not only when the kind changes here: a switch that stopped
+        # after recording `monthly` is finished by sending it again.
+        repo.resume_monthly(tenant_id=tenant_id, month=month)
     now_seat_tracked = bool(summary.get("seat_tracked"))
 
     log_audit_event(

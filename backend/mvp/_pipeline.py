@@ -4531,12 +4531,6 @@ def reserve_external_authorization(
     budgets = TenantBudgetsRepository()
     amount = int(amount_microusd)
     period, _pool_now = budgets.active_pool(tenant_id, period)
-    if period == PREPAID_PERIOD:
-        from dynamo.tenant_budgets import prepaid_expired as _prepaid_expired
-
-        if _prepaid_expired(_pool_now):
-            raise _err_402("tenant_prepaid_expired", wall="tenant_dollar_pool",
-                           pool_row=_pool_now)
     if amount <= 0:
         raise _err_400("amount_must_be_positive")
 
@@ -4567,6 +4561,14 @@ def reserve_external_authorization(
         return _replay_committed_or_refuse(
             budgets, ledger, prior, request_fingerprint,
             tenant_id=tenant_id, idempotency_key=idempotency_key)
+
+    # After the replay above: a hold already committed stays answerable.
+    if period == PREPAID_PERIOD:
+        from dynamo.tenant_budgets import prepaid_expired as _prepaid_expired
+
+        if _prepaid_expired(_pool_now):
+            raise _err_402("tenant_prepaid_expired", wall="tenant_dollar_pool",
+                           pool_row=_pool_now)
 
     # PENDING protocol dispatch (docs/design/pending-protocol.md). Default
     # "transaction" falls through to the unchanged 4-item path below; a canary

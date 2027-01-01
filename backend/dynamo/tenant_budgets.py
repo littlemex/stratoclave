@@ -1029,6 +1029,12 @@ class TenantBudgetsRepository:
         if seat_delta == 0:
             return False
         seats = Decimal(int(seat_delta))
+        if self.get(tenant_id, period, consistent_read=True) is None:
+            # A prepaid tenant gets no new month rows, but people still join and
+            # leave: keep the count on the latest one, which switching back copies.
+            config = self.budget_config(tenant_id)
+            if config is not None and config.get("kind") == KIND_PREPAID:
+                period = self.latest_period_before(tenant_id, period) or period
         key = {"tenant_id": tenant_id, "sk": budget_sk(period)}
         for _attempt in range(_SET_LIMIT_MAX_RETRIES):
             existing = self.get(tenant_id, period, consistent_read=True)
@@ -1269,6 +1275,16 @@ class TenantBudgetsRepository:
             # said "carried" and the row it produced did not carry it.
             carried=seed,
         )
+        # The tenant may have turned prepaid between the caller reading the kind
+        # and this write, after `set_prepaid` listed the rows to supersede. Read
+        # again now that the row exists: either this sees `prepaid`, or
+        # `set_prepaid` lists the row.
+        config = self.budget_config(tenant_id)
+        if config is not None and config.get("kind") == KIND_PREPAID:
+            self._table.update_item(
+                Key={"tenant_id": tenant_id, "sk": budget_sk(to_period)},
+                UpdateExpression="SET superseded_by = :k",
+                ExpressionAttributeValues={":k": KIND_PREPAID})
         new_row = self.get(tenant_id, to_period)
         if created and new_row is not None:
             # The declaration is only worth its cost if a consumer that ignores
