@@ -271,11 +271,32 @@ export interface UsageBucket {
   sample_size: number
 }
 
+// Exactly one intent per body: a monthly figure (zero means every request
+// refused), `follow_seats`, or a prepaid total. Only the admin route accepts `kind`.
+export type SetPoolBudgetBody =
+  | {
+      kind?: 'monthly'
+      limit_usd_cents: number
+      period?: string
+      status?: 'active' | 'suspended'
+    }
+  | { follow_seats: true; period?: string }
+  | {
+      kind: 'prepaid'
+      total_usd_cents: number
+      expires_at?: string
+      status?: 'active' | 'suspended'
+    }
+
 // A-1: tenant dollar pool budget. All money is integer micro-USD
 // (1 USD = 1_000_000 micro-USD); the *_usd_cents mirrors are integer cents
 // the backend derives, so the UI never does float money math.
 export interface PoolBudget {
   tenant_id: string
+  // A prepaid budget is one total used until spent: `period` is then "0000-00",
+  // `pool_limit_microusd` the total and `pool_settled_microusd` the spend.
+  kind?: 'monthly' | 'prepaid'
+  expires_at?: string | null
   period: string
   status: string
   pool_limit_microusd: number
@@ -1230,9 +1251,7 @@ export const api = {
     // carrying both or neither, rather than picking one.
     setPoolBudget: (
       tenant_id: string,
-      body:
-        | { limit_usd_cents: number; period?: string; status?: 'active' | 'suspended' }
-        | { follow_seats: true; period?: string },
+      body: SetPoolBudgetBody,
     ) =>
       jsonRequest<PoolBudget>(
         `/api/mvp/admin/tenants/${encodeURIComponent(tenant_id)}/pool-budget`,
@@ -1241,6 +1260,11 @@ export const api = {
           headers: jsonHeaders,
           body: JSON.stringify(body),
         },
+      ),
+    topUpPoolBudget: (tenant_id: string, body: { amount_usd_cents: number }) =>
+      jsonRequest<PoolBudget>(
+        `/api/mvp/admin/tenants/${encodeURIComponent(tenant_id)}/pool-budget/top-up`,
+        { method: 'POST', headers: jsonHeaders, body: JSON.stringify(body) },
       ),
     // P0-11: tenant/user routing config (chain, quotas, allowlist). GET returns
     // defaults (configured=false) when unset. PUT is a full replace; the backend
@@ -1562,9 +1586,7 @@ export const api = {
     },
     setPoolBudget: (
       tenant_id: string,
-      body:
-        | { limit_usd_cents: number; period?: string; status?: 'active' | 'suspended' }
-        | { follow_seats: true; period?: string },
+      body: SetPoolBudgetBody,
     ) =>
       jsonRequest<PoolBudget>(
         `/api/mvp/team-lead/tenants/${encodeURIComponent(tenant_id)}/pool-budget`,
