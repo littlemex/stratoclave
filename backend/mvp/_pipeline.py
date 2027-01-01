@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from .pricing import RateSnapshot
 
 from core.logging import get_logger
-from dynamo import UsageLogsRepository, UserTenantsRepository
+from dynamo import ApiKeysRepository, UsageLogsRepository, UserTenantsRepository
 from .routing import key_budget as _key_budget
 from .task_tag import SENTINEL as _TASK_TAG_SENTINEL
 from .task_tag import Source as _TaskTagSource
@@ -6757,6 +6757,13 @@ def settle_reservation_and_log(
         task_tag=(context.task_tag if context is not None else None),
         task_tag_source=(context.task_tag_source if context is not None else None),
     )
+    # devbox#196: per key, capped or not. After the row, which is the record; this is a sum for the key's owner.
+    key_hash = getattr(user, "api_key_hash", None)
+    if key_hash:
+        try:
+            ApiKeysRepository().add_usage(key_hash, actual_cost_microusd)
+        except Exception:  # noqa: BLE001 — a report never fails a settle.
+            logger.warning("api_key_usage_not_counted", tenant_id=user.org_id)
 
 
 def _settle_pool_side(
