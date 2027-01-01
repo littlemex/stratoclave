@@ -884,6 +884,23 @@ stratoclave admin tenant pool-budget set <tenant_id> \
 stratoclave admin tenant pool-budget show <tenant_id> [--period 2026-08]
 ```
 
+A tenant's budget is one of two kinds:
+
+```bash
+# monthly: the same limit every UTC month until changed. Unused money does not carry over.
+stratoclave admin tenant pool-budget set <tenant_id> --kind monthly --limit-usd 500
+
+# prepaid: one total, used until spent, across months. Optionally with a last day.
+stratoclave admin tenant pool-budget set <tenant_id> --kind prepaid --total-usd 10000 [--expires 2027-12-31]
+stratoclave admin tenant pool-budget top-up <tenant_id> --usd 2000
+```
+
+A new month needs no command and no scheduled job: the first request of the month
+creates the month's row from the standing limit. `--period` naming another month
+changes that month only. A spent or expired prepaid budget is refused with
+`tenant_prepaid_exhausted` or `tenant_prepaid_expired` (HTTP 402). Only an
+administrator changes the kind or tops up.
+
 `--limit-usd` accepts a plain dollar amount (`500`, `$500`, `1,000`, `500.50`);
 it is converted to whole USD cents locally without floating point, so the
 ceiling is exact end to end. Changing the ceiling mid-period never resets the

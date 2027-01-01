@@ -34,6 +34,18 @@ This is the compatibility surface. It is the one 1.0 committed to, restated for 
 
 ## [Unreleased]
 
+### Added
+
+- A tenant's budget is `monthly` or `prepaid` (#518). A monthly limit renews itself
+  at the month boundary with no scheduled job; a prepaid total is used until spent,
+  with an optional expiry and top-ups.
+
+### Changed
+
+- A tenant with a budget and no row for the current month is no longer refused with
+  `pool_period_row_missing`: the request creates the row from the standing limit. The
+  refusal remains for the case where the row cannot be established.
+
 ## [2.0.0] — 2027-01-01
 
 A major release because some requests and deploys that worked on 1.7.0 are now
