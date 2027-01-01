@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
@@ -14,7 +15,7 @@ from dynamo import TenantsRepository, UsageLogsRepository, UsersRepository, User
 
 from ._pipeline import eligibility_listing_context
 from .admin_tenants import UsageByTagResponse, usage_by_tag_response
-from .authz import effective_permissions, log_audit_event, require_permission
+from .authz import effective_permissions, is_tenant_owner, log_audit_event, require_permission
 from .deps import AuthenticatedUser, get_current_user, is_user_deleted
 from .eligibility import refusal_for
 from .models import registry_entries
@@ -181,6 +182,8 @@ def me_permissions(
 class TenantMembershipResponse(BaseModel):
     user_id: str
     active: bool
+    lead: bool
+    tenant_id: str
 
 
 @router.get("/me/tenant-members/{user_id}", response_model=TenantMembershipResponse)
@@ -189,13 +192,24 @@ def tenant_membership(
     user: AuthenticatedUser = Depends(require_permission("members:read-own-tenant")),
 ) -> TenantMembershipResponse:
     """Whether `user_id` is an active member of the CALLER'S tenant (littlemex/devbox#738): what a program that renews
-    a member's keys has to ask. The tenant is the caller's own, never a parameter, and the answer is one boolean: no
-    e-mail, no role, and the same `false` for somebody of another tenant, a removed member and an id that never was."""
+    a member's keys has to ask. The tenant is the caller's own, never a parameter. No e-mail
+    is given, and `active` is the same `false` for somebody of another tenant, a removed member and an id that never was.
+
+    `lead` (devbox#640): whether `user_id` leads this tenant now, by `is_tenant_owner`'s rule (the tenant names them AND
+    they still hold `team_lead`), for a program that has to know whether a person may still answer an approval. A lead
+    need not be a member, so the two are told apart."""
     member = UserTenantsRepository().get(user_id=user_id, tenant_id=user.org_id, consistent_read=True)
+    tenant = TenantsRepository().get(user.org_id, consistent_read=True)
+    record = UsersRepository().get_by_user_id(user_id)
     # A deletion writes the user's tombstone first and archives the membership last: if it stops between, the row says
     # active for somebody who is gone.
-    active = member is not None and not is_user_deleted(UsersRepository().get_by_user_id(user_id))
-    return TenantMembershipResponse(user_id=user_id, active=active)
+    gone = is_user_deleted(record)
+    # The one statement of who owns a tenant, asked about `user_id` instead of the caller.
+    lead = not gone and is_tenant_owner(tenant, SimpleNamespace(user_id=user_id, roles=(record or {}).get("roles") or []))
+    # Which tenant was answered about: the key's own. A program that holds a key of the wrong tenant would otherwise
+    # read "nobody is a member" as the truth about its own (devbox#738).
+    return TenantMembershipResponse(user_id=user_id, active=member is not None and not gone, lead=lead,
+                                    tenant_id=user.org_id)
 
 
 @router.patch("/me", response_model=UpdateMeResponse)

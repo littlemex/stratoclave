@@ -93,3 +93,20 @@ def test_a_member_of_an_archived_tenant(c):
     TenantsRepository().create(tenant_id="t-a", name="A", team_lead_user_id="a1", created_by="a1")
     TenantsRepository().archive("t-a")
     print("ARCHIVED TENANT", ask(c, key("a1", SCOPE), "a2").json())
+
+
+def test_a_deleted_lead_leads_nothing(c):
+    """The same half-done deletion, asked about `lead`: the tenant still names them and the role is still written."""
+    from dynamo import TenantsRepository, UsersRepository
+    person("boss", "t-a", ("team_lead",))
+    TenantsRepository().create(tenant_id="t-a", name="A", team_lead_user_id="boss", created_by="boss")
+    k = key("a1", SCOPE)
+    assert ask(c, k, "boss").json()["lead"] is True
+    UsersRepository().mark_deleted("boss")
+    assert ask(c, k, "boss").json()["lead"] is False
+
+
+def test_the_answer_names_the_tenant_it_is_about(c):
+    """The caller's own, whoever is asked about: nothing the caller did not have."""
+    k = key("a1", SCOPE)
+    assert {ask(c, k, uid).json()["tenant_id"] for uid in ("a2", "b1", "nn")} == {"t-a"}

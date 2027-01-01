@@ -2918,9 +2918,9 @@
    "anchor": "contract:C6.18@47979365"
   },
   {
-   "id": "cl-cfd6c19c8673",
-   "claim": "It gives no e-mail or role, and answers the same `false` for a removed member, somebody of another tenant and an id that never was; it says only what the membership row says, not whether a key of theirs still works.",
-   "anchor": "boundary:'only' and 'not': the answer is the membership row's and says nothing of the keys a removed member holds"
+   "id": "cl-e7548fd90451",
+   "claim": "`active` is `false` alike for a removed member, somebody of another tenant and an id that never was; the answer says only what the gateway's records say, not whether a key of theirs still works.",
+   "anchor": "boundary:'only' and 'not': the answer is what the records say and says nothing of the keys a removed member holds"
   }
  ]
 }

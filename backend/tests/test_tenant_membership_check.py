@@ -11,12 +11,9 @@ import mvp.me as me_module
 from mvp.authz import has_permission
 from mvp.deps import AuthenticatedUser, get_current_user
 
+LEADS = {"t-1": "u-lead", "t-2": "u-other"}
+ROLES = {"u-lead": ["team_lead"], "u-other": ["team_lead"], "u-in": ["user"]}
 ROWS = {("u-in", "t-1"): "active", ("u-gone", "t-1"): "archived", ("u-other", "t-2"): "active"}
-
-
-class Users:
-    def get_by_user_id(self, user_id):
-        return {"user_id": user_id}
 
 
 class Memberships:
@@ -25,8 +22,20 @@ class Memberships:
         return {"status": "active"} if ROWS.get((user_id, tenant_id)) == "active" else None
 
 
+class Tenants:
+    def get(self, tenant_id, *, consistent_read=False):
+        assert consistent_read
+        return {"team_lead_user_id": LEADS.get(tenant_id)} if tenant_id in LEADS else None
+
+
+class Users:
+    def get_by_user_id(self, user_id):
+        return {"roles": ROLES[user_id]} if user_id in ROLES else None
+
+
 def client(monkeypatch, scopes):
     monkeypatch.setattr(me_module, "UserTenantsRepository", Memberships)
+    monkeypatch.setattr(me_module, "TenantsRepository", Tenants)
     monkeypatch.setattr(me_module, "UsersRepository", Users)
     monkeypatch.setattr("mvp.authz._get_permissions_for_role",
                         lambda role: ["members:read-own-tenant"] if role == "user" else [])
@@ -43,7 +52,19 @@ def test_only_an_active_member_of_the_callers_own_tenant_is_true(monkeypatch):
     for user_id, active in (("u-in", True), ("u-gone", False), ("u-other", False), ("nobody", False)):
         answer = c.get(f"/api/mvp/me/tenant-members/{user_id}")
         assert answer.status_code == 200, answer.text
-        assert answer.json() == {"user_id": user_id, "active": active}
+        assert answer.json() == {"user_id": user_id, "active": active, "lead": False, "tenant_id": "t-1"}
+
+
+def test_the_lead_is_who_the_tenant_names_and_who_still_holds_the_role(monkeypatch):
+    c = client(monkeypatch, ["members:read-own-tenant"])
+
+    def lead(user_id):
+        return c.get(f"/api/mvp/me/tenant-members/{user_id}").json()["lead"]
+
+    assert lead("u-lead") is True                 # not a member, and leads all the same
+    assert lead("u-other") is False               # leads another tenant
+    monkeypatch.setitem(ROLES, "u-lead", ["user"])
+    assert lead("u-lead") is False                # demoted while the tenant still names them
 
 
 def test_a_key_without_the_scope_is_not_answered(monkeypatch):
