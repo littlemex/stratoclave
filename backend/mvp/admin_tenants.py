@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import base64
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Literal, Optional
 
 from boto3.dynamodb.conditions import Key as boto3_key
@@ -22,6 +22,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from dynamo import (
     ADMIN_OWNED,
+    KIND_PREPAID,
+    PREPAID_PERIOD,
     TenantBudgetsRepository,
     TenantLimitExceededError,
     TenantNotFoundError,
@@ -262,9 +264,31 @@ class SetPoolBudgetRequest(BaseModel):
         description="Billing period YYYY-MM (UTC). Defaults to the current month.",
     )
     status: Literal["active", "suspended"] = "active"
+    kind: Optional[Literal["monthly", "prepaid"]] = Field(
+        default=None,
+        description="monthly: the limit renews every month. prepaid: one total, used "
+                    "until spent. Omitted keeps a monthly budget monthly.",
+    )
+    total_usd_cents: Optional[int] = Field(
+        default=None, ge=0, le=MAX_POOL_BUDGET_USD_CENTS,
+        description="prepaid only: the total, spend so far included.",
+    )
+    expires_at: Optional[date] = Field(
+        default=None, description="prepaid only: the last UTC day it may be spent on.")
 
     @model_validator(mode="after")
     def _exactly_one_intent(self) -> "SetPoolBudgetRequest":
+        if self.kind == "prepaid":
+            if (self.total_usd_cents is None or self.limit_usd_cents is not None
+                    or self.follow_seats is not None or self.period is not None):
+                raise ValueError(
+                    "kind prepaid takes total_usd_cents (and optionally expires_at); "
+                    "it has no monthly limit, seats or period")
+            return self
+        if self.total_usd_cents is not None or self.expires_at is not None:
+            raise ValueError("total_usd_cents and expires_at need kind: prepaid")
+        if self.period == PREPAID_PERIOD:
+            raise ValueError("period must be a calendar month")
         if self.follow_seats is False:
             # `false` would be a third meaning ("stay manual but change nothing"),
             # and a request whose meaning is "do nothing" is a request the caller
@@ -280,7 +304,16 @@ class SetPoolBudgetRequest(BaseModel):
         return self
 
 
+class TopUpPoolBudgetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount_usd_cents: int = Field(gt=0, le=MAX_POOL_BUDGET_USD_CENTS)
+
+
 class PoolBudgetResponse(BaseModel):
+    # "monthly" or "prepaid"; a prepaid balance has no month (`period` "0000-00").
+    kind: str = "monthly"
+    expires_at: Optional[str] = None
     tenant_id: str
     period: str
     status: str
@@ -412,6 +445,14 @@ def _mode_sentence(summary: dict) -> str:
     about how the label got there, and nothing about how to undo it -- so the
     write that ended seat tracking was invisible to the role that made it.
     """
+    if summary.get("kind") == KIND_PREPAID:
+        expires = summary.get("expires_at")
+        return (
+            f"A prepaid total of {_usd_from_microusd(int(summary['pool_limit_microusd']))}, "
+            f"used until spent, "
+            f"{f'usable through {expires} (UTC)' if expires else 'with no expiry'}. "
+            f"It does not renew; a top-up adds to it."
+        )
     seats = int(summary.get("seat_count", 0))
     entitlement = int(summary.get("seat_entitlement_microusd", 0))
     ent = _usd_from_microusd(entitlement)
@@ -445,6 +486,8 @@ def _pool_response(tenant_id: str, period: str, summary: dict) -> "PoolBudgetRes
     return PoolBudgetResponse(
         tenant_id=tenant_id,
         period=period,
+        kind=str(summary.get("kind", "monthly")),
+        expires_at=summary.get("expires_at"),
         status=str(summary.get("status", "active")),
         pool_limit_microusd=limit,
         pool_reserved_microusd=int(summary["pool_reserved_microusd"]),
@@ -864,8 +907,33 @@ def apply_pool_budget_request(
     consequential one: it is the write that ends seat tracking, and before this it
     was inferable only by comparing two figures in two log lines.
     """
-    period = body.period or current_period()
     repo = TenantBudgetsRepository()
+    month = current_period()
+    config = repo.budget_config(tenant_id)
+    was_prepaid = bool(config) and config.get("kind") == KIND_PREPAID
+    if body.kind == KIND_PREPAID:
+        return _set_prepaid(repo, tenant_id=tenant_id, body=body, actor=actor, month=month)
+    if was_prepaid and body.kind != "monthly":
+        raise HTTPException(status_code=409, detail={
+            "type": "tenant_is_prepaid",
+            "message": "This tenant has a prepaid budget. Send kind: monthly to switch."})
+    period = body.period or month
+    if was_prepaid and period != month:
+        raise HTTPException(status_code=409, detail={
+            "type": "tenant_is_prepaid",
+            "message": "Switch back to monthly with the current month first."})
+    # A write for this month is the standing limit; one for another month is
+    # that month alone, so the standing limit has to be on record before it.
+    if period != month:
+        repo.keep_standing_limit(tenant_id=tenant_id, month=month)
+    elif was_prepaid:
+        source = repo.latest_period_before(tenant_id, month)
+        if source and repo.get(tenant_id, month) is None:
+            repo.roll_period_forward(
+                tenant_id=tenant_id, from_period=source, to_period=month,
+                leaving_prepaid=True)
+    else:
+        repo.ensure_current_period_row(tenant_id=tenant_id, period=month)
     before = repo.pool_summary(tenant_id, period)
     was_seat_tracked = bool((before or {}).get("seat_tracked", True))
 
@@ -934,6 +1002,18 @@ def apply_pool_budget_request(
 
     summary = repo.pool_summary(tenant_id, period)
     assert summary is not None  # just written
+    if period == month:
+        if not repo.set_standing_limit(
+                tenant_id=tenant_id,
+                manual_limit_microusd=summary.get("manual_limit_microusd"),
+                status=str(summary.get("status", "active")),
+                leaving_prepaid=was_prepaid):
+            raise HTTPException(status_code=409, detail={
+                "type": "tenant_is_prepaid",
+                "message": "This tenant turned prepaid while the limit was being set."})
+        # Every time, not only when the kind changes here: a switch that stopped
+        # after recording `monthly` is finished by sending it again.
+        repo.resume_monthly(tenant_id=tenant_id, month=month)
     now_seat_tracked = bool(summary.get("seat_tracked"))
 
     log_audit_event(
@@ -974,6 +1054,54 @@ def apply_pool_budget_request(
             },
         )
     return _pool_response(tenant_id, period, summary)
+
+
+def _set_prepaid(repo, *, tenant_id: str, body: SetPoolBudgetRequest,
+                 actor: AuthenticatedUser, month: str) -> "PoolBudgetResponse":
+    total = int(body.total_usd_cents or 0) * _MICRO_USD_PER_CENT
+    expires = body.expires_at.isoformat() if body.expires_at else None
+    repo.set_prepaid(tenant_id=tenant_id, month=month, total_microusd=total,
+                     expires_at=expires, status=body.status)
+    summary = repo.pool_summary(tenant_id, PREPAID_PERIOD)
+    assert summary is not None  # just written
+    log_audit_event(
+        event="tenant_pool_prepaid_set", actor_id=actor.user_id, actor_email=actor.email,
+        target_id=tenant_id, target_type="tenant",
+        after={"total_microusd": total, "expires_at": expires, "status": body.status})
+    return _pool_response(tenant_id, PREPAID_PERIOD, summary)
+
+
+@router.post("/{tenant_id}/pool-budget/top-up", response_model=PoolBudgetResponse)
+def top_up_pool_budget(
+    tenant_id: str,
+    body: TopUpPoolBudgetRequest,
+    actor: AuthenticatedUser = Depends(require_permission("tenants:update")),
+) -> PoolBudgetResponse:
+    """Add to a tenant's prepaid total. Takes effect on the next request."""
+    if not TenantsRepository().get(tenant_id):
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    repo = TenantBudgetsRepository()
+    config = repo.budget_config(tenant_id)
+    if not config or config.get("kind") != KIND_PREPAID:
+        raise HTTPException(status_code=409, detail={
+            "type": "tenant_is_not_prepaid",
+            "message": "Only a prepaid budget is topped up; set a monthly limit instead."})
+    amount = body.amount_usd_cents * _MICRO_USD_PER_CENT
+    before = repo.pool_summary(tenant_id, PREPAID_PERIOD) or {}
+    if int(before.get("pool_limit_microusd", 0)) + amount > (
+            MAX_POOL_BUDGET_USD_CENTS * _MICRO_USD_PER_CENT):
+        raise HTTPException(status_code=409, detail={
+            "type": "pool_limit_exceeds_maximum",
+            "message": "The total would exceed the largest pool budget."})
+    repo.top_up_prepaid(tenant_id=tenant_id, amount_microusd=amount)
+    summary = repo.pool_summary(tenant_id, PREPAID_PERIOD)
+    log_audit_event(
+        event="tenant_pool_prepaid_top_up", actor_id=actor.user_id, actor_email=actor.email,
+        target_id=tenant_id, target_type="tenant",
+        before={"pool_limit_microusd": before.get("pool_limit_microusd")},
+        after={"pool_limit_microusd": summary["pool_limit_microusd"],
+               "added_microusd": amount})
+    return _pool_response(tenant_id, PREPAID_PERIOD, summary)
 
 
 @router.put("/{tenant_id}/pool-budget", response_model=PoolBudgetResponse)
@@ -1027,7 +1155,7 @@ def list_retained_holds(
 
     if not TenantsRepository().get(tenant_id):
         raise HTTPException(status_code=404, detail="Tenant not found")
-    resolved = period or current_period()
+    resolved = period or TenantBudgetsRepository().active_pool(tenant_id, current_period())[0]
     items = _pipeline.list_retained_holds(tenant_id, resolved)
     return RetainedHoldsResponse(
         tenant_id=tenant_id,
@@ -1077,7 +1205,8 @@ def resolve_retained_hold(
 
     if not TenantsRepository().get(tenant_id):
         raise HTTPException(status_code=404, detail="Tenant not found")
-    resolved_period = period or current_period()
+    resolved_period = (
+        period or TenantBudgetsRepository().active_pool(tenant_id, current_period())[0])
     try:
         terminal, settled = _pipeline.resolve_retained_hold(
             tenant_id, resolved_period, hold_id,
@@ -1124,8 +1253,9 @@ def get_pool_budget(
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
 
-    resolved_period = period or current_period()
-    summary = TenantBudgetsRepository().pool_summary(tenant_id, resolved_period)
+    repo = TenantBudgetsRepository()
+    resolved_period = period or repo.active_pool(tenant_id, current_period())[0]
+    summary = repo.pool_summary(tenant_id, resolved_period)
     if summary is None:
         raise HTTPException(
             status_code=404,
@@ -1169,8 +1299,8 @@ def get_pool_reconciliation(
     if not tenant:
         raise HTTPException(status_code=404, detail="Tenant not found")
 
-    resolved_period = period or current_period()
     repo = TenantBudgetsRepository()
+    resolved_period = period or repo.active_pool(tenant_id, current_period())[0]
     if repo.get(tenant_id, resolved_period) is None:
         raise HTTPException(
             status_code=404,

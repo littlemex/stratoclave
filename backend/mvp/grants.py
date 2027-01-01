@@ -2300,9 +2300,9 @@ def own_tenant_wall_status(
     period = period_at(_now_epoch())
     user_dollar = _own_user_dollar_wall_status(actor, period)
     budgets = TenantBudgetsRepository()
-    row = budgets.get(actor.org_id, period, consistent_read=True)
+    pool_period, row = budgets.active_pool(actor.org_id, period)
     if row is None:
-        state = "period_row_missing" if budgets.previously_pooled(actor.org_id, period) else "none"
+        state = "period_row_missing" if budgets.budget_expected(actor.org_id, period) else "none"
         return {"tenant_id": actor.org_id, "period": period, "pool": None,
                 "pool_state": state, "user_dollar": user_dollar}
     limit = int(row.get("pool_limit_microusd", 0))

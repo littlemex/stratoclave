@@ -155,6 +155,7 @@ thing an operator cannot work out by looking at the figure.
 because a list written out in prose passes review while naming a subset the moment a writer is added:
 
 - `TenantBudgetsRepository.set_manual_limit` — an operator's figure (admin or team-lead route).
+- `TenantBudgetsRepository.top_up_prepaid` — an administrator adds to a prepaid total.
 - `TenantBudgetsRepository.clear_manual_limit` — the reversal.
 - `TenantBudgetsRepository.adjust_pool_for_seat_delta` — a membership change; the ONE seat-delta
   writer, which every membership transition including a user deletion routes through.
@@ -192,24 +193,16 @@ previous month's, carrying the attributes the declaration classifies as carried 
 rest, so a seat-tracked row arrives seat-tracked with the same seats and a row holding a figure
 arrives holding it. What does not arrive is the spend, the reservations, or the granted term.
 
-A **scheduled job** creates that row for every tenant holding the previous period's row, on the daily
-reconciler's schedule and every five minutes of the month's first hour (#503); a run that finds nothing to do
-changes nothing. Its
-unit of work is deliberately "tenants with a prior-period row" rather than "all tenants": pool
-budgeting is opt-in, the prior row is the opt-in signal, and a job that created rows for everyone
-would be inventing ceilings for tenants who were deliberately left unpooled. A **membership change**
-also creates the row if it arrives first, because a hire at five past midnight on the 1st should not
-wait for a scheduled run.
+Whoever first needs the month's row creates it (#518): a priced request, a membership change, or a
+**scheduled job** where one is deployed (the daily reconciler's schedule and every five minutes of the
+month's first hour, #503), which only creates rows ahead of traffic. Its unit of work is deliberately "tenants with a prior-period row" rather than "all tenants": pool budgeting is opt-in, the prior row is the opt-in signal, and a job that created rows for everyone would be inventing ceilings for tenants who were deliberately left unpooled.
 
-**And a missing row does not read as an unpooled tenant.** An absent row has always meant "not
-pooled", which is right, and once the row is per-period that reading acquires a second case it cannot
-tell apart: a tenant that *is* pooled whose row for this period has not been created. The previous
-period's row is what separates them. Present means the row is missing and a priced request is refused
-with `pool_period_row_missing`; absent means the tenant is genuinely unpooled and nothing changes for
-it. Both layers are needed, and neither is sufficient: the schedule alone would return the ceiling to
-fail-open in any month the job failed, and the guard alone would refuse every pooled tenant from
-midnight until the job ran. Together the row exists in the ordinary case, and when it does not the
-failure is loud and lands on the side that refuses spend rather than admitting it.
+**And a missing row does not read as an unpooled tenant.** An absent row has always meant "not pooled", which is right, and once the row is per-period that reading acquires a second case it cannot tell apart: a tenant that *is* pooled whose row for this period has not been created. The tenant's standing limit, or else its latest earlier row however old, is what separates them.
+No scheduled job is needed for this, and where the row cannot be established the request is refused with `pool_period_row_missing` rather than admitted with no ceiling.
+
+A tenant's budget is one of two kinds. `monthly` is what this document describes. `prepaid` is one
+balance with no period (the row `BUDGET#0000-00`): requests reserve against it across months until it
+is spent or past its expiry date, and no month row is created.
 
 **The granted term has an owner, and it is a whole mechanism.** `pool_granted` is the sum of the
 raises currently in force: an amount a person approved, with an expiry, applied to the row the

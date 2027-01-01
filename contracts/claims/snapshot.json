@@ -91,9 +91,6 @@
   "cl-091436a9cb9f": {
    "first_seen": "seeded from contracts/claims/anchored.json at the point the ratchet was introduced (CONTRACT-claim-coverage item 3)"
   },
-  "cl-0a1c9ba0c5bf": {
-   "first_seen": "added by the period-rollover fix and the recorded future-work direction (F1): limits.md sections 4 and 6"
-  },
   "cl-0a50052d1a77": {
    "first_seen": "seeded from contracts/claims/anchored.json at the point the ratchet was introduced (CONTRACT-claim-coverage item 3)"
   },
@@ -1683,6 +1680,12 @@
   },
   "cl-3b010eb41e34": {
    "first_seen": "added with the README section on keys for agents (2.0.0)"
+  },
+  "cl-7e95605a9039": {
+   "first_seen": "#518: the month row needs no scheduled job (C14.13)"
+  },
+  "cl-9b533a733932": {
+   "first_seen": "#518: who creates the month row (C14.13)"
   }
  },
  "retired": {
@@ -1955,6 +1958,11 @@
    "disposition": "reworded-to",
    "target": "cl-14eb873bb5e6",
    "why": "the sentence was split: it previously said all three rejection categories (wire_protocol=responses, virtual, and an unservable vLLM endpoint) are rejected \"before the reservation\", which was false for the third -- that check runs after the hold is opened (bypassing the chain/catalog, it must be re-checked inline) and is released via claim_not_submitted(), not avoided outright. The sentence now covers only the two categories that are genuinely pre-reservation; the third moved to its own sentence, which does not use guarantee vocabulary and so carries no separate claim id"
+  },
+  "cl-0a1c9ba0c5bf": {
+   "disposition": "reworded-to",
+   "target": "cl-7e95605a9039",
+   "why": "#518: the month row is created by whoever first needs it, so the schedule is no longer a needed layer; what stands is that a month is never admitted with no money ceiling"
   }
  },
  "detector": {

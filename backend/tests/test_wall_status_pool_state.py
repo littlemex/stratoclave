@@ -53,7 +53,9 @@ def test_a_pooled_tenant_without_this_periods_row_is_not_shown_as_unlimited(get)
 
     _pool(previous_period(current_period()))
     answer = get()
-    assert (answer["pool"], answer["pool_state"]) == (None, "period_row_missing")
+    # The month's row is created from the standing limit by whoever first needs it (#518).
+    assert answer["pool_state"] == "present"
+    assert answer["pool"]["pool_limit_microusd"] == 1_000_000
 
 
 def test_a_tenant_with_a_pool(get):

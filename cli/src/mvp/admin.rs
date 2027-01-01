@@ -367,34 +367,85 @@ pub async fn tenant_usage(tenant_id: &str, since_days: u32) -> Result<()> {
 // ============================================================
 // TENANT POOL BUDGET (A-1)
 // ============================================================
-/// Set (create or update) the tenant's dollar pool budget for a period.
+/// Set (create or update) the tenant's dollar pool budget: a monthly limit for a
+/// period, or a prepaid total used until spent.
 ///
-/// `limit_usd` is a human dollar string ("500", "$500", "500.50"); it is
-/// converted to whole USD cents locally (never via float) and sent to the
-/// backend, which stores it as integer micro-USD. When the tenant has a pool
-/// for the period, every inference reserves its dollar cost from the pool
-/// atomically with the per-user token debit — a ceiling a credential broker
-/// cannot enforce because it has no request-time choke point.
+/// Amounts are human dollar strings ("500", "$500", "500.50"), converted to whole
+/// USD cents locally (never via float). When the tenant has a pool, every
+/// inference reserves its dollar cost from it atomically with the per-user token
+/// debit — a ceiling a credential broker cannot enforce because it has no
+/// request-time choke point.
 pub async fn tenant_pool_budget_set(
     tenant_id: &str,
-    limit_usd: &str,
+    kind: Option<&str>,
+    limit_usd: Option<&str>,
+    total_usd: Option<&str>,
+    expires: Option<&str>,
     period: Option<&str>,
     status: &str,
 ) -> Result<()> {
-    let limit_usd_cents = parse_usd_to_cents(limit_usd)?;
+    let body = pool_budget_set_body(kind, limit_usd, total_usd, expires, period, status)?;
     let client = ApiClient::new()?;
-    let mut body = json!({
-        "limit_usd_cents": limit_usd_cents,
-        "status": status,
-    });
-    if let Some(p) = period {
-        body["period"] = Value::String(p.to_string());
-    }
     let path = format!("/api/mvp/admin/tenants/{tenant_id}/pool-budget");
     let res: Value = client.put_json(&path, &body).await?;
     println!("[OK] Pool budget set");
     print_pool_budget(&res);
     Ok(())
+}
+
+/// The PUT body. `period` is sent only when given: the server reads a month other
+/// than the current one as a one-month override.
+fn pool_budget_set_body(
+    kind: Option<&str>,
+    limit_usd: Option<&str>,
+    total_usd: Option<&str>,
+    expires: Option<&str>,
+    period: Option<&str>,
+    status: &str,
+) -> Result<Value> {
+    let mut body = json!({ "status": status });
+    if let Some(k) = kind {
+        body["kind"] = k.into();
+    }
+    if kind == Some("prepaid") {
+        let total = total_usd.ok_or_else(|| anyhow!("--kind prepaid needs --total-usd"))?;
+        if limit_usd.is_some() || period.is_some() {
+            return Err(anyhow!("a prepaid budget has no --limit-usd or --period"));
+        }
+        body["total_usd_cents"] = parse_usd_to_cents(total)?.into();
+        if let Some(e) = expires {
+            body["expires_at"] = e.into();
+        }
+    } else {
+        if total_usd.is_some() || expires.is_some() {
+            return Err(anyhow!("--total-usd and --expires need --kind prepaid"));
+        }
+        let limit = limit_usd.ok_or_else(|| anyhow!("--limit-usd is required"))?;
+        body["limit_usd_cents"] = parse_usd_to_cents(limit)?.into();
+        if let Some(p) = period {
+            body["period"] = p.into();
+        }
+    }
+    Ok(body)
+}
+
+/// Add to a tenant's prepaid total.
+pub async fn tenant_pool_budget_top_up(tenant_id: &str, usd: &str) -> Result<()> {
+    let body = pool_budget_top_up_body(usd)?;
+    let client = ApiClient::new()?;
+    let path = format!("/api/mvp/admin/tenants/{tenant_id}/pool-budget/top-up");
+    let res: Value = client.post_json(&path, &body).await?;
+    println!("[OK] Prepaid budget topped up");
+    print_pool_budget(&res);
+    Ok(())
+}
+
+fn pool_budget_top_up_body(usd: &str) -> Result<Value> {
+    let cents = parse_usd_to_cents(usd)?;
+    if cents == 0 {
+        return Err(anyhow!("--usd must be more than zero"));
+    }
+    Ok(json!({ "amount_usd_cents": cents }))
 }
 
 /// Return the tenant's pool ceiling to its seat count, clearing a hand-set figure.
@@ -658,6 +709,14 @@ pub(crate) fn format_cents_as_usd(cents: i64) -> String {
 }
 
 fn print_pool_budget(v: &Value) {
+    for line in pool_budget_lines(v) {
+        println!("{line}");
+    }
+}
+
+fn pool_budget_lines(v: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("monthly");
     let period = v.get("period").and_then(|x| x.as_str()).unwrap_or("");
     let status = v.get("status").and_then(|x| x.as_str()).unwrap_or("");
     let limit_cents = v
@@ -702,59 +761,77 @@ fn print_pool_budget(v: &Value) {
         .unwrap_or(0);
     let seats = v.get("seat_count").and_then(|x| x.as_i64()).unwrap_or(0);
 
-    println!(
+    out.push(format!(
         "  tenant_id:  {}",
         v.get("tenant_id").and_then(|x| x.as_str()).unwrap_or("")
-    );
-    println!("  period:     {period}");
-    println!("  status:     {status}");
-    println!(
+    ));
+    out.push(format!("  kind:       {kind}"));
+    if kind == "prepaid" {
+        out.push(format!("  status:     {status}"));
+        // Integer cents from micro-USD, truncated toward zero like the server.
+        out.push(format!("  total:      {}", format_cents_as_usd(limit_micro / 10_000)));
+        out.push(format!("  spent:      {}", format_cents_as_usd(settled_micro / 10_000)));
+        out.push(format!("  reserved:   {} (in-flight requests)", format_cents_as_usd(reserved_micro / 10_000)));
+        out.push(format!("  remaining:  {}", format_cents_as_usd(remaining_micro / 10_000)));
+        out.push(format!(
+            "  expires:    {}",
+            v.get("expires_at").and_then(|x| x.as_str()).unwrap_or("never")
+        ));
+        if let Some(sentence) = v.get("mode_sentence").and_then(|x| x.as_str()) {
+            out.push(format!("  mode:       {sentence}"));
+        }
+        return out;
+    }
+    out.push(format!("  period:     {period}"));
+    out.push(format!("  status:     {status}"));
+    out.push(format!(
         "  limit:      {} ({limit_micro} micro-USD)",
         format_cents_as_usd(limit_cents)
-    );
+    ));
     // The ceiling's COMPOSITION, printed under the total it adds up to. The total
     // on its own cannot be checked against anything: it does not say whether the
     // figure follows the seats or was typed by a person, and it does not say what
     // the seats would have entitled the tenant to.
-    println!("  ceiling is: seats {baseline_or_seats} + granted {granted} = {total}",
-        baseline_or_seats = format!("{baseline_micro} micro-USD"),
-        granted = format!("{granted_micro} micro-USD"),
-        total = format!("{limit_micro} micro-USD"));
-    println!("  seats:      {seats} (entitling {entitlement_micro} micro-USD)");
-    println!("  reserved:   {reserved_micro} micro-USD (in-flight requests)");
-    println!("  settled:    {settled_micro} micro-USD (recorded spend)");
+    out.push(format!(
+        "  ceiling is: seats {baseline_micro} micro-USD + granted {granted_micro} micro-USD \
+         = {limit_micro} micro-USD"
+    ));
+    out.push(format!("  seats:      {seats} (entitling {entitlement_micro} micro-USD)"));
+    out.push(format!("  reserved:   {reserved_micro} micro-USD (in-flight requests)"));
+    out.push(format!("  settled:    {settled_micro} micro-USD (recorded spend)"));
     // SIGNED and never clamped: "nothing left" and "already several hundred
     // dollars over the ceiling" are different problems with different fixes, and a
     // figure floored at zero reports them identically.
-    println!(
+    out.push(format!(
         "  available:  {} ({remaining_micro} micro-USD)",
         format_cents_as_usd(remaining_cents)
-    );
+    ));
     if over_ceiling_micro > 0 {
-        println!(
+        out.push(format!(
             "  over ceiling by: {} ({over_ceiling_micro} micro-USD) — committed spend \
              exceeds the ceiling, so every new request is refused until the period \
              rolls over or the ceiling is raised",
             format_cents_as_usd(over_ceiling_micro / 10_000)
-        );
+        ));
     }
     // The mode as a SENTENCE. A field spelling "per_seat" named a state and said
     // nothing an operator could act on -- not what the tenant is entitled to, not
     // how the state was entered, and not how to leave it.
     if let Some(sentence) = v.get("mode_sentence").and_then(|x| x.as_str()) {
-        println!("  mode:       {sentence}");
+        out.push(format!("  mode:       {sentence}"));
     }
     if v.get("entitlement_exceeds_figure")
         .and_then(|x| x.as_bool())
         .unwrap_or(false)
     {
-        println!(
+        out.push(format!(
             "  note:       the seats now entitle this tenant to more than the figure \
              it is held at; `stratoclave admin tenant pool-budget follow-seats \
              {tenant}` returns it to the seat count",
             tenant = v.get("tenant_id").and_then(|x| x.as_str()).unwrap_or("")
-        );
+        ));
     }
+    out
 }
 
 #[cfg(test)]
@@ -810,5 +887,71 @@ mod tests {
         assert_eq!(format_cents_as_usd(50_050), "$500.50");
         assert_eq!(format_cents_as_usd(1), "$0.01");
         assert_eq!(format_cents_as_usd(0), "$0.00");
+    }
+
+    #[test]
+    fn set_body_without_kind_is_the_old_request_and_omits_period() {
+        let b = pool_budget_set_body(None, Some("500"), None, None, None, "active").unwrap();
+        assert_eq!(b, json!({"limit_usd_cents": 50_000, "status": "active"}));
+    }
+
+    #[test]
+    fn set_body_monthly_carries_kind_and_a_given_period() {
+        let b = pool_budget_set_body(
+            Some("monthly"), Some("500"), None, None, Some("2027-02"), "active").unwrap();
+        assert_eq!(b, json!({"kind": "monthly", "limit_usd_cents": 50_000,
+                             "period": "2027-02", "status": "active"}));
+    }
+
+    #[test]
+    fn set_body_prepaid_carries_total_and_expiry() {
+        let b = pool_budget_set_body(
+            Some("prepaid"), None, Some("10,000"), Some("2027-06-30"), None, "active").unwrap();
+        assert_eq!(b, json!({"kind": "prepaid", "total_usd_cents": 1_000_000,
+                             "expires_at": "2027-06-30", "status": "active"}));
+    }
+
+    #[test]
+    fn set_body_refuses_mixed_kinds() {
+        let bad = [
+            pool_budget_set_body(Some("prepaid"), Some("5"), None, None, None, "active"),
+            pool_budget_set_body(Some("prepaid"), None, None, None, None, "active"),
+            pool_budget_set_body(Some("prepaid"), None, Some("5"), None, Some("2027-02"), "active"),
+            pool_budget_set_body(None, None, Some("5"), None, None, "active"),
+            pool_budget_set_body(None, Some("5"), None, Some("2027-06-30"), None, "active"),
+            pool_budget_set_body(Some("monthly"), None, None, None, None, "active"),
+        ];
+        assert!(bad.iter().all(|r| r.is_err()));
+    }
+
+    #[test]
+    fn top_up_body_is_in_cents_and_positive() {
+        assert_eq!(pool_budget_top_up_body("250.5").unwrap(), json!({"amount_usd_cents": 25_050}));
+        assert!(pool_budget_top_up_body("0").is_err());
+    }
+
+    #[test]
+    fn prepaid_budget_prints_total_spent_reserved_remaining() {
+        let out = pool_budget_lines(&json!({
+            "tenant_id": "acme", "kind": "prepaid", "period": "0000-00", "status": "active",
+            "expires_at": null,
+            "pool_limit_microusd": 10_000_000_000i64, "pool_settled_microusd": 2_500_000_000i64,
+            "pool_reserved_microusd": 80_000_000i64, "remaining_microusd": 7_420_000_000i64,
+            "entitlement_exceeds_figure": true,
+        }))
+        .join("\n");
+        for want in ["kind:       prepaid", "total:      $10000.00", "spent:      $2500.00",
+                     "reserved:   $80.00", "remaining:  $7420.00", "expires:    never"] {
+            assert!(out.contains(want), "missing {want:?} in {out}");
+        }
+        assert!(!out.contains("0000-00"));
+        assert!(!out.contains("follow-seats"));
+    }
+
+    #[test]
+    fn monthly_budget_prints_its_kind_and_period() {
+        let out = pool_budget_lines(&json!({"tenant_id": "acme", "period": "2027-01"})).join("\n");
+        assert!(out.contains("kind:       monthly"));
+        assert!(out.contains("period:     2027-01"));
     }
 }

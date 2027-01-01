@@ -106,6 +106,10 @@ POOL_GRANTED_ATTR = "pool_granted_microusd"
 #: nowhere -- the two sentinels mean opposite things and getting them the wrong
 #: way round inverts a feature.
 GRANT_CAP_ATTR = "grant_cap_microusd"
+#: Set on a monthly row that a prepaid budget has replaced: not spent from.
+SUPERSEDED_ATTR = "superseded_by"
+#: The last UTC day a prepaid balance may be spent on, "YYYY-MM-DD".
+EXPIRES_ATTR = "expires_at"
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +211,7 @@ _DECLARATIONS: tuple[PoolAttribute, ...] = (
         name=MANUAL_LIMIT_ATTR,
         rollover=ROLLOVER_CARRIED,
         writers=(
+            "dynamo.tenant_budgets:TenantBudgetsRepository.top_up_prepaid",
             "dynamo.tenant_budgets:TenantBudgetsRepository.set_manual_limit",
             "dynamo.tenant_budgets:TenantBudgetsRepository.clear_manual_limit",
             "dynamo.tenant_budgets:TenantBudgetsRepository._seed_pool_row",
@@ -247,6 +252,7 @@ _DECLARATIONS: tuple[PoolAttribute, ...] = (
         name="pool_limit_microusd",
         rollover=ROLLOVER_DERIVED,
         writers=(
+            "dynamo.tenant_budgets:TenantBudgetsRepository.top_up_prepaid",
             "dynamo.tenant_budgets:TenantBudgetsRepository.set_manual_limit",
             "dynamo.tenant_budgets:TenantBudgetsRepository.clear_manual_limit",
             "dynamo.tenant_budgets:TenantBudgetsRepository.adjust_pool_for_seat_delta",
@@ -261,6 +267,7 @@ _DECLARATIONS: tuple[PoolAttribute, ...] = (
         name="pool_headroom_microusd",
         rollover=ROLLOVER_DERIVED,
         writers=(
+            "dynamo.tenant_budgets:TenantBudgetsRepository.top_up_prepaid",
             "dynamo.tenant_budgets:TenantBudgetsRepository.set_manual_limit",
             "dynamo.tenant_budgets:TenantBudgetsRepository.clear_manual_limit",
             "dynamo.tenant_budgets:TenantBudgetsRepository.adjust_pool_for_seat_delta",
@@ -365,6 +372,25 @@ _DECLARATIONS: tuple[PoolAttribute, ...] = (
         max_value_bytes=16,
         exemption="not a quantity; a suspended pool stays suspended across a boundary "
                   "because suspension is an operator's decision, not a month's",
+    ),
+    PoolAttribute(
+        name=SUPERSEDED_ATTR,
+        rollover=ROLLOVER_RESET,
+        reset_by=RESET_BY_OMISSION,
+        writers=(
+            "dynamo.tenant_budgets:TenantBudgetsRepository.set_prepaid",
+            "dynamo.tenant_budgets:TenantBudgetsRepository.resume_monthly",
+        ),
+        max_value_bytes=8,
+        exemption="not a quantity; says the tenant's budget is the prepaid row instead",
+    ),
+    PoolAttribute(
+        name=EXPIRES_ATTR,
+        rollover=ROLLOVER_RESET,
+        reset_by=RESET_BY_OMISSION,
+        writers=("dynamo.tenant_budgets:TenantBudgetsRepository.set_prepaid",),
+        max_value_bytes=10,
+        exemption="a date the operator set, on the prepaid row only",
     ),
     PoolAttribute(
         name="version",

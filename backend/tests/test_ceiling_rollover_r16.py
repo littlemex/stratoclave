@@ -298,7 +298,7 @@ def test_previously_pooled_is_false_for_a_tenant_that_never_pooled(dynamodb_mock
     assert Repo().previously_pooled("never-pooled-at-all-co", current_period()) is False
 
 
-def test_reserve_refuses_rather_than_silently_unpooling_a_stable_membership_tenant(
+def test_reserve_rolls_the_month_over_rather_than_silently_unpooling_the_tenant(
     dynamodb_mock,
 ):
     """THE regression test for the defect itself, end to end through the real
@@ -367,21 +367,80 @@ def test_reserve_refuses_rather_than_silently_unpooling_a_stable_membership_tena
     else:
         refusal = None
 
-    assert refusal is not None, (
-        "a stable-membership tenant that was pooled last period, with no row "
-        "for the current period, was ADMITTED with no pool ceiling instead of "
-        "being refused -- this is the fail-open gap R16's read-path guard "
-        "(previously_pooled) exists to close"
+    # Never admitted with no ceiling: since #518 the request creates the month's row
+    # and reserves against it.
+    assert refusal is None
+    row = TenantBudgetsRepository().get(tenant_id, cur)
+    assert int(row["pool_limit_microusd"]) > 0
+    assert int(row["pool_reserved_microusd"]) == 28_502
+
+
+def test_reserve_refuses_rather_than_silently_unpooling_a_stable_membership_tenant(
+    dynamodb_mock, monkeypatch,
+):
+    """The fail-closed half: where the month's row cannot be established, a tenant
+    that has a budget is refused, never admitted with no money ceiling."""
+    from dataclasses import dataclass
+
+    from fastapi import HTTPException
+
+    from dynamo.tenants import TenantsRepository
+    from mvp import _pipeline
+
+    @dataclass
+    class _User:
+        user_id: str
+        org_id: str
+        email: str = "u@example.com"
+
+    tenant_id = "stable-membership-co"
+    prev, cur = previous_period(current_period()), current_period()
+    TenantsRepository().create(
+        tenant_id=tenant_id, name="Stable Membership Co",
+        team_lead_user_id="admin-owned", default_credit=10**12, created_by="test",
     )
-    assert refusal.detail["reason"] == "pool_period_row_missing", (
-        "refused, but not as the missing period row: the `reason` is the "
-        "identifier C14.13 fixes and the one an operator greps for"
+
+    # ORDER IS THE SETUP HERE, NOT AN INCIDENTAL DETAIL.
+    #
+    # `reserve_credit` reads authority and refuses an identity with no membership
+    # (403 `identity_not_provisioned`), so the membership must exist before the
+    # call. But `ensure` IS a membership change, and a membership change is the
+    # LAZY path's one and only trigger (`_adjust_pool_seat_delta_best_effort` ->
+    # `ensure_current_period_row`, which the lazy-path test above pins). Run
+    # against a tenant that already holds a prior-period row, it rolls that row
+    # forward and hands this test the very current-period row whose ABSENCE is
+    # the condition under test -- the guard is then never reached, the request is
+    # admitted against a real 3-seat ceiling with ample headroom, and the test
+    # reads as the fail-open defect while actually proving nothing.
+    #
+    # Provisioned BEFORE any BUDGET row exists in any period, `ensure` creates no
+    # period row at all (the last test in this file pins exactly that), so the
+    # membership lands without disturbing the period state. Seeding the prior
+    # period afterwards is then what leaves "pooled last period, no row this
+    # period" actually standing at the moment of the call.
+    UserTenantsRepository().ensure(
+        user_id="stable-user", tenant_id=tenant_id, role="user", total_credit=10**12,
     )
-    assert refusal.status_code == 503, (
-        "the missing row is a routing input the gateway could not read, not an "
-        "exhausted figure -- 402 would tell the caller their budget ran out "
-        "when the pool may hold its entire limit (see this module's docstring)"
+    _seed_row(tenant_id, prev, seat_count=3)  # pooled last period
+    # No row seeded for `cur` -- nobody hired or left, so the lazy path never
+    # fired, and (in this test) the scheduled pass has not run either.
+    assert TenantBudgetsRepository().get(tenant_id, cur) is None, (
+        "fixture precondition: the current period's row must still be absent at "
+        "the moment reserve_credit is called, or this test proves nothing"
     )
+
+    user = _User(user_id="stable-user", org_id=tenant_id)
+
+    monkeypatch.setattr(TenantBudgetsRepository, "roll_period_forward", lambda self, **_: None)
+    try:
+        _pipeline.reserve_credit(user, 2500, cost_microusd=28_502)
+    except HTTPException as e:
+        refusal = e
+    else:
+        refusal = None
+
+    assert refusal is not None and refusal.status_code == 503
+    assert refusal.detail["reason"] == "pool_period_row_missing"
 
 
 def test_membership_change_against_a_missing_period_row_creates_nothing_partial(

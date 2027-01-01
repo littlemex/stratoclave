@@ -36,6 +36,9 @@ This is the compatibility surface. It is the one 1.0 committed to, restated for 
 
 ### Added
 
+- A tenant's budget is `monthly` or `prepaid` (#518). A monthly limit renews itself
+  at the month boundary with no scheduled job; a prepaid total is used until spent,
+  with an optional expiry and top-ups.
 - **A key's cost is counted whether or not it has a cap** (littlemex/devbox#196). `GET /api/mvp/me/api-keys/by-key-id/{key_id}`
   answers `metered_microusd`, `metered_requests` and `metered_unpriced_requests` for the key itself (a derived key
   counts its own), under the same rule as the cap figures: a key sees them for itself and the keys it derived. It is a
@@ -45,6 +48,12 @@ This is the compatibility surface. It is the one 1.0 committed to, restated for 
   refreshed key starts at 0; the old key keeps its figure, which a signed-in owner can read and the new key cannot.
   It starts at the deploy; nothing is backfilled. One more item update per
   settled request sent with a key.
+
+### Changed
+
+- A tenant with a budget and no row for the current month is no longer refused with
+  `pool_period_row_missing`: the request creates the row from the standing limit. The
+  refusal remains for the case where the row cannot be established.
 
 ## [2.0.0] — 2027-01-01
 

@@ -1210,7 +1210,9 @@ def _pool_row_exists(tenant_id: Optional[str]) -> bool:
     try:
         from dynamo.tenant_budgets import TenantBudgetsRepository, current_period
 
-        return TenantBudgetsRepository().get(tenant_id, current_period()) is not None
+        repo, month = TenantBudgetsRepository(), current_period()
+        return (repo.get(tenant_id, month) is not None
+                or repo.budget_expected(tenant_id, month))
     except Exception:  # noqa: BLE001 — fail toward "no pool", never toward extra work
         return False
 
