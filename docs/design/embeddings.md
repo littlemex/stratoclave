@@ -133,22 +133,26 @@ does not check this, and the added tokens are not reserved.
 **Not delivered by `iac/`.** The stack passes the hybrid flag and endpoint map,
 not the registry or price document paths.
 
-**Checked, second-hand.** From a copy of the model card and from mteb's metadata,
-not from the model repository itself: `intfloat/multilingual-e5-small` is MIT
-licensed, takes 512 tokens and expects `query: ` / `passage: ` prefixes. The
-model copy's manifest names upstream revision
-`614241f622f53c4eeff9890bdc4f31cfecc418b3`; mteb pins a different one (`fd1525a9`).
+**Model facts**, read from `intfloat/multilingual-e5-small` at revision
+`614241f622f53c4eeff9890bdc4f31cfecc418b3`: the card declares the MIT licence and
+asks for `query: ` / `passage: ` prefixes, "even for non-English texts"; the input
+limit is 512 tokens; vectors have 384 numbers, mean pooled.
 
-**Checked against a real TEI 1.10.1** (the CPU image's router run outside a
-container, serving a **third-party int8 ONNX copy**, not the original weights):
-the `/info` check passes, vectors have 384 numbers, an over-long input is refused
-and not charged, over 1,270 strings of unusual characters the reported tokens
-exceeded the UTF-8 bytes by at most 3 (the overhead is 8), and 256 inputs of about
-300 tokens took 19 s through the route on 4 threads of one host.
+**Checked against a real TEI 1.10.1**: the pinned amd64 image in a Kubernetes pod
+(1.5 CPU), loading that revision's original weights, with the compose arguments
+(but non-root, on another port). The `/info` check passes, an over-long input is
+refused and not charged, over 1,270 strings of unusual characters the reported
+tokens exceeded the UTF-8 bytes by at most 3 (the overhead is 8), and through the
+route 256 short inputs (1,549 tokens) took 23 s and 256 inputs of about 300 tokens
+(77,568 tokens) took 55 s, against a 57 s submit cutoff.
 
-**Not verified.** The original repository's weights at that revision, loaded by
-the pinned image; the compose profile and these setup steps as written; the arm64
-image; and throughput on the hardware you deploy.
+**So set `tokens_per_second` from your own measurement.** That run is about 1,400
+tokens a second; it also shows per-input overhead dominating short inputs, which
+the token limit does not capture. A request that does not finish in time fails and
+is charged for what ran.
+
+**Not verified.** `docker compose --profile embeddings` itself, the arm64 image,
+and throughput on the hardware you deploy.
 
 ## Unverified: check on a test deployment before merging or relying on it
 

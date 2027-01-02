@@ -200,12 +200,12 @@ that log; what is kept there, and for how long, is yours to decide. See
 
 `POST /v1/embeddings` on a self-hosted model. Behaviour and limits:
 [embeddings.md](design/embeddings.md#self-hosted-models). The example model is
-`intfloat/multilingual-e5-small`; its licence (MIT), input limit (512 tokens) and
-prefixes are known second-hand only, so check them on its model card. These steps
-have not been run as written.
+`intfloat/multilingual-e5-small` (MIT, 512 tokens, `query: ` / `passage: `
+prefixes, per its model card). The pinned image has been run with this model in a
+Kubernetes pod; these compose steps have not been run as written.
 
 1. Take a 40-character commit sha of the model repository
-   (`614241f622f53c4eeff9890bdc4f31cfecc418b3` was the upstream one when checked).
+   (`614241f622f53c4eeff9890bdc4f31cfecc418b3` is the one checked).
 2. Add this entry to a copy of the registry (`STRATOCLAVE_MODEL_REGISTRY_PATH`),
    with that sha as `revision`, the model's input limit as `max_input_tokens` and
    your own measured `tokens_per_second`:
