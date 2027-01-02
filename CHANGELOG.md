@@ -36,6 +36,9 @@ This is the compatibility surface. It is the one 1.0 committed to, restated for 
 
 ### Added
 
+- `POST /v1/embeddings` on a self-hosted model served by Text Embeddings Inference (`served_by="vllm"`, #525).
+  It needs a non-zero rate of your own, and the endpoint must report truncation off and the pinned revision.
+  Not yet run against a real server: see [`docs/design/embeddings.md`](docs/design/embeddings.md#self-hosted-models).
 - `POST /v1/embeddings`, OpenAI-compatible, on Amazon Titan Text Embeddings V2 (`titan-embed-text-v2`, #524):
   reserved from an upper bound on the input, charged the reported tokens, never another model. Models are now
   `chat` or `embedding`; `GET /v1/models` and `GET /api/mvp/me/rates` list embedding models with `?kind=embedding`.

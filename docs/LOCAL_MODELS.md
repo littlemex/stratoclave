@@ -196,6 +196,48 @@ server write those headers into its access log. The gateway does not store or re
 that log; what is kept there, and for how long, is yours to decide. See
 [request-bodies.md](design/request-bodies.md#self-hosted-endpoints).
 
+## Embeddings on CPU: Text Embeddings Inference
+
+`POST /v1/embeddings` on a self-hosted model. Behaviour and limits:
+[embeddings.md](design/embeddings.md#self-hosted-models). The example model is
+`intfloat/multilingual-e5-small`; **check its licence, input limit and prefixes on
+its model card first**, none of them is confirmed here. These steps have not been
+run.
+
+1. Take a 40-character commit sha of the model repository.
+2. Add this entry to a copy of the registry (`STRATOCLAVE_MODEL_REGISTRY_PATH`),
+   with that sha as `revision`, the model's input limit as `max_input_tokens` (the
+   512 below is unconfirmed) and your own measured `tokens_per_second`:
+
+```json
+{"provider": "intfloat", "bedrock_model_id": "intfloat/multilingual-e5-small",
+ "bedrock_region": "local", "aliases": ["multilingual-e5-small"],
+ "wire_protocol": "embeddings", "served_by": "vllm", "endpoint_key": "tei-cpu",
+ "pricing_key": "selfhosted-embed-e5-small", "profile_scope": "no_profile",
+ "model_family": "multilingual-e5-small", "access": "general",
+ "jurisdiction_bounded": false,
+ "embedding": {"dimensions": [384], "default_dimensions": 384,
+               "max_chars_per_input": 8000, "bound_overhead_tokens": 8,
+               "revision": "<sha>", "max_input_tokens": 512,
+               "tokens_per_second": 1000}}
+```
+
+3. Price it. Copy `backend/mvp/defaults/pricing.json` into `scripts/local/`, add a
+   `selfhosted-embed-e5-small` row with your input rate (above 0; the other legs
+   0), and point `STRATOCLAVE_PRICING_PATH` at it. Without the row, or at 0, the
+   model is refused. A copied document **stops receiving the bundled document's
+   price updates**. With `STRATOCLAVE_PRICE_SOURCE=bedrock-live` the rate comes
+   from the self-hosted rates document instead.
+4. Add to `.env`, then run `docker compose --profile embeddings up`:
+
+```bash
+TEI_MODEL_REVISION=<sha>
+HYBRID_SERVING_ENABLED=true
+STRATOCLAVE_VLLM_ENDPOINTS={"tei-cpu": "http://tei:80"}
+STRATOCLAVE_MODEL_REGISTRY_PATH=/app/local-dev/local_models.json
+STRATOCLAVE_PRICING_PATH=/app/local-dev/pricing.json
+```
+
 ## What does not work today, and why
 
 This is a structural property of where the router is wired in, not a config

@@ -2608,6 +2608,7 @@ def reserve_credit_for_model(
     no_fallback: bool = False,
     require_exact_rate: bool = False,
     force_strict_bound: bool = False,
+    require_nonzero_input_rate: bool = False,
 ) -> ReservationContext:
     """Reserve credit for a request, with per-model quota + cascading fallback.
 
@@ -2617,7 +2618,8 @@ def reserve_credit_for_model(
     key's list, entitlement, scope and quotas apply as usual.
     `require_exact_rate` refuses a model the price table has no row for instead of
     charging `default`. `force_strict_bound` ignores a tenant's calibrated mode,
-    whose ratio is not an upper bound.
+    whose ratio is not an upper bound. `require_nonzero_input_rate` refuses a
+    frozen input rate of 0, from whichever layer it came.
 
     `required_max_output_tokens`/`required_thinking_type` (#397): on the
     ROUTING-CONFIG-PRESENT path below, forwarded to `_resolve_candidate_chain`'s
@@ -2785,7 +2787,10 @@ def reserve_credit_for_model(
         from .pricing import snapshot_rates
 
         try:
-            return snapshot_rates(pk, require_exact=require_exact_rate)
+            snap = snapshot_rates(pk, require_exact=require_exact_rate)
+            if require_nonzero_input_rate and snap.input_per_mtok_microusd <= 0:
+                raise LookupError(f"zero input rate for pricing_key {pk!r}")
+            return snap
         except Exception as e:  # noqa: BLE001 — classified into one refusal below.
             logger.error("RateSnapshotFailed", pricing_key=pk, error=str(e))
             raise _err_503("pricing_unavailable") from None

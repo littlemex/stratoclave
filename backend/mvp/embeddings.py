@@ -1,7 +1,8 @@
 """`POST /v1/embeddings`, OpenAI-compatible (#524).
 
-One reservation covers the whole request; Titan takes one text per call, so the
-request fans out into one provider call per input and ends its hold once:
+One reservation covers the whole request, which fans out into one provider call
+per input and ends its hold once. A self-hosted model (#525) gets one input per
+call too: TEI computes a whole batch before it reports one input's error.
 
   - every call succeeded: charged the input tokens the provider reported;
   - some did: the request fails and returns no vectors, and what ran is charged;
@@ -33,6 +34,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from botocore.config import Config
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict
@@ -48,6 +50,7 @@ from .deps import AuthenticatedUser, extract_model_pin, get_request_context
 from .embedding_providers import build_body, input_token_bound, parse_response
 from .models import resolve_model
 from .observability.context import RequestContext, response_headers
+from .serving import tei, vllm
 from .task_tag import asserted as _asserted_task_tag
 
 logger = get_logger(__name__)
@@ -61,6 +64,11 @@ MAX_TOTAL_BYTES = 1024 * 1024
 REQUEST_CONCURRENCY = 8
 PROCESS_REQUESTS = 8
 TENANT_REQUESTS = 2
+
+#: Self-hosted models have their own, smaller limits and workers, so a slow CPU
+#: endpoint cannot use up the Bedrock ones.
+SELF_HOSTED_REQUEST_CONCURRENCY = 2
+SELF_HOSTED_PROCESS_REQUESTS = 4
 
 # The CDN gives up on the origin at 120 s, so the whole request is held to less.
 TOTAL_BUDGET_SECONDS = 100
@@ -79,6 +87,7 @@ THROTTLE_BACKOFF_SECONDS = 1.0
 THROTTLE_BACKOFF_CAP_SECONDS = 8.0
 
 USAGE_NOT_REPORTED = "embeddings_usage_not_reported"
+USAGE_EXCEEDS_BOUND = "embeddings_usage_exceeds_bound"
 OUTCOME_UNKNOWN = "embeddings_call_outcome_unknown"
 
 _clock = time.monotonic
@@ -86,6 +95,9 @@ _sleep = time.sleep
 
 _POOL_SIZE = PROCESS_REQUESTS * REQUEST_CONCURRENCY
 _executor = ThreadPoolExecutor(max_workers=_POOL_SIZE, thread_name_prefix="embeddings")
+_self_hosted_executor = ThreadPoolExecutor(
+    max_workers=SELF_HOSTED_PROCESS_REQUESTS * SELF_HOSTED_REQUEST_CONCURRENCY,
+    thread_name_prefix="embeddings-selfhosted")
 _clients: dict[str, Any] = {}
 _clients_lock = threading.Lock()
 
@@ -128,6 +140,7 @@ class _Slots:
 
 
 _slots = _Slots(process=PROCESS_REQUESTS, tenant=TENANT_REQUESTS)
+_self_hosted_slots = _Slots(process=SELF_HOSTED_PROCESS_REQUESTS, tenant=TENANT_REQUESTS)
 
 
 class EmbeddingsRequest(BaseModel):
@@ -192,6 +205,8 @@ class _Call:
     state: Optional[str] = None    # `provider_outcome` state of a failure
     error_code: str = ""
     timed_out: bool = False
+    #: Charge no more than the bound, whatever is reported.
+    capped: bool = False
 
     @property
     def unknown(self) -> bool:
@@ -200,6 +215,20 @@ class _Call:
     @property
     def ok(self) -> bool:
         return self.succeeded and self.vector is not None
+
+
+def _backed_off(attempt: int, cutoff: float, failed: threading.Event) -> bool:
+    """Wait before retrying a throttled call. False when it must not be retried."""
+    if attempt == THROTTLE_RETRIES:
+        return False
+    ceiling = min(THROTTLE_BACKOFF_CAP_SECONDS, THROTTLE_BACKOFF_SECONDS * 2 ** attempt)
+    delay = random.uniform(ceiling / 2, ceiling)
+    if _clock() + delay >= cutoff:
+        return False
+    _sleep(delay)
+    # The request has failed meanwhile: what this call would return is thrown
+    # away, so it is not paid for.
+    return not failed.is_set()
 
 
 def _call_one(call: _Call, *, client, model_id: str, body: bytes, dimensions: int,
@@ -223,17 +252,8 @@ def _call_one(call: _Call, *, client, model_id: str, body: bytes, dimensions: in
             error = getattr(exc, "response", None)
             call.error_code = str((error or {}).get("Error", {}).get("Code", ""))
             call.timed_out = "Timeout" in type(exc).__name__
-            if call.error_code != "ThrottlingException" or attempt == THROTTLE_RETRIES:
-                return
-            ceiling = min(THROTTLE_BACKOFF_CAP_SECONDS,
-                          THROTTLE_BACKOFF_SECONDS * 2 ** attempt)
-            delay = random.uniform(ceiling / 2, ceiling)
-            if _clock() + delay >= cutoff:
-                return
-            _sleep(delay)
-            # The request has failed meanwhile: what this call would return is
-            # thrown away, so it is not paid for.
-            if failed.is_set():
+            if (call.error_code != "ThrottlingException"
+                    or not _backed_off(attempt, cutoff, failed)):
                 return
             continue
         call.state, call.succeeded = None, True
@@ -244,8 +264,41 @@ def _call_one(call: _Call, *, client, model_id: str, body: bytes, dimensions: in
         return
 
 
-def _fan_out(bodies: list[bytes], calls: list[_Call], **call_args) -> None:
-    """One call per body, at most `REQUEST_CONCURRENCY` at a time. Stops submitting
+def _call_self_hosted(call: _Call, *, entry, body: str, metadata: Optional[dict],
+                      hold: _money.Hold, cutoff: float, failed: threading.Event) -> None:
+    """`_call_one` for a TEI endpoint. A refusal is recorded under the Bedrock
+    code of the same meaning, which is what the ending and the log read."""
+    call.capped = True
+    for attempt in range(THROTTLE_RETRIES + 1):
+        if _clock() >= cutoff:
+            return
+        hold.provider_call_starting()
+        call.sent, call.state, call.error_code = True, _outcome.SUBMITTED_UNSETTLED, ""
+        try:
+            call.vector, call.tokens = tei.embed(entry, body, marker=metadata)
+        except tei.Unreadable:
+            pass  # Computed, but nothing to use: charged as unreported.
+        except tei.TeiError as exc:
+            call.state = _outcome.classify_http_status(exc.status_code)
+            if exc.status_code in (400, 413, 422):
+                call.error_code = "ValidationException"
+            if exc.status_code != 429:
+                return
+            call.error_code = "ThrottlingException"
+            if not _backed_off(attempt, cutoff, failed):
+                return
+            continue
+        except Exception as exc:  # noqa: BLE001 — classified, never re-raised.
+            call.state = _outcome.classify_exception(exc)
+            call.timed_out = isinstance(exc, httpx.TimeoutException)
+            return
+        call.state, call.succeeded = None, True
+        return
+
+
+def _fan_out(bodies: list, calls: list[_Call], *, call_one=None, executor=None,
+             concurrency: Optional[int] = None, **call_args) -> None:
+    """One call per body, at most `concurrency` at a time. Stops submitting
     at the first failure or the cutoff, and always waits for what it submitted."""
     running: dict = {}
     next_index, failed = 0, threading.Event()
@@ -253,9 +306,10 @@ def _fan_out(bodies: list[bytes], calls: list[_Call], **call_args) -> None:
     try:
         while True:
             while (not failed.is_set() and next_index < len(bodies)
-                   and len(running) < REQUEST_CONCURRENCY and _clock() < cutoff):
-                future = _executor.submit(
-                    _call_one, calls[next_index], body=bodies[next_index],
+                   and len(running) < (concurrency or REQUEST_CONCURRENCY)
+                   and _clock() < cutoff):
+                future = (executor or _executor).submit(
+                    call_one or _call_one, calls[next_index], body=bodies[next_index],
                     failed=failed, **call_args)
                 running[future] = next_index
                 next_index += 1
@@ -280,6 +334,8 @@ def _charge(calls: list[_Call], bounds: list[int]) -> tuple[int, Optional[str]]:
         if call.succeeded:
             if call.tokens is None:
                 total, reason = total + bound, reason or USAGE_NOT_REPORTED
+            elif call.capped and call.tokens > bound:
+                total, reason = total + bound, reason or USAGE_EXCEEDS_BOUND
             else:
                 total += call.tokens
         elif call.unknown and hold_unknown:
@@ -397,7 +453,8 @@ def create_embeddings(
         return _error(400, str(exc), code="invalid_model")
     if entry is None:
         return _error(400, "model is required", code="invalid_model")
-    if entry.kind != "embedding" or entry.served_by != "bedrock" or entry.virtual:
+    if (entry.kind != "embedding" or entry.served_by not in ("bedrock", "vllm")
+            or entry.virtual):
         return _error(400, f"model '{body.model}' is not an embedding model",
                       code="invalid_model")
     pin = extract_model_pin(request)
@@ -429,7 +486,12 @@ def create_embeddings(
     except _Refused as refused:
         return refused.response
 
-    if not _slots.acquire(user.org_id):
+    self_hosted = entry.served_by == "vllm"
+    # The reservation path checks servability only for pins and cascades.
+    if self_hosted and not vllm.endpoint_is_servable(entry.endpoint_key):
+        return _error(400, f"model '{body.model}' is not available", code="invalid_model")
+    slots = _self_hosted_slots if self_hosted else _slots
+    if not slots.acquire(user.org_id):
         return _error(429, "too many embedding requests in progress; retry shortly",
                       type="rate_limit_error", code="embeddings_busy",
                       headers={"retry-after": "1"})
@@ -439,7 +501,7 @@ def create_embeddings(
             total_bytes=total_bytes, dimensions=dimensions, encoding=encoding,
             cutoff=started + SUBMIT_CUTOFF_SECONDS)
     finally:
-        _slots.release(user.org_id)
+        slots.release(user.org_id)
 
 
 def _open_hold(**kwargs) -> _money.Hold:
@@ -453,25 +515,44 @@ def _open_hold(**kwargs) -> _money.Hold:
 
 def _serve(*, body, user, ctx, entry, texts, total_bytes, dimensions, encoding, cutoff):
     # Everything that can fail on our side happens before money moves.
-    client = _client(entry.bedrock_region)
+    self_hosted = entry.served_by == "vllm"
+    client = None if self_hosted else _client(entry.bedrock_region)
     bodies = [build_body(text, dimensions) for text in texts]
     bounds = [input_token_bound(text, entry.embedding) for text in texts]
+    headers = response_headers(ctx)
+    if self_hosted:
+        spec = entry.embedding
+        # The server refuses a longer input (`verify`), so none can bill more.
+        bounds = [min(b, spec.max_input_tokens) for b in bounds]
+        # What the endpoint can finish in the time, shared by this process's slots.
+        limit = (spec.tokens_per_second * SUBMIT_CUTOFF_SECONDS
+                 // SELF_HOSTED_PROCESS_REQUESTS)
+        if sum(bounds) > limit:
+            return _error(400, f"input is too large for this model: at most {limit} "
+                               f"estimated tokens per request", code="input_too_large",
+                          headers=headers)
+        if not tei.verify(entry):
+            return _error(503, "the model's endpoint is not ready", type="api_error",
+                          code="embeddings_endpoint_unverified", headers=headers)
     bound = sum(bounds)
+    # The sound bound is priced from `input_bytes + extra_input_tokens`, so a
+    # bound capped below the byte count has to cap `input_bytes` with it.
+    sized_bytes = min(total_bytes, bound)
     digest = hashlib.sha256()
     digest.update(entry.bedrock_model_id.encode())
     for item in bodies:
         digest.update(len(item).to_bytes(8, "big"))
         digest.update(item)
-    headers = response_headers(ctx)
 
     try:
         context = reserve_credit_for_model(
             user, bound, model_name=body.model, input_tokens_est=bound,
             max_output_tokens=0, request_id=ctx.request_id,
             task_tag=ctx.task_tag, task_tag_source=ctx.task_tag_source,
-            input_bytes=total_bytes, extra_input_tokens=bound - total_bytes,
+            input_bytes=sized_bytes, extra_input_tokens=bound - sized_bytes,
             payload_hash=digest.hexdigest(), no_fallback=True,
             require_exact_rate=True, force_strict_bound=True,
+            require_nonzero_input_rate=self_hosted,
         )
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
@@ -492,10 +573,16 @@ def _serve(*, body, user, ctx, entry, texts, total_bytes, dimensions, encoding, 
     ended = False
     try:
         marker = hold.request_metadata()
-        _fan_out(
-            bodies, calls, client=client, model_id=entry.bedrock_model_id,
-            dimensions=dimensions, hold=hold, cutoff=cutoff,
-            metadata=json.dumps(marker, separators=(",", ":")) if marker else None)
+        if self_hosted:
+            _fan_out(
+                texts, calls, call_one=_call_self_hosted, executor=_self_hosted_executor,
+                concurrency=SELF_HOSTED_REQUEST_CONCURRENCY, entry=entry, hold=hold,
+                cutoff=cutoff, metadata=marker)
+        else:
+            _fan_out(
+                bodies, calls, client=client, model_id=entry.bedrock_model_id,
+                dimensions=dimensions, hold=hold, cutoff=cutoff,
+                metadata=json.dumps(marker, separators=(",", ":")) if marker else None)
         complete = all(c.ok for c in calls)
         # Rendered before settling: a response we cannot build is a failed request,
         # and the usage row has to say so.
