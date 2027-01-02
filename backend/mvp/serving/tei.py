@@ -11,9 +11,9 @@ one: the served name and `model_sha` are the server's own launch arguments
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import math
-import threading
 import time
 from typing import Optional
 
@@ -28,7 +28,7 @@ from . import vllm
 logger = get_logger(__name__)
 
 CONNECT_TIMEOUT_SECONDS = 3.0
-#: Wall time of one call, headers and body.
+#: Wall time of one call: connect, headers and body.
 CALL_SECONDS = 30.0
 MAX_RESPONSE_BYTES = 1024 * 1024
 #: How long a passed `/info` check is relied on. A failed one is never cached.
@@ -36,10 +36,10 @@ VERIFY_TTL_SECONDS = 60.0
 
 _clock = time.monotonic
 #: Tests put an `httpx.MockTransport` here.
-_transport: Optional[httpx.BaseTransport] = None
-_clients: dict[str, httpx.Client] = {}
+_transport: Optional[httpx.AsyncBaseTransport] = None
 _verified: dict[tuple, float] = {}
-_lock = threading.Lock()
+#: Built once: building one per client costs tens of milliseconds.
+_ssl_context = httpx.create_ssl_context(trust_env=False)
 
 
 class TeiError(Exception):
@@ -55,51 +55,64 @@ class Unreadable(Exception):
 
 
 def reset_for_test() -> None:
-    with _lock:
-        for client in _clients.values():
-            client.close()
-        _clients.clear()
-        _verified.clear()
+    _verified.clear()
 
 
-def _client(base: str) -> httpx.Client:
-    with _lock:
-        if base not in _clients:
-            # `trust_env=False`: a proxy variable must not send inputs elsewhere.
-            _clients[base] = httpx.Client(
-                base_url=base, trust_env=False, follow_redirects=False,
-                headers={"Accept-Encoding": "identity"},
-                transport=_transport)
-        return _clients[base]
+def _new_client(base: str) -> httpx.AsyncClient:
+    # `trust_env=False`: a proxy variable must not send inputs elsewhere.
+    return httpx.AsyncClient(
+        base_url=base, trust_env=False, follow_redirects=False, verify=_ssl_context,
+        timeout=httpx.Timeout(CALL_SECONDS, connect=CONNECT_TIMEOUT_SECONDS),
+        headers={"Accept-Encoding": "identity"}, transport=_transport)
+
+
+async def _exchange(base: str, method: str, path: str, marker: Optional[dict],
+                    **kwargs) -> bytes:
+    async with _new_client(base) as client:
+        async with client.stream(method, path, headers=marker_headers(marker),
+                                 **kwargs) as response:
+            if response.status_code != 200:
+                raise TeiError(response.status_code)
+            # None was asked for; decompressing one would step past the size bound.
+            if response.headers.get("content-encoding", "identity") != "identity":
+                raise Unreadable("unexpected content-encoding")
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                body += chunk
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise Unreadable("response too large")
+            return bytes(body)
 
 
 def _request(entry: ModelEntry, method: str, path: str, *,
              marker: Optional[dict] = None, **kwargs) -> bytes:
-    """The body of a 200, within `CALL_SECONDS` and `MAX_RESPONSE_BYTES`."""
+    """The body of a 200, within `CALL_SECONDS` and `MAX_RESPONSE_BYTES`.
+
+    httpx's own timeouts restart at every read, so a peer that trickles headers or
+    body is never timed out by them: the deadline is on the whole exchange. That
+    takes the async client, on a loop and connection of this call's own. A hung DNS
+    lookup is the exception: closing the loop waits for the resolver to give up."""
     base = vllm.endpoints()[entry.endpoint_key]
-    deadline = _clock() + CALL_SECONDS
-    timeout = httpx.Timeout(CALL_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
-    with _client(base).stream(method, path, timeout=timeout,
-                              headers=marker_headers(marker), **kwargs) as response:
-        if response.status_code != 200:
-            raise TeiError(response.status_code)
-        # None was asked for; decompressing one would step past the size bound.
-        if response.headers.get("content-encoding", "identity") != "identity":
-            raise Unreadable("unexpected content-encoding")
-        body = bytearray()
-        for chunk in response.iter_bytes():
-            body += chunk
-            if len(body) > MAX_RESPONSE_BYTES:
-                raise Unreadable("response too large")
-            if _clock() > deadline:
-                raise httpx.ReadTimeout("the response took too long")
-    return bytes(body)
+
+    async def bounded() -> bytes:
+        return await asyncio.wait_for(
+            _exchange(base, method, path, marker, **kwargs), CALL_SECONDS)
+
+    try:
+        return asyncio.run(bounded())
+    except asyncio.TimeoutError:
+        raise httpx.ReadTimeout("the call took too long") from None
+
+
+def _check_key(entry: ModelEntry) -> tuple:
+    spec = entry.embedding
+    return (entry.endpoint_key, entry.bedrock_model_id, spec.revision, spec.max_input_tokens)
 
 
 def verify(entry: ModelEntry) -> bool:
     """Whether the endpoint reports the configuration the money bounds rest on."""
     spec = entry.embedding
-    key = (entry.endpoint_key, entry.bedrock_model_id, spec.revision, spec.max_input_tokens)
+    key = _check_key(entry)
     if _clock() < _verified.get(key, -math.inf):
         return True
     try:
@@ -109,8 +122,8 @@ def verify(entry: ModelEntry) -> bool:
             ("auto_truncate", info.get("auto_truncate") is False),
             ("max_input_length", info.get("max_input_length") == spec.max_input_tokens),
             ("served_model_name", info.get("served_model_name") == entry.bedrock_model_id),
-            # Absent or null (a server started without `--revision`, or from a
-            # local directory) is a mismatch.
+            # Absent or null (a server started without `--revision`) is a
+            # mismatch. With one it is echoed back, for a local directory too.
             ("model_sha", info.get("model_sha") == spec.revision),
         ) if not ok]
     except Exception as exc:  # noqa: BLE001 — any failure is "not verified".
@@ -126,7 +139,18 @@ def verify(entry: ModelEntry) -> bool:
 
 def embed(entry: ModelEntry, text: str, *, marker: Optional[dict]) -> tuple[list, Optional[int]]:
     """One input's `(vector, input tokens)`; tokens is None when the reported
-    count is unusable. Raises `httpx` errors, `TeiError` or `Unreadable`."""
+    count is unusable. Raises `httpx` errors, `TeiError` or `Unreadable`.
+
+    A 200 that cannot be used drops the passed endpoint check, so the next request
+    reads `/info` again before sending anything."""
+    try:
+        return _embed(entry, text, marker)
+    except Unreadable:
+        _verified.pop(_check_key(entry), None)
+        raise
+
+
+def _embed(entry: ModelEntry, text: str, marker: Optional[dict]) -> tuple[list, Optional[int]]:
     spec = entry.embedding
     raw = _request(
         entry, "POST", "/v1/embeddings",

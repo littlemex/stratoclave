@@ -200,14 +200,15 @@ that log; what is kept there, and for how long, is yours to decide. See
 
 `POST /v1/embeddings` on a self-hosted model. Behaviour and limits:
 [embeddings.md](design/embeddings.md#self-hosted-models). The example model is
-`intfloat/multilingual-e5-small`; **check its licence, input limit and prefixes on
-its model card first**, none of them is confirmed here. These steps have not been
-run.
+`intfloat/multilingual-e5-small`; its licence (MIT), input limit (512 tokens) and
+prefixes are known second-hand only, so check them on its model card. These steps
+have not been run as written.
 
-1. Take a 40-character commit sha of the model repository.
+1. Take a 40-character commit sha of the model repository
+   (`614241f622f53c4eeff9890bdc4f31cfecc418b3` was the upstream one when checked).
 2. Add this entry to a copy of the registry (`STRATOCLAVE_MODEL_REGISTRY_PATH`),
-   with that sha as `revision`, the model's input limit as `max_input_tokens` (the
-   512 below is unconfirmed) and your own measured `tokens_per_second`:
+   with that sha as `revision`, the model's input limit as `max_input_tokens` and
+   your own measured `tokens_per_second`:
 
 ```json
 {"provider": "intfloat", "bedrock_model_id": "intfloat/multilingual-e5-small",
@@ -228,7 +229,8 @@ run.
    model is refused. A copied document **stops receiving the bundled document's
    price updates**. With `STRATOCLAVE_PRICE_SOURCE=bedrock-live` the rate comes
    from the self-hosted rates document instead.
-4. Add to `.env`, then run `docker compose --profile embeddings up`:
+4. Add to `.env`, then run `docker compose --profile embeddings up`. The pinned
+   image is amd64; `docker-compose.yml` names the arm64 one:
 
 ```bash
 TEI_MODEL_REVISION=<sha>

@@ -131,7 +131,9 @@ services:
   # authentication, so only the compose network may reach it.
   tei:
     profiles: ["embeddings"]
-    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.10
+    # `cpu-1.10`, linux/amd64 only, pinned by digest. On arm64 use
+    # `cpu-arm64-1.10@sha256:87deff984691099dd5339bfb9dea0da0cd70536915fd4b7369cc6fdf01163f81`.
+    image: ghcr.io/huggingface/text-embeddings-inference@sha256:65757d88b73e0a897d63716e4069116e90789b3dd7524dab420133f175e3718f
     command:
       - --model-id=intfloat/multilingual-e5-small
       - --revision=${TEI_MODEL_REVISION:-}

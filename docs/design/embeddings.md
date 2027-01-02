@@ -100,8 +100,11 @@ is a 503 `embeddings_endpoint_unverified`. A pass is relied on for 60 s, so a
 server replaced within that time is not noticed by this check. It catches
 misconfiguration only: the name and `model_sha` are the server's launch arguments
 echoed back, not a hash of the weights.
+A wrong response (model, index or vector) drops the passed check, so the next
+request reads `/info` again.
 
-**Money.** The rate must be in the price table and its input leg above 0, from
+**Money.** The entry needs a `pricing_key` of its own: the registry refuses a chat
+model's key, `vllm` and `default` at load. The rate must be in the price table and its input leg above 0, from
 whichever layer. No rate ships. Each input reserves the smaller of the byte bound
 and `max_input_tokens`. A reported count below 1 is unusable (the bound is
 charged); one above the bound is charged at the bound
@@ -130,13 +133,21 @@ does not check this, and the added tokens are not reserved.
 **Not delivered by `iac/`.** The stack passes the hybrid flag and endpoint map,
 not the registry or price document paths.
 
-**Not verified; check before merging or relying on it.** Nothing here was run
-against a real TEI. For `intfloat/multilingual-e5-small`, the model card could not
-be read when this was written: its **licence**, its **512-token** input limit and
-its **`query: ` / `passage: ` prefixes** are all unconfirmed. Also check that the
-pinned revision loads on the CPU image, that an over-long input is refused, that
-`usage.prompt_tokens` stays within the bound (CJK, emoji, U+FDFA), and the time a
-large request takes.
+**Checked, second-hand.** From a copy of the model card and from mteb's metadata,
+not from the model repository itself: `intfloat/multilingual-e5-small` is MIT
+licensed, takes 512 tokens and expects `query: ` / `passage: ` prefixes. The
+upstream revision named there is `614241f622f53c4eeff9890bdc4f31cfecc418b3`.
+
+**Checked against a real TEI 1.10.1** (the CPU image's router run outside a
+container, serving a **third-party int8 ONNX copy**, not the original weights):
+the `/info` check passes, vectors have 384 numbers, an over-long input is refused
+and not charged, over 1,270 strings of unusual characters the reported tokens
+exceeded the UTF-8 bytes by at most 3 (the overhead is 8), and 256 inputs of about
+300 tokens took 19 s through the route on 4 threads of one host.
+
+**Not verified.** The original repository's weights at that revision, loaded by
+the pinned image; the compose profile and these setup steps as written; the arm64
+image; and throughput on the hardware you deploy.
 
 ## Unverified: check on a test deployment before merging or relying on it
 

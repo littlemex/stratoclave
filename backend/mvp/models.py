@@ -448,6 +448,17 @@ def _refuse_an_embedding_default(registry: tuple[ModelEntry, ...]) -> None:
                 f"the default chat model")
 
 
+def _refuse_a_borrowed_pricing_key(registry: tuple[ModelEntry, ...]) -> None:
+    """A self-hosted embedding model is priced by a row of its own. A chat model's
+    key, `vllm` or `default` would give it a price nobody set for it."""
+    taken = {"vllm", "default"} | {e.pricing_key for e in registry if e.kind == "chat"}
+    for entry in registry:
+        if entry.kind == "embedding" and entry.served_by == "vllm" and entry.pricing_key in taken:
+            raise ValueError(
+                f"self-hosted embedding model {entry.bedrock_model_id!r} needs a "
+                f"pricing_key of its own, not {entry.pricing_key!r}")
+
+
 def _validate_registry(registry: tuple[ModelEntry, ...]) -> None:
     """Fail fast at import time on an incoherent registry. Currently enforces
     the hybrid-serving (vLLM) invariants so a mis-authored vLLM entry cannot
@@ -457,6 +468,7 @@ def _validate_registry(registry: tuple[ModelEntry, ...]) -> None:
     that also biases SAAR's warm-prefix delta). Cache rates are validated
     lazily against the pricing module to avoid an import cycle at module load."""
     _refuse_an_embedding_default(registry)
+    _refuse_a_borrowed_pricing_key(registry)
     for entry in registry:
         if getattr(entry, "served_by", "bedrock") != "vllm":
             continue

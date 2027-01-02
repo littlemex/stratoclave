@@ -6,9 +6,12 @@ mocked above the wire.
 # ruff: noqa: F811 — `env` is an imported fixture, named again as a parameter.
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
+import socket
 import threading
+import time
 
 import httpx
 import pytest
@@ -321,28 +324,57 @@ def test_unknown_outcomes_charge_the_bound(tei, answer, status, charged):
 def test_a_slow_response_body_is_cut_off(tei, monkeypatch):
     from mvp.serving import tei as transport
 
-    now = [0.0]
-    monkeypatch.setattr(transport, "_clock", lambda: now[0])
-
-    def body():
-        for _ in range(5):
-            now[0] += transport.CALL_SECONDS
+    async def body():
+        for _ in range(100):
+            await asyncio.sleep(0.05)
             yield b" "
 
-    seed_pool()
+    assert tei.post("a").status_code == 200  # the endpoint check is cached
+    monkeypatch.setattr(transport, "CALL_SECONDS", 0.3)
     tei.answer = lambda t: httpx.Response(200, content=body())
+    started = time.monotonic()
     assert tei.post("a" * 100).status_code == 504
-    assert pool() == (0, 108)
+    assert time.monotonic() - started < 2
+
+
+def test_slow_response_headers_are_cut_off(tei, monkeypatch):
+    """Each byte arrives well inside the read timeout; only a deadline stops it."""
+    from mvp.serving import tei as transport
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+
+    def drip():
+        conn, _ = listener.accept()
+        conn.recv(65536)
+        try:
+            for byte in b"HTTP/1.1 200 OK\r\nX-Slow: " + b"a" * 100:
+                conn.sendall(bytes([byte]))
+                time.sleep(0.1)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    threading.Thread(target=drip, daemon=True).start()
+    monkeypatch.setattr(transport, "_transport", None)
+    monkeypatch.setattr(transport, "CALL_SECONDS", 0.5)
+    monkeypatch.setitem(
+        transport.vllm.endpoints(), "tei", f"http://127.0.0.1:{listener.getsockname()[1]}")
+    started = time.monotonic()
+    with pytest.raises(httpx.TimeoutException):
+        transport.embed(entry(), "a", marker=None)
+    assert time.monotonic() - started < 2
+    listener.close()
 
 
 def test_the_client_ignores_proxy_variables(monkeypatch):
     from mvp.serving import tei as transport
 
     monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
-    transport.reset_for_test()
-    client = transport._client("http://tei.internal")
+    client = transport._new_client("http://tei.internal")
     assert client.trust_env is False and client.follow_redirects is False
-    transport.reset_for_test()
 
 
 def test_slots_are_separate_from_bedrock(tei, monkeypatch):
@@ -415,3 +447,90 @@ def test_the_registry_requires_an_endpoint_key():
 
     with pytest.raises(ValueError, match="endpoint_key"):
         _parse_entry("t", 0, _raw(endpoint_key=None))
+
+
+# -- the pricing key ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("key", ["vllm", "default", "shared-with-chat"])
+def test_a_borrowed_pricing_key_is_refused_at_load(key):
+    from mvp.models import _validate_registry, registry_entries, resolve_model
+
+    if key == "shared-with-chat":
+        key = resolve_model("claude-sonnet-4-6").pricing_key
+    bad = dataclasses.replace(entry(), pricing_key=key)
+    with pytest.raises(ValueError, match="pricing_key"):
+        _validate_registry(tuple(registry_entries()) + (bad,))
+    _validate_registry(tuple(registry_entries()) + (entry(),))
+
+
+def test_an_embedding_entry_never_zeroes_a_chat_cache_rate(tei, monkeypatch):
+    from mvp.models import resolve_model
+    from mvp.pricing import effective_rates, reset_cache
+
+    key = resolve_model("claude-sonnet-4-6").pricing_key
+    reset_cache()
+    before = effective_rates()[1][key]
+    reinstall(monkeypatch, dataclasses.replace(entry(), pricing_key=key))
+    reset_cache()
+    assert effective_rates()[1][key] == before
+
+
+# -- more of the route -------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad", [{"model": "other"}, {"dims": 383}, {"index": 1}], ids=repr)
+def test_a_wrong_response_drops_the_passed_check(tei, bad):
+    assert tei.post("a").status_code == 200
+    tei.info["served_model_name"] = "other"
+    tei.answer = lambda t: tei.ok(**bad)
+    assert tei.post("a").status_code == 502
+    computed = len(tei.requests)
+    r = tei.post("a")
+    assert r.json()["error"]["code"] == "embeddings_endpoint_unverified", r.text
+    assert len(tei.requests) == computed and tei.infos == 2
+
+
+def test_a_partial_failure_returns_no_vectors_and_charges_what_ran(tei, monkeypatch):
+    import mvp.embeddings as emb
+
+    monkeypatch.setattr(emb, "SELF_HOSTED_REQUEST_CONCURRENCY", 1)
+    seed_pool()
+    tei.answer = lambda t: httpx.Response(422) if t == "bad" else tei.ok(tokens=3)
+    r = tei.post(["a", "b", "bad", "c"])
+    assert r.status_code == 400 and "input[2]" in r.text and "data" not in r.json()
+    assert r.headers["x-should-retry"] == "false"
+    assert tei.inputs == ["a", "b", "bad"]
+    _charged(6)
+    assert _row()["request_status"] == "failed"
+
+
+def test_a_throttled_call_is_retried_and_charged_once(tei):
+    seed_pool()
+    replies = iter([httpx.Response(429), httpx.Response(429), tei.ok(tokens=4)])
+    tei.answer = lambda t: next(replies)
+    assert tei.post("abcdef").status_code == 200
+    assert len(tei.requests) == 3
+    _charged(4)
+
+
+def test_the_live_source_charges_the_self_hosted_rate(tei, monkeypatch, tmp_path):
+    from mvp import price_sources
+    from mvp.pricing import reset_cache
+    from mvp.pricing_feeds.composite import LivePriceSource
+    from mvp.pricing_feeds.selfhosted import PATH_ENV, SelfHostedFeed
+
+    rates = tmp_path / "rates.json"
+    rates.write_text(json.dumps({"schema_version": 1, "rates": {
+        "tei": {"input_per_mtok_usd": "2", "output_per_mtok_usd": "0"}}}))
+    reg = (dataclasses.replace(entry(), pricing_key="live-only-key"),)
+    reinstall(monkeypatch, reg[0])
+    source = LivePriceSource(registry=reg, feeds=(SelfHostedFeed(registry=reg),))
+    monkeypatch.setenv(PATH_ENV, str(rates))
+    monkeypatch.setitem(price_sources._SOURCES, source.name, source)
+    monkeypatch.setenv("STRATOCLAVE_PRICE_SOURCE", source.name)
+    reset_cache()
+    seed_pool()
+    assert tei.post("a").status_code == 200
+    assert pool() == (0, 6)  # 3 tokens at 2 micro-USD
+    reset_cache()
