@@ -168,6 +168,12 @@ class EmbeddingSpec:
     bound_overhead_tokens: int
     # None: the model takes no `input_type`. Otherwise one of these is required.
     input_types: Optional[tuple[str, ...]] = None
+    # Self-hosted only (`served_by="vllm"`). `revision` is the pinned model
+    # commit, `max_input_tokens` the input length the server refuses beyond, and
+    # `tokens_per_second` the endpoint's measured throughput.
+    revision: Optional[str] = None
+    max_input_tokens: Optional[int] = None
+    tokens_per_second: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -185,7 +191,8 @@ class ModelEntry:
     `responses` → `mvp.openai_responses`.
     """
 
-    provider: Literal["anthropic", "openai", "xai", "google", "nvidia", "qwen", "amazon"]
+    provider: Literal["anthropic", "openai", "xai", "google", "nvidia", "qwen", "amazon",
+                      "intfloat"]
     bedrock_model_id: str
     bedrock_region: str
     aliases: tuple[str, ...]
@@ -383,7 +390,8 @@ _SUPPORTED_SCHEMA_VERSION = 1
 if TYPE_CHECKING:
     from .inference_boundary import Exclusion
 
-_PROVIDERS = frozenset({"anthropic", "openai", "xai", "google", "nvidia", "qwen", "amazon"})
+_PROVIDERS = frozenset({"anthropic", "openai", "xai", "google", "nvidia", "qwen", "amazon",
+                        "intfloat"})
 _WIRE_PROTOCOLS = frozenset({"messages", "responses", "embeddings"})
 _SERVED_BY = frozenset({"bedrock", "vllm", "semantic-router"})
 # `notes` is documentation carried in the data; it has no runtime effect.
@@ -440,6 +448,17 @@ def _refuse_an_embedding_default(registry: tuple[ModelEntry, ...]) -> None:
                 f"the default chat model")
 
 
+def _refuse_a_borrowed_pricing_key(registry: tuple[ModelEntry, ...]) -> None:
+    """A self-hosted embedding model is priced by a row of its own. A chat model's
+    key, `vllm` or `default` would give it a price nobody set for it."""
+    taken = {"vllm", "default"} | {e.pricing_key for e in registry if e.kind == "chat"}
+    for entry in registry:
+        if entry.kind == "embedding" and entry.served_by == "vllm" and entry.pricing_key in taken:
+            raise ValueError(
+                f"self-hosted embedding model {entry.bedrock_model_id!r} needs a "
+                f"pricing_key of its own, not {entry.pricing_key!r}")
+
+
 def _validate_registry(registry: tuple[ModelEntry, ...]) -> None:
     """Fail fast at import time on an incoherent registry. Currently enforces
     the hybrid-serving (vLLM) invariants so a mis-authored vLLM entry cannot
@@ -449,6 +468,7 @@ def _validate_registry(registry: tuple[ModelEntry, ...]) -> None:
     that also biases SAAR's warm-prefix delta). Cache rates are validated
     lazily against the pricing module to avoid an import cycle at module load."""
     _refuse_an_embedding_default(registry)
+    _refuse_a_borrowed_pricing_key(registry)
     for entry in registry:
         if getattr(entry, "served_by", "bedrock") != "vllm":
             continue
@@ -605,7 +625,8 @@ def _parse_entry(path: str, index: int, raw: object) -> ModelEntry:
     # own OUTPUT ceiling rather than borrow Bedrock's; `--max-model-len` is
     # not that number (it bounds prompt plus output together), only an upper
     # bound ON it with no prompt headroom subtracted yet.
-    if served_by == "vllm" and raw.get("max_output_tokens") is None:
+    if (served_by == "vllm" and raw["wire_protocol"] != "embeddings"
+            and raw.get("max_output_tokens") is None):
         _fail(path, f"{where} is served_by 'vllm', so it must set max_output_tokens "
                     f"to a real ceiling on OUTPUT alone, comfortably below this "
                     f"endpoint's `--max-model-len` (which bounds prompt PLUS output, "
@@ -645,13 +666,17 @@ def _parse_embedding(
         if spec is not None:
             _fail(path, f"{where}.embedding is only for wire_protocol \"embeddings\"")
         return None
-    if served_by != "bedrock":
-        _fail(path, f"{where}: an embedding model must be served_by \"bedrock\"")
+    if served_by not in ("bedrock", "vllm"):
+        _fail(path, f"{where}: an embedding model must be served_by \"bedrock\" or \"vllm\"")
     for field in ("thinking_types", "max_output_tokens"):
         if raw.get(field) is not None:
             _fail(path, f"{where}.{field} does not apply to an embedding model")
     required = {"dimensions", "default_dimensions", "max_chars_per_input",
                 "bound_overhead_tokens"}
+    # What a self-hosted model's endpoint check, bound and size limit need.
+    self_hosted = ({"revision", "max_input_tokens", "tokens_per_second"}
+                   if served_by == "vllm" else set())
+    required |= self_hosted
     if not isinstance(spec, dict) or not (required <= set(spec) <= required | {"input_types"}):
         _fail(path, f"{where}.embedding must have {sorted(required)} and optionally input_types")
 
@@ -668,11 +693,21 @@ def _parse_embedding(
     if types is not None and not (
             isinstance(types, list) and types and all(isinstance(t, str) for t in types)):
         _fail(path, f"{where}.embedding.input_types must be a non-empty list of strings")
+    if self_hosted:
+        revision = spec["revision"]
+        if not (isinstance(revision, str) and len(revision) == 40
+                and set(revision) <= set("0123456789abcdef")
+                and positive(spec["max_input_tokens"])
+                and positive(spec["tokens_per_second"])
+                and len(dims) == 1):
+            _fail(path, f"{where}.embedding needs a 40-character commit sha as revision, "
+                        f"positive max_input_tokens and tokens_per_second, and one dimension")
     return EmbeddingSpec(
         dimensions=tuple(dims), default_dimensions=spec["default_dimensions"],
         max_chars_per_input=spec["max_chars_per_input"],
         bound_overhead_tokens=spec["bound_overhead_tokens"],
         input_types=tuple(types) if types else None,
+        **{name: spec[name] for name in self_hosted},
     )
 
 
@@ -1274,7 +1309,9 @@ def assert_vllm_cache_rates_zero() -> None:
     from .pricing import _cache
 
     for entry in _REGISTRY:
-        if getattr(entry, "served_by", "bedrock") != "vllm":
+        # An embedding model has no cache leg in use, and may have no rate row at
+        # all: neither may break a chat chain.
+        if getattr(entry, "served_by", "bedrock") != "vllm" or entry.kind == "embedding":
             continue
         rate = _cache.get(entry.pricing_key)
         if rate.cache_read_per_mtok_microusd != 0 or rate.cache_write_per_mtok_microusd != 0:

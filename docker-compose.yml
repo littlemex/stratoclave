@@ -81,6 +81,9 @@ services:
       # servable vLLM entry has no published rate and falls back to the
       # bundled floor.
       STRATOCLAVE_SELFHOSTED_RATES_PATH: ${STRATOCLAVE_SELFHOSTED_RATES_PATH:-}
+      # A whole price document of your own in place of the bundled one. A copy
+      # stops receiving the bundled document's price updates.
+      STRATOCLAVE_PRICING_PATH: ${STRATOCLAVE_PRICING_PATH:-}
       # Empty means the built-in bundled floor (defaults/pricing.json) is
       # charged, including for a vLLM entry's own "vllm" pricing_key — the
       # self-hosted rate document above only takes effect once this names the
@@ -123,5 +126,22 @@ services:
       - ./scripts/local:/app/local-dev:ro
     restart: unless-stopped
 
+  # Self-hosted embeddings (docs/LOCAL_MODELS.md), only with
+  # `--profile embeddings`. No published port: TEI is reached with no
+  # authentication, so only the compose network may reach it.
+  tei:
+    profiles: ["embeddings"]
+    # `cpu-1.10`, linux/amd64 only, pinned by digest. On arm64 use
+    # `cpu-arm64-1.10@sha256:87deff984691099dd5339bfb9dea0da0cd70536915fd4b7369cc6fdf01163f81`.
+    image: ghcr.io/huggingface/text-embeddings-inference@sha256:65757d88b73e0a897d63716e4069116e90789b3dd7524dab420133f175e3718f
+    command:
+      - --model-id=intfloat/multilingual-e5-small
+      - --revision=${TEI_MODEL_REVISION:-}
+      - --auto-truncate=false
+      - --port=80
+    volumes:
+      - tei-data:/data
+
 volumes:
   dynamodb-data:
+  tei-data:

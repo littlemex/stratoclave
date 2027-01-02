@@ -354,6 +354,8 @@ def my_rates(
                 cache_write_per_mtok_microusd=rates[key].cache_write_per_mtok_microusd,
             )
             for key, aliases in sorted(models_by_key.items())
+            # An unpriced embedding model has no row, and is refused at use.
+            if key in rates
         ],
     )
 

@@ -213,7 +213,10 @@ def refusal_for(
             return MODEL_NOT_ENTITLED
 
     scopes = effective_profile_scopes(tenant_cfg, user_cfg)
-    if scopes is not None and entry.profile_scope not in scopes:
+    # A profile scope says where Bedrock may run a request. A self-hosted
+    # embedding model does not run on Bedrock.
+    self_hosted = entry.kind == "embedding" and entry.served_by == "vllm"
+    if scopes is not None and not self_hosted and entry.profile_scope not in scopes:
         return SCOPE_NOT_ALLOWED
 
     return None

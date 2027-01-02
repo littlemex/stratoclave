@@ -419,8 +419,10 @@ class _RateCache:
         """
         from .models import registry_entries
 
+        # Chat entries only: an embedding model has no cache leg to skew, and must
+        # never take one away from a key it names.
         keys = {e.pricing_key for e in registry_entries()
-                if getattr(e, "served_by", "bedrock") == "vllm"}
+                if getattr(e, "served_by", "bedrock") == "vllm" and e.kind == "chat"}
         clamped_any = False
         for key in keys & set(merged):
             rate = merged[key]
