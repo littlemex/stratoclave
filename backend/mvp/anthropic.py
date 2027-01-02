@@ -76,7 +76,7 @@ from ._pipeline import (
 from ._sse_keepalive import ANTHROPIC as ANTHROPIC_WIRE, keep_alive
 from .authz import require_permission
 from .deps import AuthenticatedUser, extract_model_pin, get_current_user, get_request_context
-from .eligibility import refusal_for
+from .eligibility import refusal_for, user_config_for
 from .reservation_bound import (
     assess_boundability,
     dollar_pool_bound_should_compute,
@@ -276,8 +276,8 @@ def list_models(
         if entry.kind != kind or (kind == "chat" and entry.provider != "anthropic"):
             continue
         # An entry the caller cannot use is ABSENT, not present-and-marked.
-        if refusal_for(entry, tenant_cfg=tenant_cfg, user_cfg=user_cfg,
-                        grants=ent_grants,
+        if refusal_for(entry, tenant_cfg=tenant_cfg,
+                        user_cfg=user_config_for(entry, user_cfg), grants=ent_grants,
                         key_models=getattr(_user, "key_models", None)) is not None:
             continue
         for alias in entry.aliases:

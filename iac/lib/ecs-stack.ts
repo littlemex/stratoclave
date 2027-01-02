@@ -905,9 +905,10 @@ export class EcsStack extends cdk.Stack {
     // The profile is granted by its `<scope>.<vendor>.*` prefix (the shape C13
     // parses to learn the granted scopes), and the foundation model by EXACT id,
     // so the pair together reaches exactly the listed models. An `us.amazon.*`
-    // profile for a model not listed here (Nova, Titan) still fails its
+    // profile for a model not listed here (Nova, for one) still fails its
     // foundation-model check, which keeps the cost-containment property of the
-    // exact-id grant above.
+    // exact-id grant above. (Titan embeddings has no profile and its own,
+    // InvokeModel-only statement below.)
     const registryConverseProfileModelIds = ['amazon.ergo-1.0'];
     const registryConverseProfileResourcesUnconditional = [
       `arn:aws:bedrock:*:${account}:inference-profile/us.amazon.*`,

@@ -233,7 +233,7 @@ def test_a_throttled_call_is_retried_on_the_same_model(env):
 def test_the_throttle_retry_is_bounded(env):
     env.bedrock.answer = lambda t, b: THROTTLED
     assert env.post("a").status_code == 429
-    assert len(env.bedrock.calls) == 3
+    assert len(env.bedrock.calls) == 6
 
 
 def test_nothing_is_submitted_past_the_time_budget(env, monkeypatch):

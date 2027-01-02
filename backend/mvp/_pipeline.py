@@ -2722,8 +2722,6 @@ def reserve_credit_for_model(
     falling back — that is what "hard" means. Pricing/quota apply at the pinned
     model's own rate, exactly as if the cascade had landed on it.
     """
-    import dataclasses
-
     from .models import resolve_model as _resolve_pricing
     from .pricing import estimate_cost_microusd
     from .routing.config import (
@@ -3042,14 +3040,13 @@ def reserve_credit_for_model(
         return ctx
 
     if no_fallback:
-        # One candidate, checked and reserved by the same loop as every other. A
-        # user's own chain only orders that user's chat models, so it is left out
-        # of the model policy; their scope narrowing still applies.
+        # One candidate, checked and reserved by the same loop as every other.
+        from .eligibility import user_config_for
+
         return _stamp_requested(_reserve_over_candidates(
             user, reservation_tokens, candidates=[model_name],
             tenant_cfg=tenant_cfg,
-            user_cfg=(None if user_cfg is None
-                      else dataclasses.replace(user_cfg, chain=None)),
+            user_cfg=user_config_for(_resolve_pricing(model_name), user_cfg),
             price=_price, payload_hash=payload_hash, payload_bytes=input_bytes,
             router_mode="fallback_disabled",
         ))
@@ -5923,8 +5920,8 @@ def _release_quota_for(context) -> None:
         context.uq_reserved_amount = 0
 
 
-def _settle_quota_for(context, actual_microusd: int) -> None:
-    _end_key_reservation(context, int(actual_microusd))
+def _settle_quota_for(context, actual_microusd: int, *, key_extra_microusd: int = 0) -> None:
+    _end_key_reservation(context, int(actual_microusd) + int(key_extra_microusd))
     reserved = int(getattr(context, "quota_reserved_amount", 0) or 0)
     uq_reserved = int(getattr(context, "uq_reserved_amount", 0) or 0)
     if reserved <= 0 and uq_reserved <= 0:
@@ -6275,6 +6272,10 @@ def settle_reservation_and_log(
     # standing in for unreported usage, and they are what is to be rated — not the
     # whole reservation.
     usage_includes_bounds: bool = False,
+    # Input tokens charged to the calling key's caps on top of the usage above,
+    # for calls whose outcome is unknown and that nothing else is charged for.
+    key_extra_input_tokens: int = 0,
+    request_status: Optional[str] = None,
 ) -> None:
     """Settle the reservation against actual usage and write a UsageLogs row.
 
@@ -6702,7 +6703,18 @@ def settle_reservation_and_log(
     # immediately when neither counter reserved anything, and clears both amounts in a
     # `finally`, so a double-settle is a no-op.
     if context is not None and actual_cost_microusd is not None:
-        _settle_quota_for(context, int(actual_cost_microusd))
+        _key_extra = 0
+        if key_extra_input_tokens and context.rate_snapshot is not None:
+            from .pricing import rate_usage
+
+            def _cost(tokens: int) -> int:
+                return rate_usage(context.rate_snapshot, input_tokens=tokens,
+                                  output_tokens=0).total_cost_microusd
+
+            _key_extra = (_cost(actual_input_tokens + key_extra_input_tokens)
+                          - _cost(actual_input_tokens))
+        _settle_quota_for(context, int(actual_cost_microusd),
+                          key_extra_microusd=_key_extra)
 
     # ALWAYS record usage, even if the pool settle above failed: the Bedrock
     # call happened and its cost must be auditable. This is deliberately outside
@@ -6781,6 +6793,7 @@ def settle_reservation_and_log(
         ),
         fallback_reason=_fallback_reason,
         metering_fault=metering_fault_reason,
+        request_status=request_status,
         # Read from the context the reserve chokepoint stamped, never
         # re-resolved from a header here. A `None` context (no reservation
         # at all) writes neither attribute; any real context's pair is

@@ -71,9 +71,12 @@ SETTLE_MARGIN_SECONDS = 10
 SUBMIT_CUTOFF_SECONDS = (TOTAL_BUDGET_SECONDS - CONNECT_TIMEOUT_SECONDS
                          - READ_TIMEOUT_SECONDS - SETTLE_MARGIN_SECONDS)
 
-#: A throttled call cost nothing, so it alone is retried, on the same model.
-THROTTLE_RETRIES = 2
-THROTTLE_BACKOFF_SECONDS = 0.25
+#: A throttled call cost nothing, so it alone is retried, on the same model. The
+#: account's limit is per minute, so the waits grow to seconds; none is started
+#: that would end past the submit cutoff.
+THROTTLE_RETRIES = 5
+THROTTLE_BACKOFF_SECONDS = 1.0
+THROTTLE_BACKOFF_CAP_SECONDS = 8.0
 
 USAGE_NOT_REPORTED = "embeddings_usage_not_reported"
 OUTCOME_UNKNOWN = "embeddings_call_outcome_unknown"
@@ -200,7 +203,8 @@ class _Call:
 
 
 def _call_one(call: _Call, *, client, model_id: str, body: bytes, dimensions: int,
-              metadata: Optional[str], hold: _money.Hold, cutoff: float) -> None:
+              metadata: Optional[str], hold: _money.Hold, cutoff: float,
+              failed: threading.Event) -> None:
     """One input's call, recorded on `call` as it goes: from the moment it departs
     it reads as unknown until the provider answers."""
     for attempt in range(THROTTLE_RETRIES + 1):
@@ -221,10 +225,16 @@ def _call_one(call: _Call, *, client, model_id: str, body: bytes, dimensions: in
             call.timed_out = "Timeout" in type(exc).__name__
             if call.error_code != "ThrottlingException" or attempt == THROTTLE_RETRIES:
                 return
-            delay = random.uniform(0, THROTTLE_BACKOFF_SECONDS * 2 ** attempt)
+            ceiling = min(THROTTLE_BACKOFF_CAP_SECONDS,
+                          THROTTLE_BACKOFF_SECONDS * 2 ** attempt)
+            delay = random.uniform(ceiling / 2, ceiling)
             if _clock() + delay >= cutoff:
                 return
             _sleep(delay)
+            # The request has failed meanwhile: what this call would return is
+            # thrown away, so it is not paid for.
+            if failed.is_set():
+                return
             continue
         call.state, call.succeeded = None, True
         try:
@@ -238,14 +248,15 @@ def _fan_out(bodies: list[bytes], calls: list[_Call], **call_args) -> None:
     """One call per body, at most `REQUEST_CONCURRENCY` at a time. Stops submitting
     at the first failure or the cutoff, and always waits for what it submitted."""
     running: dict = {}
-    next_index, failed = 0, False
+    next_index, failed = 0, threading.Event()
     cutoff = call_args["cutoff"]
     try:
         while True:
-            while (not failed and next_index < len(bodies)
+            while (not failed.is_set() and next_index < len(bodies)
                    and len(running) < REQUEST_CONCURRENCY and _clock() < cutoff):
                 future = _executor.submit(
-                    _call_one, calls[next_index], body=bodies[next_index], **call_args)
+                    _call_one, calls[next_index], body=bodies[next_index],
+                    failed=failed, **call_args)
                 running[future] = next_index
                 next_index += 1
             if not running:
@@ -254,7 +265,8 @@ def _fan_out(bodies: list[bytes], calls: list[_Call], **call_args) -> None:
             for future in done:
                 index = running.pop(future)
                 future.result()
-                failed = failed or not calls[index].ok
+                if not calls[index].ok:
+                    failed.set()
     finally:
         # A cancelled one was never sent. Wait for the rest before anyone settles.
         wait([f for f in running if not f.cancel()])
@@ -278,19 +290,40 @@ def _charge(calls: list[_Call], bounds: list[int]) -> tuple[int, Optional[str]]:
 def _end(hold: _money.Hold, calls: list[_Call], bounds: list[int], complete: bool) -> int:
     """End the reservation, once. Returns the input tokens charged."""
     total, reason = _charge(calls, bounds)
-    if total or any(c.succeeded for c in calls):
+    # With unobserved holds off an unknown call is not charged, but a key's own cap
+    # still keeps its bound (#347): hanging up must not be a way to get it back.
+    key_extra = 0 if _outcome.unobserved_holds_enforced() else sum(
+        bound for call, bound in zip(calls, bounds) if call.unknown)
+    if total or key_extra or any(c.succeeded for c in calls):
         ending = hold.claim_settle(
             _money.Usage(input_tokens=total, output_tokens=0),
             status="completed" if complete else "partial_failure",
-            bounded_reason=reason)
-    elif any(c.unknown for c in calls):
-        ending = hold.claim_unobserved(state=_outcome.SUBMITTED_UNSETTLED)
+            bounded_reason=reason, key_extra_input_tokens=key_extra,
+            request_status=None if complete else "failed")
     elif any(c.sent for c in calls):
         ending = hold.claim_unobserved(state=_outcome.REJECTED_PRE_INFERENCE)
     else:
         ending = hold.claim_unobserved(state=_outcome.NOT_SUBMITTED)
     _money.run_ending(ending)
     return total
+
+
+def _log_failure(calls: list[_Call], *, hold_id: Optional[str], tenant_id: str,
+                 request_id: str) -> None:
+    """One line per failed request. Codes and counts only: never the provider's
+    message, which can quote the input."""
+    first = next((c for c in calls if not c.ok), _Call())
+    logger.warning(
+        "embeddings_request_failed",
+        error_code=first.error_code or None,
+        state=first.state or ("unusable_response" if first.sent
+                              else _outcome.NOT_SUBMITTED),
+        inputs=len(calls),
+        sent=sum(c.sent for c in calls),
+        succeeded=sum(c.succeeded for c in calls),
+        unknown=sum(c.unknown for c in calls),
+        hold_id=hold_id, tenant_id=tenant_id, request_id=request_id,
+    )
 
 
 def _failure(calls: list[_Call]) -> tuple[int, str, str, str]:
@@ -452,6 +485,8 @@ def _serve(*, body, user, ctx, entry, texts, total_bytes, dimensions, encoding, 
         if complete:
             return _render(model=body.model, calls=calls, tokens=tokens,
                            encoding=encoding, headers=headers)
+        _log_failure(calls, hold_id=context.hold_id, tenant_id=user.org_id,
+                     request_id=ctx.request_id)
         status, kind, code, message = _failure(calls)
         # Free only if no call ran and none may have: then a retry costs nothing extra.
         free = not any(c.succeeded or c.unknown for c in calls)
@@ -460,8 +495,15 @@ def _serve(*, body, user, ctx, entry, texts, total_bytes, dimensions, encoding, 
     except Exception as exc:  # noqa: BLE001 — anything here may already be billed.
         logger.error("embeddings_failed_after_reserve", error_class=type(exc).__name__,
                      hold_id=context.hold_id, tenant_id=user.org_id)
+        _log_failure(calls, hold_id=context.hold_id, tenant_id=user.org_id,
+                     request_id=ctx.request_id)
         if not ended:
-            _end(hold, calls, bounds, False)
+            try:
+                _end(hold, calls, bounds, False)
+            except Exception as settle_exc:  # noqa: BLE001 — the hold goes to the
+                # reaper; the caller must still be told not to retry.
+                logger.error("embeddings_settle_failed", hold_id=context.hold_id,
+                             error_class=type(settle_exc).__name__, tenant_id=user.org_id)
         if hold.provider_call_started:
             headers = {**headers, "x-should-retry": "false"}
         return _error(500, "the request failed", type="api_error",

@@ -54,8 +54,13 @@ each unknown one is charged its own bound. (With that flag off, a request in whi
 no call is known to have run ends like a chat request does, and an API key's own
 cap keeps its reservation.)
 
-A failed request returns no vectors. Only `ThrottlingException` is retried (twice,
-jittered). No call is submitted after about 57 s, so that a request ends within
+A failed request returns no vectors. It logs one `embeddings_request_failed` line
+(codes and counts, never the provider's message), and if anything was charged its
+usage row carries `request_status: failed`. With `STRATOCLAVE_UNOBSERVED_HOLDS`
+off, a calling key's own caps still keep the bound of each unknown call.
+
+Only `ThrottlingException` is retried: up to five times, waiting from under 1 s up
+to 8 s, jittered, and not once the request has already failed. No call is submitted after about 57 s, so that a request ends within
 100 s. A request over the per-process (8) or per-tenant (2) concurrency limit of a
 task gets 429 before anything is reserved.
 
@@ -94,4 +99,6 @@ The provider facts below come from documentation, not measurement.
 8. On a pooled tenant: charge equals reported tokens times the rate, reservation
    returns to baseline, and the CloudWatch input token count agrees.
 9. A pool or key budget too small gives 402 with no Bedrock invocation.
-10. A 256-input request completes through the CDN; see what throttling does.
+10. **Gate:** a 256-input request completes through the CDN, and the account's
+    throttling limit does not make large requests fail with 429 in normal use. If
+    it does, lower the input cap or the concurrency before merging.
