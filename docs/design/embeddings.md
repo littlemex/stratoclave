@@ -136,7 +136,8 @@ not the registry or price document paths.
 **Checked, second-hand.** From a copy of the model card and from mteb's metadata,
 not from the model repository itself: `intfloat/multilingual-e5-small` is MIT
 licensed, takes 512 tokens and expects `query: ` / `passage: ` prefixes. The
-upstream revision named there is `614241f622f53c4eeff9890bdc4f31cfecc418b3`.
+model copy's manifest names upstream revision
+`614241f622f53c4eeff9890bdc4f31cfecc418b3`; mteb pins a different one (`fd1525a9`).
 
 **Checked against a real TEI 1.10.1** (the CPU image's router run outside a
 container, serving a **third-party int8 ONNX copy**, not the original weights):
