@@ -17,7 +17,7 @@ from ._pipeline import eligibility_listing_context
 from .admin_tenants import UsageByTagResponse, usage_by_tag_response
 from .authz import effective_permissions, is_tenant_owner, log_audit_event, require_permission
 from .deps import AuthenticatedUser, get_current_user, is_user_deleted
-from .eligibility import refusal_for
+from .eligibility import refusal_for, user_config_for
 from .models import registry_entries
 from .pricing import effective_rates
 
@@ -299,6 +299,7 @@ class MyRatesResponse(BaseModel):
 @router.get("/me/rates", response_model=MyRatesResponse)
 def my_rates(
     user: AuthenticatedUser = Depends(require_permission("usage:read-self")),
+    kind: Literal["chat", "embedding"] = "chat",
 ) -> MyRatesResponse:
     """The caller's current per-model billing rates, scoped to what THIS
     caller's tenant/user may actually invoke right now.
@@ -327,9 +328,10 @@ def my_rates(
         # An entry the caller cannot use is ABSENT, same convention `GET
         # /v1/models` / `GET /openai/v1/models` already use for their own
         # listings -- never present-and-marked-unusable.
-        if refusal_for(entry, tenant_cfg=tenant_cfg, user_cfg=user_cfg,
-                        grants=ent_grants,
-                        key_models=getattr(user, "key_models", None)) is not None:
+        if entry.kind != kind or refusal_for(
+                entry, tenant_cfg=tenant_cfg,
+                user_cfg=user_config_for(entry, user_cfg), grants=ent_grants,
+                key_models=getattr(user, "key_models", None)) is not None:
             continue
         models_by_key.setdefault(entry.pricing_key, []).extend(entry.aliases)
 

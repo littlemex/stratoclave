@@ -54,7 +54,8 @@ def test_messages_has_no_per_message_size_cap(size, count):
 
 def test_every_inference_route_has_the_same_body_cap():
     assert main._INFERENCE_PATHS == {
-        "/v1/messages", "/v1/chat/completions", "/openai/v1/responses"}
+        "/v1/messages", "/v1/chat/completions", "/openai/v1/responses",
+        "/v1/embeddings"}
     assert main.MAX_INFERENCE_BODY_BYTES >= 10 * 1024 * 1024
 
 

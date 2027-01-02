@@ -206,7 +206,19 @@ def _validate_scope_set(scopes: Optional[list[str]], field: str) -> None:
         raise RoutingValidationError(f"{field}: {exc}")
 
 
+def _refuse_embedding_models(models: list, field: str) -> None:
+    """A chat slot (a chain, a default) may not name an embedding model. An
+    allowlist and a quota may: they are how a tenant permits and caps one."""
+    for m in models:
+        if _resolve_or_raise(m, field).kind == "embedding":
+            raise RoutingValidationError(
+                f"{field}: '{m}' is an embedding model; it cannot serve a chat request")
+
+
 def validate_tenant_routing(body: TenantRoutingConfigRequest) -> None:
+    _refuse_embedding_models(body.chain, "chain")
+    if body.free_tier_model is not None:
+        _refuse_embedding_models([body.free_tier_model], "free_tier_model")
     chain_keys = _validate_model_list(body.chain, "chain")
     allow_keys = _validate_model_list(body.allowlist, "allowlist")
     _validate_model_list(list(body.quotas.keys()), "quotas")
@@ -232,6 +244,9 @@ def validate_tenant_routing(body: TenantRoutingConfigRequest) -> None:
 
 
 def validate_user_routing(body: UserRoutingConfigRequest, tenant: RoutingConfig) -> None:
+    _refuse_embedding_models(list(body.chain or []), "chain")
+    if body.preferred_model is not None:
+        _refuse_embedding_models([body.preferred_model], "preferred_model")
     if body.preferred_model is not None:
         pref_key = _canon(body.preferred_model, "preferred_model")
         if tenant.allowlist:

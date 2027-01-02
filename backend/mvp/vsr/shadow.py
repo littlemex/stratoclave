@@ -221,7 +221,8 @@ def _default_cheapest_for_tier(pricing_key: str) -> Optional[str]:
     from ..models import registry_entries
 
     for e in registry_entries():
-        if e.pricing_key == pricing_key and getattr(e, "served_by", "bedrock") == "bedrock":
+        if (e.pricing_key == pricing_key and e.kind == "chat"
+                and getattr(e, "served_by", "bedrock") == "bedrock"):
             return e.aliases[0] if e.aliases else e.bedrock_model_id
     return None
 

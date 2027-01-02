@@ -44,7 +44,7 @@ import os
 import re
 import time
 import uuid
-from typing import Annotated, Any, AsyncGenerator, Iterator, Optional
+from typing import Annotated, Any, AsyncGenerator, Iterator, Literal, Optional
 
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -76,7 +76,7 @@ from ._pipeline import (
 from ._sse_keepalive import ANTHROPIC as ANTHROPIC_WIRE, keep_alive
 from .authz import require_permission
 from .deps import AuthenticatedUser, extract_model_pin, get_current_user, get_request_context
-from .eligibility import refusal_for
+from .eligibility import refusal_for, user_config_for
 from .reservation_bound import (
     assess_boundability,
     dollar_pool_bound_should_compute,
@@ -258,6 +258,9 @@ def list_models(
     # and API keys through `user_has_permission`, which AND-checks
     # against `user.roles` AND `user.key_scopes` for API-key auth.
     _user: AuthenticatedUser = Depends(require_permission("messages:send")),
+    # Embedding models are listed only when asked for, so that a client that
+    # offers every listed id as a chat model never offers one of them.
+    kind: Literal["chat", "embedding"] = "chat",
 ) -> dict:
     # C8: iterate `registry_entries()` filtered to this provider, not `_MAPPING` — the
     # alias→bedrock_id map loses the entry a filter needs to consult
@@ -270,11 +273,11 @@ def list_models(
     tenant_cfg, user_cfg, ent_grants = eligibility_listing_context(_user)
     data = []
     for entry in registry_entries():
-        if entry.provider != "anthropic":
+        if entry.kind != kind or (kind == "chat" and entry.provider != "anthropic"):
             continue
         # An entry the caller cannot use is ABSENT, not present-and-marked.
-        if refusal_for(entry, tenant_cfg=tenant_cfg, user_cfg=user_cfg,
-                        grants=ent_grants,
+        if refusal_for(entry, tenant_cfg=tenant_cfg,
+                        user_cfg=user_config_for(entry, user_cfg), grants=ent_grants,
                         key_models=getattr(_user, "key_models", None)) is not None:
             continue
         for alias in entry.aliases:
@@ -285,6 +288,7 @@ def list_models(
                 "created_at": now,
                 "model_family": entry.model_family,
                 "profile_scope": entry.profile_scope,
+                "kind": entry.kind,
             })
     return {
         "data": data,

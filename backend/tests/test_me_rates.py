@@ -72,7 +72,11 @@ def test_endpoint_lists_every_registered_pricing_key_by_default(client):
     general_keys = {
         e.pricing_key for e in _REGISTRY if e.access == "general"
     }
-    assert general_keys <= set(by_key)
+    # Embedding models are listed only when asked for (#524).
+    embedding = client.get("/api/mvp/me/rates?kind=embedding").json()["rates"]
+    assert general_keys <= set(by_key) | {row["pricing_key"] for row in embedding}
+    assert {e.pricing_key for e in _REGISTRY
+            if e.access == "general" and e.kind == "chat"} <= set(by_key)
 
 
 def test_rate_values_match_the_live_pricing_table(client):

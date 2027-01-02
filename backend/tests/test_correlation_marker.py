@@ -508,7 +508,7 @@ def test_every_bedrock_call_site_attaches_the_marker_or_is_named_here():
         rel = path.relative_to(BACKEND).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
-            if not (isinstance(node, ast.Attribute) and node.attr in {"converse", "converse_stream"}
+            if not (isinstance(node, ast.Attribute) and node.attr in {"converse", "converse_stream", "invoke_model"}
                     and isinstance(node.ctx, ast.Load)):
                 continue
             fn = _innermost_function(tree, node)

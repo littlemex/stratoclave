@@ -506,9 +506,17 @@ class Hold:
 
     def claim_settle(
         self, observation: Any = None, *, status: str = "completed",
-        _clean_completion: bool = True,
+        _clean_completion: bool = True, bounded_reason: Optional[str] = None,
+        key_extra_input_tokens: int = 0, request_status: Optional[str] = None,
     ) -> Optional[Ending]:
         """Claim the ending for a settle. Returns the ending, or None if we lost.
+
+        `bounded_reason`: some of the observation's counts are upper bounds the
+        caller put in for usage that was never reported. They are charged as
+        given, and the reason is recorded on the usage row.
+        `key_extra_input_tokens`: charged to the calling key's own caps only, on
+        top of the observation. `request_status`: recorded on the usage row of a
+        request that was charged although it failed.
 
         The token counts are snapshotted BEFORE the claim, for two reasons: the
         observability hook receives the live accumulator and a hook that mutated it
@@ -590,8 +598,12 @@ class Hold:
                 # reconciliation can join it to the reserve-time decision record.
                 request_id=self.request_id,
                 metering_fault_reason=(
-                    METERING_FAULT_NO_FINAL_USAGE if metering_fault else None
+                    METERING_FAULT_NO_FINAL_USAGE if metering_fault else bounded_reason
                 ),
+                **({"usage_includes_bounds": True} if bounded_reason else {}),
+                **({"key_extra_input_tokens": key_extra_input_tokens}
+                   if key_extra_input_tokens else {}),
+                **({"request_status": request_status} if request_status else {}),
             )
             if metering_fault:
                 # E9/D8: a metering fault is a typed signal that the probe's

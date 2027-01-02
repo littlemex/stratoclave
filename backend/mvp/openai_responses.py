@@ -692,6 +692,11 @@ async def create_response(
             status_code=400,
             detail={"type": "invalid_model", "message": str(e)},
         )
+    if entry.kind == "embedding":
+        raise HTTPException(status_code=400, detail={
+            "type": "invalid_request_error",
+            "message": f"model '{body.model}' is an embedding model; use /v1/embeddings",
+        })
     if entry.wire_protocol != "responses":
         # The model exists but speaks a different wire protocol (e.g. a
         # Claude entry typed in by mistake). Reject rather than silently

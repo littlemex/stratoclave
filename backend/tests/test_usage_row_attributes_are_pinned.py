@@ -72,6 +72,7 @@ USAGE_ROW_ATTRIBUTES: dict[str, str] = {
     "measured_bound_microusd": "the reservation bound the request was priced at",
     "fallback_reason": "a reason code",
     "metering_fault": "a reason code",
+    "request_status": "a status code, on a failed request that was still charged",
     "task_tag": "caller-asserted tag, at most 64 characters of the id grammar",
     "task_tag_source": "how the tag was resolved, a code",
     "recorded_at": "write time",
@@ -145,7 +146,8 @@ _EVERY_ARGUMENT = dict(
     input_tokens=3, output_tokens=4, cache_read_tokens=1, cache_write_tokens=2,
     request_id="req-1", cost_microusd=5, requested_model_id="m-req",
     measured_bound_microusd=6, fallback_reason="quota_exhausted",
-    metering_fault="no_final_usage", task_tag="build-42", task_tag_source="header")
+    metering_fault="no_final_usage", task_tag="build-42", task_tag_source="header",
+    request_status="failed")
 
 
 def test_the_dynamic_check_passes_every_argument_record_accepts():

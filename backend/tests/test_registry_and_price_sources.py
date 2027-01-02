@@ -691,6 +691,8 @@ class TestMigrationEquivalence:
 
     GOLDEN = {
         "amazon.ergo-1.0": "us.amazon.ergo-1.0",
+        "amazon.titan-embed-text-v2:0": "amazon.titan-embed-text-v2:0",
+        "titan-embed-text-v2": "amazon.titan-embed-text-v2:0",
         "claude-3-5-haiku": "us.anthropic.claude-3-5-haiku-20241022-v1:0",
         "claude-3-5-haiku-20241022": "us.anthropic.claude-3-5-haiku-20241022-v1:0",
         "claude-3-7-sonnet": "us.anthropic.claude-3-7-sonnet-20250219-v1:0",

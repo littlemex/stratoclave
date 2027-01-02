@@ -901,7 +901,8 @@ def _warn_unresolved_key(pricing_key: str, *, at: str) -> None:
 
 
 def snapshot_rates(
-    pricing_key: str, repo: Optional[PricingConfigRepository] = None
+    pricing_key: str, repo: Optional[PricingConfigRepository] = None,
+    *, require_exact: bool = False,
 ) -> RateSnapshot:
     """Freeze the effective rate for `pricing_key` at THIS moment (reserve time).
 
@@ -917,6 +918,15 @@ def snapshot_rates(
     written and frozen).
     """
     version, merged, override_keys, source_keys = _cache.snapshot_inputs(repo)
+    if require_exact and pricing_key not in override_keys:
+        # Judged on the same read the snapshot is built from. With the operator's
+        # own price document the row must be in IT; the bundled floor does not
+        # stand in. A live feed prices only what it can, so the floor row does.
+        from .price_sources import DEFAULT_SOURCE_NAME, active_source_name
+
+        priced = (source_keys if active_source_name() == DEFAULT_SOURCE_NAME else merged)
+        if pricing_key not in priced:
+            raise LookupError(f"no rate row for pricing_key {pricing_key!r}")
     if version is not None and pricing_key in override_keys:
         # An admin override is active for this key: freeze the versioned row's
         # exact values (+ any cost_* fields) from the immutable per-version cache.

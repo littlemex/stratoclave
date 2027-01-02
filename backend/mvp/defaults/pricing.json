@@ -25,6 +25,13 @@
     "A rate object may also carry `notes`; any other key is rejected as a typo."
   ],
   "rates": {
+    "titan-embed-v2": {
+      "input_per_mtok_microusd": 20000,
+      "output_per_mtok_microusd": 0,
+      "cache_read_per_mtok_microusd": 0,
+      "cache_write_per_mtok_microusd": 0,
+      "notes": "Amazon Titan Text Embeddings V2: $0.02 per MTok in us-east-1, input only (there is no output or cache leg, so those are 0). NOT measured against the price API; confirm before relying on it."
+    },
     "opus-5.5": {
       "input_per_mtok_microusd": 4400000,
       "output_per_mtok_microusd": 22000000,

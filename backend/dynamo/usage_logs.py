@@ -161,6 +161,7 @@ class UsageLogsRepository:
         metering_fault: Optional[str] = None,
         task_tag: Optional[str] = None,
         task_tag_source: Optional[str] = None,
+        request_status: Optional[str] = None,
     ) -> dict[str, Any]:
         """Insert a UsageLog record.
 
@@ -288,6 +289,10 @@ class UsageLogsRepository:
             item["fallback_reason"] = fallback_reason
         if metering_fault is not None:
             item["metering_fault"] = metering_fault
+        # Present only on a request that failed and was still charged for the part
+        # that ran (`/v1/embeddings`, which makes one provider call per input).
+        if request_status is not None:
+            item["request_status"] = request_status
         # Both-or-neither, enforced rather than merely followed: task_tag and
         # task_tag_source are one resolved fact (a value and its provenance),
         # not two independent optional legs like the cache tokens above, so a

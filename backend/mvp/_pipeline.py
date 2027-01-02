@@ -2605,8 +2605,19 @@ def reserve_credit_for_model(
     required_max_output_tokens: Optional[int] = None,
     required_thinking_type: Optional[str] = None,
     required_max_output_param: str = "max_tokens",
+    no_fallback: bool = False,
+    require_exact_rate: bool = False,
+    force_strict_bound: bool = False,
 ) -> ReservationContext:
     """Reserve credit for a request, with per-model quota + cascading fallback.
+
+    The last three are for a model whose answer cannot be substituted or guessed
+    (embeddings). `no_fallback` reserves `model_name` or refuses: no chain,
+    breaker or warm preference is consulted, while the tenant's model policy, the
+    key's list, entitlement, scope and quotas apply as usual.
+    `require_exact_rate` refuses a model the price table has no row for instead of
+    charging `default`. `force_strict_bound` ignores a tenant's calibrated mode,
+    whose ratio is not an upper bound.
 
     `required_max_output_tokens`/`required_thinking_type` (#397): on the
     ROUTING-CONFIG-PRESENT path below, forwarded to `_resolve_candidate_chain`'s
@@ -2755,9 +2766,10 @@ def reserve_credit_for_model(
     # anything, and it still requires a real pool row).
     _bound_mode: Optional[str] = None
     if input_bytes is not None:
-        from dynamo.tenants import resolve_bound_mode
+        from dynamo.tenants import BOUND_MODE_STRICT, resolve_bound_mode
 
-        _bound_mode = resolve_bound_mode(user.org_id)
+        _bound_mode = (BOUND_MODE_STRICT if force_strict_bound
+                       else resolve_bound_mode(user.org_id))
 
     def _freeze(pk: str) -> "RateSnapshot":
         """The rate this request is admitted at, frozen before anything is priced.
@@ -2773,7 +2785,7 @@ def reserve_credit_for_model(
         from .pricing import snapshot_rates
 
         try:
-            return snapshot_rates(pk)
+            return snapshot_rates(pk, require_exact=require_exact_rate)
         except Exception as e:  # noqa: BLE001 — classified into one refusal below.
             logger.error("RateSnapshotFailed", pricing_key=pk, error=str(e))
             raise _err_503("pricing_unavailable") from None
@@ -3026,6 +3038,18 @@ def reserve_credit_for_model(
             except Exception:  # noqa: BLE001 — decision logging never breaks reserve.
                 pass
         return ctx
+
+    if no_fallback:
+        # One candidate, checked and reserved by the same loop as every other.
+        from .eligibility import user_config_for
+
+        return _stamp_requested(_reserve_over_candidates(
+            user, reservation_tokens, candidates=[model_name],
+            tenant_cfg=tenant_cfg,
+            user_cfg=user_config_for(_resolve_pricing(model_name), user_cfg),
+            price=_price, payload_hash=payload_hash, payload_bytes=input_bytes,
+            router_mode="fallback_disabled",
+        ))
 
     if vsr_hard_model:
         _validate_model_pin(vsr_hard_model, tenant_cfg, user_cfg, wire_protocol,
@@ -5896,8 +5920,8 @@ def _release_quota_for(context) -> None:
         context.uq_reserved_amount = 0
 
 
-def _settle_quota_for(context, actual_microusd: int) -> None:
-    _end_key_reservation(context, int(actual_microusd))
+def _settle_quota_for(context, actual_microusd: int, *, key_extra_microusd: int = 0) -> None:
+    _end_key_reservation(context, int(actual_microusd) + int(key_extra_microusd))
     reserved = int(getattr(context, "quota_reserved_amount", 0) or 0)
     uq_reserved = int(getattr(context, "uq_reserved_amount", 0) or 0)
     if reserved <= 0 and uq_reserved <= 0:
@@ -6244,6 +6268,14 @@ def settle_reservation_and_log(
     # WHY onto the UsageLogs row, exactly as `fallback_reason` carries the WHY
     # for a model cascade rather than re-deriving it from the two model ids.
     metering_fault_reason: Optional[str] = None,
+    # With `metering_fault_reason`: part of the counts passed are upper bounds
+    # standing in for unreported usage, and they are what is to be rated — not the
+    # whole reservation.
+    usage_includes_bounds: bool = False,
+    # Input tokens charged to the calling key's caps on top of the usage above,
+    # for calls whose outcome is unknown and that nothing else is charged for.
+    key_extra_input_tokens: int = 0,
+    request_status: Optional[str] = None,
 ) -> None:
     """Settle the reservation against actual usage and write a UsageLogs row.
 
@@ -6333,7 +6365,8 @@ def settle_reservation_and_log(
     from .pricing import UNVERSIONED_SENTINEL
 
     _rating = None
-    if metering_fault_reason is not None and actual_cost_microusd is None:
+    charge_reservation = metering_fault_reason is not None and not usage_includes_bounds
+    if charge_reservation and actual_cost_microusd is None:
         # E10: no usage was ever reported, so there is nothing to rate. Charge what the
         # admission already debited, for exactly the reason the `settle_without_frozen_
         # rate_charging_reserved` branch below charges it: the pool was gated on that
@@ -6358,7 +6391,7 @@ def settle_reservation_and_log(
             actual_cost_microusd = _reserved
     if (
         actual_cost_microusd is None
-        and metering_fault_reason is None
+        and not charge_reservation
         and context is not None
         and context.pricing_key
     ):
@@ -6670,7 +6703,18 @@ def settle_reservation_and_log(
     # immediately when neither counter reserved anything, and clears both amounts in a
     # `finally`, so a double-settle is a no-op.
     if context is not None and actual_cost_microusd is not None:
-        _settle_quota_for(context, int(actual_cost_microusd))
+        _key_extra = 0
+        if key_extra_input_tokens and context.rate_snapshot is not None:
+            from .pricing import rate_usage
+
+            def _cost(tokens: int) -> int:
+                return rate_usage(context.rate_snapshot, input_tokens=tokens,
+                                  output_tokens=0).total_cost_microusd
+
+            _key_extra = (_cost(actual_input_tokens + key_extra_input_tokens)
+                          - _cost(actual_input_tokens))
+        _settle_quota_for(context, int(actual_cost_microusd),
+                          key_extra_microusd=_key_extra)
 
     # ALWAYS record usage, even if the pool settle above failed: the Bedrock
     # call happened and its cost must be auditable. This is deliberately outside
@@ -6749,6 +6793,7 @@ def settle_reservation_and_log(
         ),
         fallback_reason=_fallback_reason,
         metering_fault=metering_fault_reason,
+        request_status=request_status,
         # Read from the context the reserve chokepoint stamped, never
         # re-resolved from a header here. A `None` context (no reservation
         # at all) writes neither attribute; any real context's pair is

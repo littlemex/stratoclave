@@ -82,6 +82,10 @@ class TestDeclaredOnce:
             for path in root.rglob("*.py"):
                 if path == _TASK_TAG_MODULE:
                     continue
+                # Normalises to MEASURE an input's longest spelling for a money
+                # bound (#524); the text is neither altered nor keyed on.
+                if path.relative_to(_BACKEND_ROOT).as_posix() == "mvp/embedding_providers.py":
+                    continue
                 text = path.read_text(encoding="utf-8", errors="ignore")
                 if "NFKC" in text:
                     offenders.append(str(path.relative_to(_BACKEND_ROOT)))

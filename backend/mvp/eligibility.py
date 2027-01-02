@@ -30,6 +30,8 @@ a naming convention nobody enforces.
 """
 from __future__ import annotations
 
+import dataclasses
+
 from typing import TYPE_CHECKING, Iterable, Optional
 
 from .models import ModelEntry
@@ -150,6 +152,17 @@ def _model_axis_allows(
     if user_cfg is not None and user_cfg.chain and not _resolves_to(user_cfg.chain, entry):
         return False
     return True
+
+
+def user_config_for(
+    entry: ModelEntry, user_cfg: "Optional[UserRoutingConfig]",
+) -> "Optional[UserRoutingConfig]":
+    """The user config `refusal_for` reads for `entry`. A user's own chain only
+    orders that user's chat models, so it does not restrict an embedding model;
+    their scope narrowing still applies."""
+    if entry.kind == "embedding" and user_cfg is not None and user_cfg.chain:
+        return dataclasses.replace(user_cfg, chain=None)
+    return user_cfg
 
 
 def refusal_for(

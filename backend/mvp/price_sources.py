@@ -262,7 +262,10 @@ def validate_configuration() -> str:
 
     source = active_source()
     table = validate_rate_table(source.load(), origin=f"price source {source.name!r}")
-    used_keys = {entry.pricing_key for entry in registry_entries()}
+    # Embedding keys are not required here: a document written before them must
+    # still start. Such a deployment refuses the embeddings request instead.
+    used_keys = {entry.pricing_key for entry in registry_entries()
+                 if entry.kind != "embedding"}
     missing = sorted(used_keys - set(table))
     if missing:
         raise PriceSourceConfigError(

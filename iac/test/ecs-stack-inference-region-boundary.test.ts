@@ -123,6 +123,21 @@ describe('EcsStack Bedrock IAM — unset boundary (today\'s behaviour + jp.)', (
     });
   });
 
+  test('AllowRegistryEmbeddingInvoke grants InvokeModel on Titan embeddings by exact id', () => {
+    template.hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Sid: 'AllowRegistryEmbeddingInvoke',
+            Effect: 'Allow',
+            Action: 'bedrock:InvokeModel',
+            Resource: 'arn:aws:bedrock:*::foundation-model/amazon.titan-embed-text-v2:0',
+          }),
+        ]),
+      },
+    });
+  });
+
   test('AllowRegistryConverseInvoke resources are unchanged from today', () => {
     template.hasResourceProperties('AWS::IAM::Policy', {
       PolicyDocument: {
