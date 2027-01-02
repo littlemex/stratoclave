@@ -64,6 +64,7 @@ and region, not to the gateway.
 | `POST /v1/messages` | Bedrock Converse | no | the invocation-log destination, when logging and text delivery are on for that account and region |
 | `POST /v1/chat/completions` | Converse for Bedrock-native models; the OpenAI-compatible surface on `bedrock-runtime` for OpenAI-family models | no | same |
 | `POST /openai/v1/responses` | the OpenAI-compatible surface on `bedrock-runtime` (C13.5) | no | same |
+| `POST /v1/embeddings` | Bedrock InvokeModel; neither the inputs nor the vectors are kept ([embeddings.md](embeddings.md)) | no | same, including the vectors when embedding delivery is on |
 
 "Found" means delivered, not queryable. Whether a body can be retrieved later depends
 on the destination: its retention, its encryption key, who may read it, and whether

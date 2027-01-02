@@ -17,7 +17,8 @@ from fastapi.responses import JSONResponse
 _ANTHROPIC_PATHS = frozenset({"/v1/messages"})
 # The OpenAI SDKs read the same `error.type` / `error.message`, without the outer
 # `type`. Their inference bodies are as large, so echoing them costs as much.
-_OPENAI_PATHS = frozenset({"/v1/chat/completions", "/openai/v1/responses"})
+_OPENAI_PATHS = frozenset(
+    {"/v1/chat/completions", "/openai/v1/responses", "/v1/embeddings"})
 
 # Enough to act on, small enough that a body with thousands of bad items does not
 # come back as a response of the same size.

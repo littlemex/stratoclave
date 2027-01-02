@@ -157,6 +157,20 @@ _MODEL_FAMILY_RE = re.compile(r"^[a-z0-9]+(?:[.-][a-z0-9]+)*$")
 
 
 @dataclass(frozen=True)
+class EmbeddingSpec:
+    """What an embedding model accepts, and how its input is bounded."""
+
+    dimensions: tuple[int, ...]
+    default_dimensions: int
+    max_chars_per_input: int
+    # Added to each input's byte length in the reservation bound, for the tokens
+    # a model adds of its own.
+    bound_overhead_tokens: int
+    # None: the model takes no `input_type`. Otherwise one of these is required.
+    input_types: Optional[tuple[str, ...]] = None
+
+
+@dataclass(frozen=True)
 class ModelEntry:
     """A single allowed model entry.
 
@@ -175,7 +189,7 @@ class ModelEntry:
     bedrock_model_id: str
     bedrock_region: str
     aliases: tuple[str, ...]
-    wire_protocol: Literal["messages", "responses"]
+    wire_protocol: Literal["messages", "responses", "embeddings"]
     # `pricing_key` names the row in the pricing table (and the built-in
     # default rate table in `mvp.pricing`) used to convert this model's token
     # counts into micro-USD for dollar-denominated budgets. Models that share
@@ -346,6 +360,13 @@ class ModelEntry:
     # output together) — see `_parse_entry`'s own check for why conflating
     # the two is wrong.
     max_output_tokens: Optional[int] = None
+    # Present exactly when `wire_protocol` is "embeddings".
+    embedding: Optional[EmbeddingSpec] = None
+
+    @property
+    def kind(self) -> Literal["chat", "embedding"]:
+        """Derived from `wire_protocol`, so the two cannot disagree."""
+        return "embedding" if self.wire_protocol == "embeddings" else "chat"
 
 
 # Source of truth: an external JSON document, not a Python literal. Operators add
@@ -363,7 +384,7 @@ if TYPE_CHECKING:
     from .inference_boundary import Exclusion
 
 _PROVIDERS = frozenset({"anthropic", "openai", "xai", "google", "nvidia", "qwen", "amazon"})
-_WIRE_PROTOCOLS = frozenset({"messages", "responses"})
+_WIRE_PROTOCOLS = frozenset({"messages", "responses", "embeddings"})
 _SERVED_BY = frozenset({"bedrock", "vllm", "semantic-router"})
 # `notes` is documentation carried in the data; it has no runtime effect.
 _ENTRY_FIELDS = frozenset({
@@ -371,7 +392,7 @@ _ENTRY_FIELDS = frozenset({
     "pricing_key", "served_by", "endpoint_key", "virtual", "sr_pool_ref", "notes",
     "price_model_id", "profile_scope", "model_family", "access",
     "jurisdiction_bounded", "jurisdiction", "inference_regions", "thinking_types",
-    "max_output_tokens",
+    "max_output_tokens", "embedding",
 })
 # Every `thinking.type` value Anthropic's Messages API defines today (checked
 # against https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration,
@@ -410,6 +431,15 @@ _STRING_FIELDS = ("provider", "bedrock_model_id", "bedrock_region", "wire_protoc
 _OPENAI_ENDPOINT_REGIONS = frozenset({"us-east-1", "us-east-2", "us-west-2", "eu-central-1"})
 
 
+def _refuse_an_embedding_default(registry: tuple[ModelEntry, ...]) -> None:
+    defaults = {DEFAULT_MODEL, os.getenv("DEFAULT_CODEX_MODEL")}
+    for entry in registry:
+        if entry.kind == "embedding" and defaults & {entry.bedrock_model_id, *entry.aliases}:
+            raise ValueError(
+                f"{entry.bedrock_model_id!r} is an embedding model and cannot be "
+                f"the default chat model")
+
+
 def _validate_registry(registry: tuple[ModelEntry, ...]) -> None:
     """Fail fast at import time on an incoherent registry. Currently enforces
     the hybrid-serving (vLLM) invariants so a mis-authored vLLM entry cannot
@@ -418,6 +448,7 @@ def _validate_registry(registry: tuple[ModelEntry, ...]) -> None:
     Bedrock cache-token split, so any nonzero cache rate would be dead pricing
     that also biases SAAR's warm-prefix delta). Cache rates are validated
     lazily against the pricing module to avoid an import cycle at module load."""
+    _refuse_an_embedding_default(registry)
     for entry in registry:
         if getattr(entry, "served_by", "bedrock") != "vllm":
             continue
@@ -602,6 +633,46 @@ def _parse_entry(path: str, index: int, raw: object) -> ModelEntry:
                                                    bedrock_region=raw["bedrock_region"]),
         thinking_types=_parse_thinking_types(path, where, raw, served_by=served_by),
         max_output_tokens=_parse_max_output_tokens(path, where, raw),
+        embedding=_parse_embedding(path, where, raw, served_by=served_by),
+    )
+
+
+def _parse_embedding(
+    path: str, where: str, raw: dict, *, served_by: str,
+) -> Optional[EmbeddingSpec]:
+    spec = raw.get("embedding")
+    if raw["wire_protocol"] != "embeddings":
+        if spec is not None:
+            _fail(path, f"{where}.embedding is only for wire_protocol \"embeddings\"")
+        return None
+    if served_by != "bedrock":
+        _fail(path, f"{where}: an embedding model must be served_by \"bedrock\"")
+    for field in ("thinking_types", "max_output_tokens"):
+        if raw.get(field) is not None:
+            _fail(path, f"{where}.{field} does not apply to an embedding model")
+    required = {"dimensions", "default_dimensions", "max_chars_per_input",
+                "bound_overhead_tokens"}
+    if not isinstance(spec, dict) or not (required <= set(spec) <= required | {"input_types"}):
+        _fail(path, f"{where}.embedding must have {sorted(required)} and optionally input_types")
+
+    def positive(value) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+    dims = spec["dimensions"]
+    if not (isinstance(dims, list) and dims and all(positive(d) for d in dims)
+            and spec["default_dimensions"] in dims
+            and positive(spec["max_chars_per_input"])
+            and positive(spec["bound_overhead_tokens"])):
+        _fail(path, f"{where}.embedding has an invalid dimensions or limit")
+    types = spec.get("input_types")
+    if types is not None and not (
+            isinstance(types, list) and types and all(isinstance(t, str) for t in types)):
+        _fail(path, f"{where}.embedding.input_types must be a non-empty list of strings")
+    return EmbeddingSpec(
+        dimensions=tuple(dims), default_dimensions=spec["default_dimensions"],
+        max_chars_per_input=spec["max_chars_per_input"],
+        bound_overhead_tokens=spec["bound_overhead_tokens"],
+        input_types=tuple(types) if types else None,
     )
 
 
@@ -1382,6 +1453,9 @@ def resolve_bedrock_model(anthropic_model: Optional[str]) -> str:
         or _composed_registry.bedrock_id_map().get(anthropic_model)
     )
     shown = anthropic_model[:_MAX_ECHOED_NAME]
+    if known is not None and known.kind == "embedding":
+        raise ValueError(
+            f"model '{shown}' is an embedding model; use /v1/embeddings")
     if known is not None:
         raise ValueError(
             f"model '{shown}' is not served by the Anthropic Messages "

@@ -609,6 +609,8 @@ def chat_completions(
         entry = resolve_model(body.model)
     except ValueError as e:
         raise HTTPException(status_code=400, detail={"error": {"message": str(e), "type": "invalid_request_error", "code": "invalid_model"}})
+    if entry.kind == "embedding":
+        raise HTTPException(status_code=400, detail={"error": {"message": f"model '{body.model}' is an embedding model; use /v1/embeddings", "type": "invalid_request_error", "code": "invalid_model"}})
     # `resolve_model` resolves the WHOLE registry, including entries this route
     # cannot serve at all: a virtual semantic-router pool entry is a
     # candidate-chain placeholder that must never be a charge-of-record

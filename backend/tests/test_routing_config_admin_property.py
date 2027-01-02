@@ -35,7 +35,9 @@ from mvp.admin_routing import (
     validate_user_routing,
 )
 
-KNOWN_MODELS = sorted(_STATIC_ALIAS_MAP.keys())
+# Chat models: a chain or a free tier refuses an embedding model (#524, covered by
+# test_embeddings_route.py).
+KNOWN_MODELS = sorted(a for a, e in _STATIC_ALIAS_MAP.items() if e.kind == "chat")
 BOGUS_MODEL = "model-that-does-not-exist-zz9"
 
 

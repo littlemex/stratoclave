@@ -932,6 +932,23 @@ export class EcsStack extends cdk.Stack {
         resources: registryConverseProfileResources,
       }),
     );
+    // Embedding models (`/v1/embeddings`): InvokeModel only, by exact id.
+    const registryEmbeddingModelIds = ['amazon.titan-embed-text-v2:0'];
+    const registryEmbeddingResourcesUnconditional = registryEmbeddingModelIds.map(
+      (modelId) => `arn:aws:bedrock:*::foundation-model/${modelId}`,
+    );
+    const registryEmbeddingResources: string[] =
+      inferenceRegions === undefined
+        ? registryEmbeddingResourcesUnconditional
+        : boundaryResourcesFrom(registryEmbeddingResourcesUnconditional);
+    this.taskDefinition.taskRole.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowRegistryEmbeddingInvoke',
+        effect: iam.Effect.ALLOW,
+        actions: ['bedrock:InvokeModel'],
+        resources: registryEmbeddingResources,
+      }),
+    );
     // Explicit Deny on the region-less foundation-model ARN, ONLY when a
     // boundary is set. A `global.*` cross-region inference profile
     // authorizes its destination call against exactly this ARN shape

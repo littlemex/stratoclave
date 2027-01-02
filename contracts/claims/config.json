@@ -126,6 +126,7 @@
   "\\bquotas?\\b"
  ],
  "uncovered_documents_named": [
+  "docs/design/embeddings.md",
   "docs/MEASUREMENTS.md",
   "docs/MEASUREMENTS.ja.md",
   "docs/CLI_GUIDE.md",

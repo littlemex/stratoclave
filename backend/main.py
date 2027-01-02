@@ -44,6 +44,7 @@ from mvp.error_envelope import http_error_handler
 from mvp.anthropic import router as mvp_anthropic_router
 from mvp.chat_completions import router as mvp_chat_completions_router
 from mvp.openai_responses import router as mvp_openai_responses_router
+from mvp.embeddings import router as mvp_embeddings_router
 from mvp.me import router as mvp_me_router
 from mvp.billing_read import router as mvp_billing_read_router
 from mvp.billing_authorize import router as mvp_billing_authorize_router
@@ -338,6 +339,7 @@ _INFERENCE_PERMISSIONS = {
     "/v1/messages": "messages:send",
     "/v1/chat/completions": "messages:send",
     "/openai/v1/responses": "responses:send",
+    "/v1/embeddings": "messages:send",
 }
 _INFERENCE_PATHS = frozenset(_INFERENCE_PERMISSIONS)
 
@@ -597,6 +599,7 @@ app.add_exception_handler(StarletteHTTPException, http_error_handler)
 app.include_router(mvp_anthropic_router)         # POST /v1/messages
 app.include_router(mvp_chat_completions_router)  # POST /v1/chat/completions
 app.include_router(mvp_openai_responses_router)  # POST /openai/v1/responses, GET /openai/v1/models
+app.include_router(mvp_embeddings_router)        # POST /v1/embeddings
 app.include_router(mvp_me_router)                # GET  /api/mvp/me + usage-summary / usage-history
 app.include_router(mvp_billing_read_router)      # GET  /api/mvp/{me,admin}/billing/runs/{run_id} (L5-d)
 app.include_router(mvp_billing_authorize_router)  # POST /api/mvp/billing/authorize + /authorizations/{id}/{capture,void}, GET (authcap)

@@ -600,7 +600,7 @@ without paying a cost the clause names.
   `docs/MEASUREMENTS.md`, `docs/MEASUREMENTS.ja.md`, `docs/CLI_GUIDE.md`,
   `docs/CODEX_GUIDE.md`, `docs/OPENCODE_GUIDE.md`, `docs/COWORK_INTEGRATION.md`, `docs/GETTING_STARTED.md`,
   `docs/LOCAL.md`, `docs/LOCAL_MODELS.md`, `docs/VSR_CONFIG_CONTRACT.md`, `docs/design/calibrated-mode.md`,
-  `docs/design/charge-loss.md`, `docs/design/gateway-capacity.md`,
+  `docs/design/charge-loss.md`, `docs/design/embeddings.md`, `docs/design/gateway-capacity.md`,
   `docs/design/ledger-hot-path.md`, `docs/design/pending-protocol.md`,
   `docs/design/vsr-savings-certificate.md`, `docs/EVIDENCE.md`,
   `docs/benchmarks/ledger-latency.md`, `docs/demo/README.md`,

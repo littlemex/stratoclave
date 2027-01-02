@@ -36,6 +36,11 @@ This is the compatibility surface. It is the one 1.0 committed to, restated for 
 
 ### Added
 
+- `POST /v1/embeddings`, OpenAI-compatible, on Amazon Titan Text Embeddings V2 (`titan-embed-text-v2`, #524):
+  reserved from an upper bound on the input, charged the reported tokens, never another model. Models are now
+  `chat` or `embedding`; `GET /v1/models` and `GET /api/mvp/me/rates` list embedding models with `?kind=embedding`.
+  The task role needs the new `AllowRegistryEmbeddingInvoke` statement. The provider facts it rests on are not yet
+  measured: see [`docs/design/embeddings.md`](docs/design/embeddings.md).
 - Permission `members:read-own-tenant`, granted to every shipped role (a key holds it only if made with it):
   `GET /api/mvp/me/tenant-members/{user_id}` answers whether a user id is an active, undeleted member of the
   caller's own tenant, and whether they lead it, for a program that renews what a member started (littlemex/devbox#738). It writes no audit

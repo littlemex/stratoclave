@@ -259,6 +259,9 @@ for where a broker is the better choice.
   `STRATOCLAVE_CODEX_ENABLED=false` to turn it off (e.g. under strict residency,
   since this route's model registry currently pins its OpenAI models to
   `us-east-2` regardless of the deploy region).
+- **OpenAI Embeddings endpoint.** `POST /v1/embeddings` on Amazon Titan Text
+  Embeddings V2, under the same budgets as inference. Request shape, charging
+  and the open live checks: [embeddings.md](./docs/design/embeddings.md).
 - **Two-level credit governance, enforced pre-flight.** Every tenant has a
   default credit, every user can carry a per-user override, and every
   inference call — to `/v1/messages` (Anthropic), `/v1/chat/completions`

@@ -109,6 +109,13 @@ MEASURED = {
     "ergo": (1_100_000, 3_300_000, 33_000, 1_375_000),
 }
 
+# Input-only prices NOT yet measured against a price API: pinned so they cannot move
+# silently, and kept apart so nothing reads them as measured.
+UNMEASURED_INPUT_ONLY = {
+    # Amazon Titan Text Embeddings V2, $0.02 per MTok, from documentation.
+    "titan-embed-v2": (20_000, 0, 0, 0),
+}
+
 # Keys whose cache legs are an UPPER BOUND rather than a published price, because
 # the provider publishes none. Listed here so the next reader can tell an assumption
 # from a measurement without opening the JSON.
@@ -133,6 +140,21 @@ def test_floor_matches_the_measured_list_price(key):
     )
 
 
+@pytest.mark.parametrize("key", sorted(UNMEASURED_INPUT_ONLY))
+def test_floor_pins_the_unmeasured_input_only_prices(key):
+    rate = baseline_rates()[key]
+    assert (rate.input_per_mtok_microusd, rate.output_per_mtok_microusd,
+            rate.cache_read_per_mtok_microusd,
+            rate.cache_write_per_mtok_microusd) == UNMEASURED_INPUT_ONLY[key]
+
+
+def _embedding_only_keys() -> set:
+    kinds: dict = {}
+    for entry in registry_entries():
+        kinds.setdefault(entry.pricing_key, set()).add(entry.kind)
+    return {key for key, seen in kinds.items() if seen == {"embedding"}}
+
+
 def test_every_registry_key_has_a_floor_row():
     """A key that exists only in a live feed is not enough: the floor is the layer
     guaranteed to load, so such a model would be charged at `default` the moment the
@@ -146,8 +168,14 @@ def test_no_leg_is_free_except_self_hosted_cache():
     """A zero leg is a discount, not a price. The one legitimate zero is vLLM's cache
     pair: vLLM reports no Bedrock-style cache split, so those tokens are already
     counted as input."""
+    embedding_only = _embedding_only_keys()
     for key, rate in baseline_rates().items():
         assert rate.input_per_mtok_microusd > 0, key
+        if key in embedding_only:
+            # An embedding call has no output and no cache leg: exactly zero.
+            assert (rate.output_per_mtok_microusd, rate.cache_read_per_mtok_microusd,
+                    rate.cache_write_per_mtok_microusd) == (0, 0, 0), key
+            continue
         assert rate.output_per_mtok_microusd > 0, key
         if key == "vllm":
             assert rate.cache_read_per_mtok_microusd == 0
@@ -206,7 +234,8 @@ def test_a_pricing_key_holds_one_price_point():
     # as sharing a price. `notes` on the key's row (or the entry) is where that is
     # said, and MEASURED above is the number they share.
     for key, models in sorted(by_key.items()):
-        assert key in MEASURED or key in {"vllm", "default"}, (
+        assert key in MEASURED or key in {"vllm", "default"} or (
+            key in UNMEASURED_INPUT_ONLY and key in _embedding_only_keys()), (
             f"pricing key {key!r} is used by {sorted(models)} but has no measured "
             f"price pinned here"
         )

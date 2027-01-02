@@ -685,7 +685,9 @@ def _supported_providers() -> frozenset[str]:
 
 
 def _supported_wire_protocols() -> frozenset[str]:
-    return _entry_field_choices()[1]
+    # An embedding model is registered in the registry document only: discovery's
+    # probe speaks chat.
+    return _entry_field_choices()[1] - {"embeddings"}
 
 # `ModelEntry.pricing_key`'s own default. Accepting it silently would charge
 # whatever this candidate becomes at that tier's rate, and that tier prices

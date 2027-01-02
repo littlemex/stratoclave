@@ -801,6 +801,30 @@
       "max_output_tokens": 64000,
       "thinking_types": ["disabled", "enabled"],
       "notes": "The Japan variant of us.anthropic.claude-haiku-4-5-20251001-v1:0: same aliases, so a deployment calling Bedrock from ap-northeast-1 serves these names inside Japan and a US deployment never sees this entry (mvp.inference_boundary). Destinations Tokyo and Osaka from GetInferenceProfile in ap-northeast-1, and the Tokyo Regional CRIS price $1.10/$5.50 per MTok equals the shared pricing_key 'haiku' (both measured 2026-11-14). thinking_types is the same as the us-region entry's — Bedrock validates additionalModelRequestFields.thinking against the TARGET MODEL's own schema, shared across regions, not independently measured for this one. max_output_tokens is the same as the in-region entry's (64000) -- Bedrock enforces this ceiling against the underlying model, which this profile scope shares with the in-region entry, not independently probed in this entry's own region (#395)."
+    },
+    {
+      "provider": "amazon",
+      "bedrock_model_id": "amazon.titan-embed-text-v2:0",
+      "bedrock_region": "us-east-1",
+      "inference_regions": ["us-east-1"],
+      "aliases": [
+        "titan-embed-text-v2",
+        "amazon.titan-embed-text-v2:0"
+      ],
+      "wire_protocol": "embeddings",
+      "profile_scope": "no_profile",
+      "model_family": "titan-embed-text-v2",
+      "access": "general",
+      "jurisdiction_bounded": true,
+      "jurisdiction": "us",
+      "pricing_key": "titan-embed-v2",
+      "embedding": {
+        "dimensions": [256, 512, 1024],
+        "default_dimensions": 1024,
+        "max_chars_per_input": 50000,
+        "bound_overhead_tokens": 8
+      },
+      "notes": "Amazon Titan Text Embeddings V2, /v1/embeddings only. One region, authoritative: no failover chain. The id, dimensions, character limit and the bound's overhead are assumptions from the provider's documentation, not yet measured; see docs/design/embeddings.md for the live checks."
     }
   ]
 }
