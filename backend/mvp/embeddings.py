@@ -308,16 +308,33 @@ def _end(hold: _money.Hold, calls: list[_Call], bounds: list[int], complete: boo
     return total
 
 
+def _reported_failure(calls: list[_Call]) -> Optional[tuple[int, _Call]]:
+    """The failed input the caller and the log are told about: one that ran and was
+    not throttled if there is one, so that an invalid input is not hidden behind a
+    429 that invites a retry; otherwise the first. None when every call was ok."""
+    failed = [(i, c) for i, c in enumerate(calls) if not c.ok]
+    return next((f for f in failed
+                 if f[1].sent and f[1].error_code != "ThrottlingException"),
+                failed[0] if failed else None)
+
+
 def _log_failure(calls: list[_Call], *, hold_id: Optional[str], tenant_id: str,
                  request_id: str) -> None:
     """One line per failed request. Codes and counts only: never the provider's
     message, which can quote the input."""
-    first = next((c for c in calls if not c.ok), _Call())
+    found = _reported_failure(calls)
+    if found is None:
+        # Every call was ok and we failed afterwards.
+        error_code, state = None, "failed_after_calls"
+    else:
+        call = found[1]
+        error_code = call.error_code or None
+        state = call.state or ("unusable_response" if call.sent
+                               else _outcome.NOT_SUBMITTED)
     logger.warning(
         "embeddings_request_failed",
-        error_code=first.error_code or None,
-        state=first.state or ("unusable_response" if first.sent
-                              else _outcome.NOT_SUBMITTED),
+        error_code=error_code,
+        state=state,
         inputs=len(calls),
         sent=sum(c.sent for c in calls),
         succeeded=sum(c.succeeded for c in calls),
@@ -327,11 +344,11 @@ def _log_failure(calls: list[_Call], *, hold_id: Optional[str], tenant_id: str,
 
 
 def _failure(calls: list[_Call]) -> tuple[int, str, str, str]:
-    """`(status, type, code, message)` for the first failed input. The provider's
+    """`(status, type, code, message)` for the `_reported_failure`. The provider's
     own error text is never forwarded: it can quote the request."""
-    for index, call in enumerate(calls):
-        if call.ok:
-            continue
+    found = _reported_failure(calls)
+    if found is not None:
+        index, call = found
         where = f"input[{index}]"
         if call.error_code == "ValidationException":
             return (400, "invalid_request_error", "provider_rejected_input",
@@ -480,11 +497,15 @@ def _serve(*, body, user, ctx, entry, texts, total_bytes, dimensions, encoding, 
             dimensions=dimensions, hold=hold, cutoff=cutoff,
             metadata=json.dumps(marker, separators=(",", ":")) if marker else None)
         complete = all(c.ok for c in calls)
+        # Rendered before settling: a response we cannot build is a failed request,
+        # and the usage row has to say so.
+        response = _render(
+            model=body.model, calls=calls, tokens=_charge(calls, bounds)[0],
+            encoding=encoding, headers=headers) if complete else None
         ended = True
-        tokens = _end(hold, calls, bounds, complete)
-        if complete:
-            return _render(model=body.model, calls=calls, tokens=tokens,
-                           encoding=encoding, headers=headers)
+        _end(hold, calls, bounds, complete)
+        if response is not None:
+            return response
         _log_failure(calls, hold_id=context.hold_id, tenant_id=user.org_id,
                      request_id=ctx.request_id)
         status, kind, code, message = _failure(calls)

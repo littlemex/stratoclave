@@ -157,3 +157,29 @@ def test_a_failed_request_stops_retrying_its_other_calls(env, monkeypatch):
     env.bedrock.answer = lambda t, b: THROTTLED if t == "a" else INVALID
     assert env.post(["a", "b"]).status_code in (400, 429)
     assert sorted(env.bedrock.texts()) == ["a", "b"]
+
+
+def test_an_invalid_input_is_reported_rather_than_another_inputs_throttle(env, caplog):
+    """The 429 invites a retry that the invalid input can never pass."""
+    caplog.set_level(logging.INFO, logger="mvp")
+    env.bedrock.answer = lambda t, b: THROTTLED if t == "a" else INVALID
+    r = env.post(["a", "b"])
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]["code"] == "provider_rejected_input"
+    assert "input[1]" in r.json()["error"]["message"]
+    (line,) = _failure_lines(caplog)
+    assert "ValidationException" in line and "ThrottlingException" not in line
+
+
+def test_a_response_that_cannot_be_rendered_is_logged_and_its_row_marked(env, caplog):
+    caplog.set_level(logging.INFO, logger="mvp")
+    # Finite, so the response parses, but too large to pack as float32.
+    env.bedrock.answer = lambda t, b: ok(tokens=7, value=1e39)
+    r = env.post("a", encoding_format="base64")
+    assert r.status_code == 500, r.text
+    assert r.headers["x-should-retry"] == "false"
+    (line,) = _failure_lines(caplog)
+    assert "failed_after_calls" in line and "not_submitted" not in line, line
+    (row,) = usage_rows()
+    assert row["request_status"] == "failed"
+    assert int(row["input_tokens"]) == 7
